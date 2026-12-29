@@ -123,21 +123,18 @@ fn tree_members(group: &PublicGroup) -> BTreeSet<DeviceRef> {
         .collect()
 }
 
-/// Check every device that a change adds.
-fn check_added(connection: &Connection, group: &PublicGroup, added: &BTreeSet<DeviceRef>) -> AppResult<()> {
+/// Everyone in the group's tree: what they call themselves, and their key.
+fn leaves(group: &PublicGroup) -> BTreeSet<(Vec<u8>, Vec<u8>)> {
+    group.members().map(|member| (member.credential.serialized_content().to_vec(), member.signature_key)).collect()
+}
+
+/// Check everyone who wasn't in the group `before` a change: also those who
+/// call themselves a device that's in it already.
+fn check_added(connection: &Connection, group: &PublicGroup, before: &BTreeSet<(Vec<u8>, Vec<u8>)>) -> AppResult<()> {
     for member in group.members() {
-        let device = member_device(connection, &member.credential, &member.signature_key);
-        match device {
-            Ok(_) => {}
-            Err(error) => {
-                let named = BasicCredential::try_from(member.credential.clone())
-                    .ok()
-                    .and_then(|basic| parse_credential_identity(basic.identity()))
-                    .map(|(user_id, device_id)| DeviceRef { user_id, device_id });
-                if named.is_none_or(|named| added.contains(&named)) {
-                    return Err(error);
-                }
-            }
+        let named = member.credential.serialized_content().to_vec();
+        if !before.contains(&(named, member.signature_key.clone())) {
+            member_device(connection, &member.credential, &member.signature_key)?;
         }
     }
     Ok(())
@@ -313,7 +310,7 @@ pub fn create_group(
     let (group, _) = PublicGroup::from_external(crypto, &storage, ratchet_tree, group_info, ProposalStore::new())
         .map_err(|error| AppError::bad_request("bad_group", format!("The group isn't valid: {error}")))?;
     let devices = tree_members(&group);
-    check_added(&transaction, &group, &devices)?;
+    check_added(&transaction, &group, &BTreeSet::new())?;
     if devices.len() != 1 || !devices.contains(caller) {
         return Err(AppError::bad_request("bad_group", "A new group must hold only your device."));
     }
@@ -372,6 +369,7 @@ pub fn commit(
     let mut group =
         PublicGroup::load(&storage, &group_id)?.ok_or_else(|| AppError::internal("group state is missing"))?;
     let before = tree_members(&group);
+    let known = leaves(&group);
 
     let processed = group
         .process_message(crypto, message)
@@ -389,9 +387,8 @@ pub fn commit(
         .merge_commit(&storage, *staged)
         .map_err(|error| AppError::internal(format!("merging a checked commit failed: {error}")))?;
     let after = tree_members(&group);
-    let added_set: BTreeSet<DeviceRef> = after.difference(&before).cloned().collect();
-    check_added(&transaction, &group, &added_set)?;
-    let added: Vec<&DeviceRef> = added_set.iter().collect();
+    check_added(&transaction, &group, &known)?;
+    let added: Vec<&DeviceRef> = after.difference(&before).collect();
 
     for device in &added {
         if blocked_between(&transaction, &device.user_id, &caller.user_id)? {
