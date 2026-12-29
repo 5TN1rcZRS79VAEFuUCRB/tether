@@ -230,20 +230,29 @@ class Queue {
   // How fast it moves, once that can be told. That's what the connection
   // carries.
   std::optional<DataRate> rate() const {
-    if (queued_.size() < kEnoughPackets) {
-      return std::nullopt;
+    // A short pause can only be told from a big packet on a slow connection by
+    // the others: such a packet takes its part of the time, a pause much more.
+    size_t first = 0;
+    while (queued_.size() - first >= kEnoughPackets) {
+      TimeDelta time = queued_.back().at - queued_[first].at;
+      // All that came out of it after the first one.
+      DataSize size = Out(first, queued_.size() - 1);
+      if (time < kForAWhile || size.IsZero()) {
+        break;
+      }
+      size_t longest = first + 1;
+      for (size_t i = first + 2; i < queued_.size(); ++i) {
+        if (Gap(i) > Gap(longest)) {
+          longest = i;
+        }
+      }
+      double part = std::min(Out(longest - 1, longest) / size, 1.0);
+      if (Gap(longest) < time * part + kPause * (1 - part)) {
+        return size / time;
+      }
+      first = longest;
     }
-    const Arrival& first = queued_.front();
-    const Arrival& last = queued_.back();
-    if (last.at - first.at < kForAWhile) {
-      return std::nullopt;
-    }
-    // All that came out of it after the first one.
-    DataSize size = last.sent.voices - first.sent.voices;
-    for (size_t i = 1; i < queued_.size(); ++i) {
-      size += queued_[i].sent.size;
-    }
-    return size / (last.at - first.at);
+    return std::nullopt;
   }
 
   // Whether packets wait as long as a moment ago. An unsteady Wi-Fi only adds to
@@ -301,6 +310,19 @@ class Queue {
     TimeDelta delay = TimeDelta::PlusInfinity();
     DataSize size = DataSize::Zero();
   };
+
+  // How long nothing came before this one, and all that came out of the queue
+  // after one packet up to another.
+  TimeDelta Gap(size_t i) const { return queued_[i].at - queued_[i - 1].at; }
+  DataSize Out(size_t from, size_t to) const {
+    // One may have overtaken another.
+    DataSize before = queued_[from].sent.voices;
+    DataSize size = std::max(queued_[to].sent.voices, before) - before;
+    for (size_t i = from + 1; i <= to; ++i) {
+      size += queued_[i].sent.size;
+    }
+    return size;
+  }
 
   TimeDelta Takes(DataSize size) const {
     return carries_.IsFinite() ? size / carries_ : TimeDelta::Zero();
