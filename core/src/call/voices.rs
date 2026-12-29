@@ -101,9 +101,6 @@ const WORKED_AFTER: Duration = Duration::from_secs(20);
 /// over if it hasn't got any less for this long.
 const DRAINS: Duration = Duration::from_millis(1500);
 
-/// For how long it counts that smaller voices get lost just as often.
-const NO_USE_FOR: Duration = Duration::from_secs(300);
-
 /// Once there are no pictures any more, for how long what they've left on the
 /// way may still be in the way.
 const PICTURES_FOR: Duration = Duration::from_secs(3);
@@ -155,7 +152,7 @@ impl Answers {
 
     /// In milliseconds by now: the next one may be overdue.
     fn late(&self, now: Instant) -> f64 {
-        let overdue = (now - self.at).saturating_sub(self.every[0].max(self.every[1]) * 5 / 4);
+        let overdue = (now - self.at).saturating_sub(self.every[0].max(self.every[1]) * 9 / 4);
         self.late.max(overdue.as_secs_f64() * 1e3)
     }
 }
@@ -267,13 +264,10 @@ struct Way {
     failed: usize,
     /// What it carried when it was full.
     room: Option<f64>,
-    /// So much gets lost whatever the size, and since when that's known.
-    always_lost: Option<(f64, Instant)>,
 }
 
 /// How it was when voices got smaller.
 struct Drains {
-    lost: f64,
     /// The least that has waited since, in milliseconds, and since when.
     least: f64,
     since: Instant,
@@ -282,12 +276,11 @@ struct Drains {
 impl Way {
     fn new(known: Option<(Voice, Option<f64>)>, now: Instant) -> Self {
         let (size, room) = known.unwrap_or_default();
-        Self { size, full: 0, well: now, drains: None, raised: None, failed: 0, room, always_lost: None }
+        Self { size, full: 0, well: now, drains: None, raised: None, failed: 0, room }
     }
 
     /// Whether the size is another one from now on.
     fn look(&mut self, seen: &Seen, now: Instant) -> bool {
-        self.always_lost.take_if(|(_, since)| now - *since >= NO_USE_FOR);
         if let Some(drains) = &mut self.drains {
             if seen.late < drains.least * 0.9 {
                 (drains.least, drains.since) = (seen.late, now);
@@ -296,42 +289,40 @@ impl Way {
                 self.well = now;
                 return false;
             }
-            if seen.lost >= SOME_LOST && seen.lost > drains.lost * 0.6 {
-                self.always_lost = Some((seen.lost, now));
-            }
             self.drains = None;
         }
 
-        let lost = self.always_lost.map_or(seen.lost, |(always, _)| (seen.lost - always * 1.4).max(0.0));
         let trying = self.raised.is_some_and(|at| now - at < WORKED_AFTER);
         // If all of it gets through, but late, somebody else fills the line.
-        let too_much = seen.through < ALL && seen.late >= if trying { A_LITTLE_LATE } else { LATE } || lost >= LOST;
-        if seen.late >= A_LITTLE_LATE || lost >= SOME_LOST {
+        let late = seen.through < ALL && seen.late >= if trying { A_LITTLE_LATE } else { LATE };
+        let too_much = late || seen.lost >= LOST;
+        if seen.late >= A_LITTLE_LATE || seen.lost >= SOME_LOST {
             self.well = now;
         }
         self.full = if too_much { self.full + 1 } else { 0 };
         let before = self.size;
         if self.full >= if trying { 1 } else { LOOKS } {
-            self.smaller(seen, now);
+            self.smaller(seen, late, now);
         } else if !too_much {
             self.bigger(seen, now);
         }
         self.size != before
     }
 
-    fn smaller(&mut self, seen: &Seen, now: Instant) {
+    fn smaller(&mut self, seen: &Seen, late: bool, now: Instant) {
         // Whatever it seemed to have room for.
         self.room = Some(seen.carries.min(seen.takes[self.size as usize] * 0.95));
-        if self.size == Voice::Least {
+        // What only gets lost may do so whatever the size.
+        if self.size == Voice::Least || self.size == Voice::Small && !late {
             return;
         }
         if self.raised.take().is_some() {
             self.failed += 1;
         }
         // What waits comes through soonest with the least behind it.
-        let soon = seen.late < VERY_LATE && seen.fits(Voice::Small, seen.carries);
+        let soon = !late || seen.late < VERY_LATE && seen.fits(Voice::Small, seen.carries);
         self.size = if self.size == Voice::Whole && soon { Voice::Small } else { Voice::Least };
-        self.drains = Some(Drains { lost: seen.lost, least: seen.late, since: now });
+        self.drains = Some(Drains { least: seen.late, since: now });
         (self.full, self.well) = (0, now);
     }
 
@@ -464,8 +455,8 @@ impl Voices {
             let seconds = self.went.sum(JUST_NOW, |bit| bit.seconds).max(0.1);
             let grows = (self.waited[0] - self.waited[JUST_NOW]).max(0.0) * 1e-3;
             let lost = self.went.lost();
-            let through = seconds / (seconds + grows) * (1.0 - lost);
-            let carries = self.went.rate() * through;
+            let through = seconds / (seconds + grows);
+            let carries = self.went.rate() * through * (1.0 - lost);
             let seen = Seen { late: answers - late, lost, through, carries, takes };
             if self.there.look(&seen, now) {
                 notes.push(format!("the own voice: {:?}, as the answers are {seen}", self.there.size));
