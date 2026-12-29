@@ -58,7 +58,9 @@ object Seats {
         val across = min(
             min(if (count == 2) 196f else 156f, rows.room.width * (if (small) 0.6f else 0.58f)), (rows.room.height - 46) * 0.72f,
         )
-        return rows.seats.map { it.copy(at = it.at - Offset(0f, 16f), width = max(across, 24f)) }
+        val width = max(across, 24f)
+        // Room for their names under them.
+        return rows.seats.map { it.copy(at = Offset(it.at.x, max(it.at.y - 16, width / 2)), width = width) }
     }
 
     /** The same in one row under a shared screen. */

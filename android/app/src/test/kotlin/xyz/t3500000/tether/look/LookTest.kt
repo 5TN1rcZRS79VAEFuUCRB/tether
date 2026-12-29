@@ -153,7 +153,9 @@ class LookTest {
     /** In a call everybody has room, whatever the screen is like, also when your camera is on. */
     @Test
     fun everybodyHasRoomInACall() {
-        val screens = listOf(320f to 380f, 360f to 520f, 402f to 640f, 700f to 240f, 820f to 1000f, 1180f to 640f)
+        val screens = listOf(
+            320f to 380f, 360f to 520f, 402f to 640f, 700f to 240f, 820f to 1000f, 1180f to 640f, 375f to 300f, 900f to 330f,
+        )
         for ((wide, high) in screens) for (count in 1..9) for (mine in listOf(null, 9 / 16f, 1f, 16 / 9f)) {
             check(Seats.inCall(count, mine, Size(wide, high)), wide, high, "$count, $mine in $wide x $high")
             check(Seats.strip(count, mine, Size(wide, 122f)), wide, 122f, "$count, $mine under a screen in $wide")
