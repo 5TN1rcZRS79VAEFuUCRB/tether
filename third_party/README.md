@@ -200,6 +200,12 @@ Each change is marked with a `Tether:` comment.
   for none, also if the video has only one size. LiveKit's `set_enabled` makes
   the picture black and forgets the size. Requests go out one at a time, so that
   the server stays with the newest.
+- `livekit`: a track that's just being published doesn't keep a call from
+  connecting anew (`publish_track` in `src/rtc_engine/mod.rs`,
+  `src/room/participant/local_participant.rs`), and is published in the new
+  session then. LiveKit waits ten seconds for the server's answer first and
+  gives up on the track: when a connection broke twice in a row, nobody heard
+  that computer any more for the rest of the call.
 
 Tether uses these for its microphone settings, noise removal, sound that
 survives lost packets, video that suits each viewer's connection, and each

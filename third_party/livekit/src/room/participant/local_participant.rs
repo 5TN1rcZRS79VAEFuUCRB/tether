@@ -546,15 +546,21 @@ impl LocalParticipant {
 
         let (req, encodings) =
             prepare_publish(&track, &options, self.local.encryption_type, video_send_encodings);
-        let track_info = self.inner.rtc_engine.add_track(req).await?;
-
-        let transceiver =
-            self.inner.rtc_engine.create_sender(track.clone(), options.clone(), encodings).await?;
-        track.set_transceiver(Some(transceiver));
-
-        self.inner.rtc_engine.publisher_negotiation_needed();
-
-        Ok(self.complete_publish(track, options, track_info))
+        let engine = &self.inner.rtc_engine;
+        let publication = engine
+            .publish_track(
+                req,
+                track.clone(),
+                options.clone(),
+                encodings,
+                |track_info, transceiver| {
+                    track.set_transceiver(Some(transceiver));
+                    engine.publisher_negotiation_needed();
+                    self.complete_publish(track.clone(), options.clone(), track_info)
+                },
+            )
+            .await?;
+        Ok(publication)
     }
 
     /// Finishes publishing `track` once its sender is attached and the server has confirmed it

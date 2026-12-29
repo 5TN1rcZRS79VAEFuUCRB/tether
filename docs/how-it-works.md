@@ -47,7 +47,9 @@
   way for the voices, and gets smaller instead of freezing; shared text stays
   sharp and moves less, a game the other way round. When a phone or a laptop
   gets into another network, the call goes on there within a second or two.
-  During a call, Tether goes before games on Windows.
+  When the connection is lost for longer, Tether joins the call again by itself,
+  for up to a minute and a half. During a call, Tether goes before games on
+  Windows.
   Everybody hangs on one line, which moves with the voice of whoever is
   talking. You can turn each of them up or down for yourself, and they stay
   like that in the next calls. A shared screen gets the room by itself, and on

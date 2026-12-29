@@ -293,6 +293,9 @@ static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 /// How often to look whether the chosen microphone has been plugged in.
 const LOOK_FOR_MICROPHONE_EVERY: Duration = Duration::from_secs(2);
 
+/// How long it may take until everything goes out again once the connection is back.
+const PUBLISHED_WITHIN: Duration = Duration::from_secs(3);
+
 /// Someone's connection to the call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Connection {
@@ -758,8 +761,8 @@ impl Engine {
                     }
                     here = now;
                     send(Update::Reconnected).await;
-                    let engine = self.clone();
-                    tokio::spawn(async move { engine.settle().await });
+                    let handle = tokio::spawn(self.clone().settle());
+                    self.tasks.lock().unwrap().push(handle);
                 }
                 RoomEvent::Disconnected { reason } => {
                     tracing::info!(?reason, "out of the call's room");
@@ -813,7 +816,7 @@ impl Engine {
 
     /// The connection was away for a while. What was pressed then may not have
     /// got to the server.
-    async fn settle(&self) {
+    async fn settle(self: Arc<Self>) {
         if let Some(microphone) = self.publication(TrackSource::Microphone) {
             self.switches.tell_again(&microphone);
         }
@@ -825,6 +828,30 @@ impl Engine {
             self.unpublish(TrackSource::Screenshare).await;
             self.unpublish(TrackSource::ScreenshareAudio).await;
         }
+        // The SDK gives up on a track that the server hasn't confirmed in
+        // time. Nobody would hear you for the rest of the call.
+        tokio::time::sleep(PUBLISHED_WITHIN).await;
+        if self.room.connection_state() == ConnectionState::Connected && !self.everything_goes_out().await {
+            tracing::warn!("not everything goes out again");
+            let _ = self.updates.send(Update::Ended { rejoin: true }).await;
+        }
+    }
+
+    /// Whether others get all they should. Each is locked while it's only just
+    /// being published, or taken out.
+    async fn everything_goes_out(&self) -> bool {
+        let goes_out = |source| self.publication(source).is_some();
+        let sending = self.in_stereo.lock().await;
+        if self.has_microphone && !goes_out(TrackSource::Microphone) {
+            return false;
+        }
+        drop(sending);
+        if self.camera.lock().await.is_some() && !goes_out(TrackSource::Camera) {
+            return false;
+        }
+        self.screen.lock().await.as_ref().is_none_or(|share| {
+            goes_out(TrackSource::Screenshare) && (share.sound.is_none() || goes_out(TrackSource::ScreenshareAudio))
+        })
     }
 
     /// Follow a change in the sound settings. Can take a moment.

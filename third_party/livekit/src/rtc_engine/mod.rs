@@ -297,6 +297,9 @@ struct EngineInner {
     // Signalled when a server-requested reconnect wants the next attempt to fire
     // immediately, collapsing the backoff wait between attempts.
     retry_now_notify: Arc<Notify>,
+    /// Tether: signalled when a reconnect is needed, which only starts once nobody holds
+    /// `reconnecting_lock` any more.
+    reconnect_notify: Notify,
     /// Test-only fault injection: number of upcoming resume attempts to force to
     /// fail. Each forced failure decrements this counter and makes
     /// `try_resume_connection` return an error, which exercises the escalation to a
@@ -404,12 +407,44 @@ impl RtcEngine {
         Ok(())
     }
 
-    pub async fn add_track(&self, req: proto::AddTrackRequest) -> EngineResult<proto::TrackInfo> {
-        let (session, _r_lock) = {
-            let (handle, _r_lock) = self.inner.wait_reconnection().await?;
-            (handle.session.clone(), _r_lock)
-        };
-        session.add_track(req).await
+    /// Tether: announces a track to the server, makes its sender in the same session, and passes
+    /// both to `complete` before a reconnect can start. So a full reconnect either comes before
+    /// that, and all of this happens in the new session, or it republishes the completed track.
+    ///
+    /// Waiting for the server's answer doesn't keep the engine from reconnecting. LiveKit did that
+    /// for ten seconds when the connection broke once more, and then forgot the track.
+    pub(crate) async fn publish_track<T>(
+        &self,
+        req: proto::AddTrackRequest,
+        track: LocalTrack,
+        options: TrackPublishOptions,
+        encodings: Vec<RtpEncodingParameters>,
+        complete: impl FnOnce(proto::TrackInfo, RtpTransceiver) -> T,
+    ) -> EngineResult<T> {
+        loop {
+            // From here on, so that none is missed.
+            let reconnect = self.inner.reconnect_notify.notified();
+            let (session, reconnecting, _r_lock) = {
+                let (handle, _r_lock) = self.inner.wait_reconnection().await?;
+                (handle.session.clone(), handle.reconnecting, _r_lock)
+            };
+            if reconnecting {
+                // It's about to start.
+                drop(_r_lock);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+            let track_info = tokio::select! {
+                answer = session.add_track(req.clone()) => answer?,
+                _ = reconnect => {
+                    // The answer may be lost, and a resumed session wouldn't give another one.
+                    self.inner.running_handle.write().full_reconnect = true;
+                    continue;
+                }
+            };
+            let transceiver = session.create_sender(track, options, encodings).await?;
+            return Ok(complete(track_info, transceiver));
+        }
     }
 
     /// Waits for the server to confirm a track sent with the join request and passes the
@@ -450,21 +485,6 @@ impl RtcEngine {
             (handle.session.clone(), _r_lock)
         };
         session.mute_track(req).await
-    }
-
-    pub async fn create_sender(
-        &self,
-        track: LocalTrack,
-        options: TrackPublishOptions,
-        encodings: Vec<RtpEncodingParameters>,
-    ) -> EngineResult<RtpTransceiver> {
-        // When creating a new RtpSender, make sure we're always using the latest session
-        let (session, _r_lock) = {
-            let (handle, _r_lock) = self.inner.wait_reconnection().await?;
-            (handle.session.clone(), _r_lock)
-        };
-
-        session.create_sender(track, options, encodings).await
     }
 
     pub fn publisher_negotiation_needed(&self) {
@@ -583,6 +603,7 @@ impl EngineInner {
                         options,
                         reconnecting_lock: AsyncRwLock::default(),
                         retry_now_notify: Arc::new(Notify::new()),
+                        reconnect_notify: Notify::new(),
                         #[cfg(feature = "__lk-e2e-test")]
                         fail_resume_attempts: std::sync::atomic::AtomicU32::new(0),
                         #[cfg(feature = "__lk-e2e-test")]
@@ -953,6 +974,7 @@ impl EngineInner {
         // a generic UnknownReason, and so each attempt can report it to the server.
         running_handle.reconnect_reason = reason;
         running_handle.reported_reconnect_reason = reported_reconnect_reason;
+        self.reconnect_notify.notify_waiters();
 
         tokio::spawn({
             let inner = self.clone();
