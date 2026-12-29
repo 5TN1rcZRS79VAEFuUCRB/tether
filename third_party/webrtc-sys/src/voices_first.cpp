@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "api/transport/goog_cc_factory.h"
 #include "api/transport/network_types.h"
@@ -38,16 +39,27 @@ using webrtc::Timestamp;
 constexpr TimeDelta kAtOnce = TimeDelta::Millis(5);
 
 // A packet that took this much longer than usual has been in a queue. When
-// all of them have for a while, there's more video than the connection
-// carries. An unsteady Wi-Fi makes only some of them late.
+// all of them have for a while, more is sent than the connection carries. An
+// unsteady Wi-Fi makes only some of them late.
 constexpr TimeDelta kQueued = TimeDelta::Millis(20);
 constexpr TimeDelta kForAWhile = TimeDelta::Millis(100);
 
-// Video gets a bit less than what the connection carries then, and more again
-// bit by bit: so much a second. Until the queue is gone, it's slower still.
+// Voices take a part of what the connection carries, counted this often. Video
+// gets a bit less than the rest, but always something. Until the queue is gone,
+// it's slower still.
+constexpr TimeDelta kCounted = TimeDelta::Millis(500);
 constexpr double kBitLess = 0.9;
-constexpr double kMoreEachSecond = 0.03;
+constexpr DataRate kNoLess = DataRate::KilobitsPerSec(15);
 constexpr double kUntilGone = 0.8;
+// At least this part of the connection is there to get rid of a queue.
+constexpr double kLeftAtLeast = 0.1;
+// With no queue there, the connection may carry more by now: that much more
+// each second, and twice as much again every few seconds. There's never more
+// video than this, so then it doesn't matter any more.
+constexpr double kMoreEachSecond = 0.03;
+constexpr double kMoreAtMost = 0.25;
+constexpr TimeDelta kMoreAfter = TimeDelta::Seconds(5);
+constexpr DataRate kPlenty = DataRate::KilobitsPerSec(20'000);
 // How much faster than it's made video is sent. When more is made all the
 // same, what's left over is to go out within this time. A picture takes a
 // moment as well, that's nothing left over.
@@ -57,13 +69,15 @@ constexpr TimeDelta kLeftOverIn = TimeDelta::Millis(500);
 constexpr double kAtLeast = 0.5;
 // Changes smaller than this aren't worth telling WebRTC.
 constexpr double kWorthTelling = 0.03;
-// If WebRTC wants so much more at once, it has tried how much there is.
-constexpr double kFoundMore = 1.2;
 
-// A queue that's still there after this isn't ours. Someone else is sending
-// something big, and less video wouldn't help. WebRTC gets on with that best,
-// for twice as long each time that's found out.
+// It's measured anew what the connection carries when that's got much less, or
+// when the queue is still there this long after it should be gone. If it still
+// isn't gone when that's been done so many times, it isn't ours. Someone else is
+// sending something big, and less video wouldn't help. WebRTC gets on with that
+// best, for twice as long each time that's found out.
+constexpr double kMuchLess = 0.8;
 constexpr TimeDelta kGoneAfter = TimeDelta::Seconds(1);
+constexpr int kTimes = 2;
 constexpr TimeDelta kLeftAloneFor = TimeDelta::Seconds(20);
 constexpr TimeDelta kLeftAloneAtMost = TimeDelta::Seconds(160);
 
@@ -71,20 +85,24 @@ constexpr TimeDelta kLeftAloneAtMost = TimeDelta::Seconds(160);
 // behind it. Then no more video follows until next to nothing is left of it.
 constexpr TimeDelta kTooLong = TimeDelta::Millis(100);
 constexpr TimeDelta kShort = TimeDelta::Millis(20);
-// Without word for this long, nothing arrives any more. So there's no queue, or
-// it was full, and the rest of what's under way got lost.
-constexpr TimeDelta kNoWord = TimeDelta::Millis(200);
+
+// LiveKit's server gives word of what arrived when that's this many packets of
+// video, and at most this often. If there's none although there should have been,
+// hardly anything gets through: a call begins on a slow connection, or it has
+// suddenly become one. Then no more video follows either. As the word may never
+// come, a bit is sent after a while all the same.
+constexpr size_t kForAWord = 21;
+constexpr TimeDelta kWordEvery = TimeDelta::Millis(100);
+constexpr TimeDelta kOverdue = TimeDelta::Millis(100);
+constexpr TimeDelta kTryAfter = TimeDelta::Seconds(1);
 
 // How fast a queue moves is told by what arrived lately, and since the last
-// pause: a Wi-Fi that stutters sends all that waited at once.
+// pause: a Wi-Fi that stutters sends all that waited at once. A big packet on
+// a slow connection is no pause.
 constexpr TimeDelta kLately = TimeDelta::Millis(300);
-constexpr TimeDelta kPause = TimeDelta::Millis(40);
-// A few packets are enough to tell when it grows this fast, for each second
-// that passes. More than twice as much is sent then as the connection carries.
-constexpr double kGrowsFast = 0.5;
-constexpr TimeDelta kLongEnough = TimeDelta::Millis(40);
-constexpr TimeDelta kEnough = TimeDelta::Millis(20);
 constexpr size_t kEnoughPackets = 3;
+constexpr TimeDelta kPause = TimeDelta::Millis(40);
+constexpr DataRate kSlow = DataRate::KilobitsPerSec(200);
 
 // The least time a packet needs is that of the last ten to twenty seconds.
 constexpr TimeDelta kUsually = TimeDelta::Seconds(10);
@@ -96,101 +114,185 @@ constexpr size_t kMostUnderWay = 20'000;
 // all that happened in this time.
 constexpr TimeDelta kLogEvery = TimeDelta::Seconds(10);
 
+// What's around an encrypted voice in each packet, more or less.
+constexpr size_t kAround = 70;
+
 // When more video is sent, in microseconds, or 0. There's one call at a time,
 // and only one of its connections has video to send.
 std::atomic<int64_t> waits_until_us{0};
 // The part of its bits the next picture should have.
 std::atomic<double> next_part{1};
+// How many bytes of voices have gone out so far. WebRTC doesn't say.
+std::atomic<int64_t> voices_out{0};
 
-// The queue in front of the narrowest part of the way, going by when packets
-// arrived.
+DataSize VoicesOut() {
+  return DataSize::Bytes(voices_out.load());
+}
+
+// The queue in front of the narrowest part of the way. All that goes into it is
+// known, if it's ours, and packets that arrive tell how fast it moves. From then
+// on it's known at any time how long what's sent now has to wait. The word of
+// what arrived sets that right, but would be too late alone: on a slow connection
+// there's some every second or two, and none of the last packets as long as no
+// more follow.
 class Queue {
  public:
   void Sent(const webrtc::SentPacket& packet) {
-    under_way_.push_back({packet.sequence_number, packet.size});
-    under_way_size_ += packet.size;
+    Goes(packet.send_time);
+    under_way_.push_back({packet.sequence_number, packet.size, voices_,
+                          packet.send_time, wait_});
+    wait_ += Takes(packet.size);
     if (under_way_.size() > kMostUnderWay) {
-      Forget(under_way_, under_way_size_);
+      under_way_.pop_front();
     }
+  }
+
+  // Time goes by, and voices go out.
+  void Goes(Timestamp now) {
+    DataSize voices = VoicesOut();
+    if (now_.IsFinite()) {
+      wait_ = After(wait_, now - now_) + Takes(voices - voices_);
+    }
+    now_ = now;
+    voices_ = voices;
   }
 
   void Arrived(const webrtc::TransportPacketsFeedback& feedback) {
+    std::vector<Arrival> arrived;
     for (const auto& packet : feedback.packet_feedbacks) {
-      while (!under_way_.empty() &&
-             under_way_.front().number <= packet.sent_packet.sequence_number) {
-        Forget(under_way_, under_way_size_);
+      int64_t number = packet.sent_packet.sequence_number;
+      while (!under_way_.empty() && under_way_.front().number < number) {
+        under_way_.pop_front();
       }
-    }
-    auto packets = feedback.SortedByReceiveTime();
-    for (const auto& packet : packets) {
-      TimeDelta delay = packet.receive_time - packet.sent_packet.send_time;
-      Usual(feedback.feedback_time, delay);
-      waited_ = delay - std::min(least_before_, least_);
-      if (waited_ < kQueued ||
-          (!queued_.empty() &&
-           packet.receive_time - queued_.back().at > kPause)) {
-        queued_.clear();
-        queued_size_ = DataSize::Zero();
-      }
-      if (waited_ < kQueued) {
+      if (under_way_.empty() || under_way_.front().number != number) {
         continue;
       }
-      queued_.push_back({packet.receive_time, packet.sent_packet.size, waited_});
-      queued_size_ += packet.sent_packet.size;
-      while (packet.receive_time - queued_.front().at > kLately) {
-        Forget(queued_, queued_size_);
+      if (packet.receive_time.IsFinite()) {
+        arrived.push_back({under_way_.front(), packet.receive_time});
+      }
+      under_way_.pop_front();
+    }
+    if (arrived.empty()) {
+      return;
+    }
+    std::stable_sort(
+        arrived.begin(), arrived.end(),
+        [](const Arrival& a, const Arrival& b) { return a.at < b.at; });
+    for (Arrival& packet : arrived) {
+      // The time a packet takes by itself isn't spent waiting.
+      TimeDelta delay = packet.at - packet.sent.at - Takes(packet.sent.size);
+      Usual(feedback.feedback_time, delay);
+      packet.waited = delay - std::min(least_before_, least_);
+      if (packet.waited < kQueued ||
+          (!queued_.empty() && packet.at - queued_.back().at >
+                                   kPause + packet.sent.size / kSlow)) {
+        queued_.clear();
+      }
+      if (packet.waited < kQueued) {
+        continue;
+      }
+      queued_.push_back(packet);
+      while (packet.at - queued_.front().at > kLately &&
+             queued_.size() > kEnoughPackets) {
+        queued_.pop_front();
       }
     }
-    if (!packets.empty()) {
-      last_sent_ = packets.back().sent_packet.send_time;
-      since_last_ = feedback.feedback_time - last_sent_;
-    }
+    last_ = arrived.back();
+    word_ = feedback.feedback_time;
+    // Without the time it has waited.
+    word_takes_ = word_ - last_->sent.at - last_->waited;
+    WorkOut(feedback.feedback_time);
   }
 
-  // Whether the last packet that arrived was in it, for how long, and when
-  // that one was sent.
+  // So much the connection carries, or infinite as long as nobody knows.
+  void Carries(DataRate rate, Timestamp now) {
+    carries_ = rate;
+    WorkOut(now);
+  }
+  DataRate carries() const { return carries_; }
+
+  // Whether the last packet that arrived was in it, and when that one was sent.
   bool there() const { return !queued_.empty(); }
-  TimeDelta waited() const { return waited_; }
-  Timestamp last_sent() const { return last_sent_; }
+  Timestamp last_sent() const { return last_->sent.at; }
 
-  // For how long there's been one already.
-  TimeDelta there_for() const {
-    return queued_.empty() ? TimeDelta::Zero()
-                           : queued_.back().at - queued_.front().at;
-  }
-
-  // How fast it moves. That's what the connection carries.
-  DataRate rate() const {
-    return (queued_size_ - queued_.front().size) / there_for();
-  }
-
-  // How long what's sent now is going to wait in it, if that can be told.
-  std::optional<TimeDelta> wait() const {
-    if (queued_.empty()) {
-      return waited_;
-    }
-    bool grows_fast =
-        waited_ > kLongEnough &&
-        waited_ - queued_.front().waited > kGrowsFast * there_for();
-    if (queued_.size() < kEnoughPackets ||
-        there_for() < (grows_fast ? kEnough : kForAWhile)) {
+  // How fast it moves, once that can be told. That's what the connection
+  // carries.
+  std::optional<DataRate> rate() const {
+    if (queued_.size() < kEnoughPackets) {
       return std::nullopt;
     }
-    // The last one that's under way arrives this long after the last one that
-    // has, and some of that time is over.
-    return waited_ + under_way_size_ / rate() - since_last_;
+    const Arrival& first = queued_.front();
+    const Arrival& last = queued_.back();
+    if (last.at - first.at < kForAWhile) {
+      return std::nullopt;
+    }
+    // All that came out of it after the first one.
+    DataSize size = last.sent.voices - first.sent.voices;
+    for (size_t i = 1; i < queued_.size(); ++i) {
+      size += queued_[i].sent.size;
+    }
+    return size / (last.at - first.at);
   }
+
+  // How long what's sent now is going to wait in it.
+  TimeDelta wait() const { return wait_; }
+
+  // Whether there should have been word long ago.
+  bool overdue(Timestamp now) const {
+    if (under_way_.size() <= kForAWord) {
+      return false;
+    }
+    const UnderWay& enough = under_way_[kForAWord];
+    Timestamp due = std::max(enough.at + enough.waits + word_takes_,
+                             word_ + kWordEvery);
+    return now - due > kOverdue;
+  }
+  // As if there had been some.
+  void WaitAnew(Timestamp now) { word_ = now; }
 
  private:
   struct UnderWay {
     int64_t number;
     DataSize size;
+    // All the voices that had gone out by then.
+    DataSize voices;
+    Timestamp at;
+    TimeDelta waits;
   };
   struct Arrival {
+    UnderWay sent;
     Timestamp at;
-    DataSize size;
-    TimeDelta waited;
+    TimeDelta waited = TimeDelta::Zero();
   };
+
+  TimeDelta Takes(DataSize size) const {
+    return carries_.IsFinite() ? size / carries_ : TimeDelta::Zero();
+  }
+
+  static TimeDelta After(TimeDelta wait, TimeDelta time) {
+    return std::max(wait - time, TimeDelta::Zero());
+  }
+
+  // How long all that was sent after the last packet that arrived has to wait.
+  void WorkOut(Timestamp now) {
+    if (!last_) {
+      return;
+    }
+    TimeDelta wait = std::max(last_->waited, TimeDelta::Zero()) +
+                     Takes(last_->sent.size);
+    Timestamp at = last_->sent.at;
+    DataSize voices = last_->sent.voices;
+    for (UnderWay& packet : under_way_) {
+      wait = After(wait, packet.at - at) + Takes(packet.voices - voices);
+      packet.waits = wait;
+      wait += Takes(packet.size);
+      at = packet.at;
+      voices = packet.voices;
+    }
+    now_ = now;
+    voices_ = VoicesOut();
+    wait_ = After(wait, now - at) + Takes(voices_ - voices);
+  }
 
   void Usual(Timestamp now, TimeDelta delay) {
     if (now - since_ > kUsually) {
@@ -203,20 +305,19 @@ class Queue {
     least_ = std::min(least_, delay);
   }
 
-  template <typename Packet>
-  static void Forget(std::deque<Packet>& packets, DataSize& size) {
-    size -= packets.front().size;
-    packets.pop_front();
-  }
-
+  DataRate carries_ = DataRate::PlusInfinity();
   std::deque<UnderWay> under_way_;
-  DataSize under_way_size_ = DataSize::Zero();
+  std::optional<Arrival> last_;
   // Those that have been in the queue, since it's there.
   std::deque<Arrival> queued_;
-  DataSize queued_size_ = DataSize::Zero();
-  TimeDelta waited_ = TimeDelta::Zero();
-  Timestamp last_sent_ = Timestamp::MinusInfinity();
-  TimeDelta since_last_ = TimeDelta::Zero();
+  // How long what's sent then has to wait, and how many voices had gone out.
+  Timestamp now_ = Timestamp::MinusInfinity();
+  TimeDelta wait_ = TimeDelta::Zero();
+  DataSize voices_ = DataSize::Zero();
+  // When there was word the last time, and how long after the last packet it
+  // told of was sent.
+  Timestamp word_ = Timestamp::MinusInfinity();
+  TimeDelta word_takes_ = TimeDelta::Zero();
   // Both clocks are in there, so it may be anything.
   TimeDelta least_ = TimeDelta::PlusInfinity();
   TimeDelta least_before_ = TimeDelta::PlusInfinity();
@@ -243,27 +344,25 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
 
   NetworkControlUpdate OnSentPacket(webrtc::SentPacket packet) override {
     queue_.Sent(packet);
+    Hold(packet.send_time);
     return With(rates_->OnSentPacket(packet));
   }
 
   NetworkControlUpdate OnTransportPacketsFeedback(
       webrtc::TransportPacketsFeedback feedback) override {
-    word_ = feedback.feedback_time;
     queue_.Arrived(feedback);
-    Look(word_);
+    Look(feedback.feedback_time);
+    Hold(feedback.feedback_time);
     return With(rates_->OnTransportPacketsFeedback(std::move(feedback)));
   }
 
   NetworkControlUpdate OnProcessInterval(
       webrtc::ProcessInterval interval) override {
-    Timestamp now = interval.at_time;
-    if (waits_until_ && (now >= *waits_until_ || now - word_ > kNoWord)) {
-      GoOn(now);
+    queue_.Goes(interval.at_time);
+    if (interval.at_time - counted_ >= kCounted) {
+      Count(interval.at_time);
     }
-    if (looked_.IsFinite() && limit_.IsFinite()) {
-      limit_ = limit_ * (1 + kMoreEachSecond * (now - looked_).seconds<double>());
-    }
-    looked_ = now;
+    Hold(interval.at_time);
     left_over_ = interval.pacer_queue.value_or(DataSize::Zero());
     // WebRTC would count that as sent.
     interval.pacer_queue.reset();
@@ -273,8 +372,7 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
   NetworkControlUpdate OnNetworkRouteChange(
       webrtc::NetworkRouteChange change) override {
     queue_ = Queue();
-    left_alone_ = false;
-    left_alone_until_ = Timestamp::MinusInfinity();
+    left_alone_until_.reset();
     left_alone_for_ = kLeftAloneFor;
     Forget();
     return With(rates_->OnNetworkRouteChange(std::move(change)));
@@ -316,112 +414,152 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
   }
 
  private:
-  // Whether there's a queue, and what to do about it.
-  void Look(Timestamp now) {
-    left_alone_ = now < left_alone_until_;
-    if (left_alone_) {
-      return;
-    }
-    if (went_on_ && queue_.last_sent() > *went_on_) {
-      went_on_.reset();
-      // Nothing of ours was in front of that one.
-      if (queue_.waited() > waited_for_ / 2) {
-        LeaveAlone(now);
-        return;
+  // How many voices there are, and whether there may be more video.
+  void Count(Timestamp now) {
+    DataSize voices = VoicesOut();
+    if (counted_.IsFinite()) {
+      voices_ = (voices - counted_voices_) / (now - counted_);
+      if (queue_.carries().IsFinite() && !gone_by_) {
+        double more = kMoreEachSecond *
+                      std::exp2(std::max((now - gone_) / kMoreAfter - 1, 0.0));
+        DataRate carries =
+            queue_.carries() * (1 + std::min(more, kMoreAtMost) *
+                                        (now - counted_).seconds<double>());
+        queue_.Carries(carries < kPlenty ? carries : DataRate::PlusInfinity(),
+                       now);
       }
     }
-    std::optional<TimeDelta> wait = queue_.wait();
+    counted_voices_ = voices;
+    counted_ = now;
+  }
+
+  // How much video there may be.
+  DataRate Limit() const {
+    if (!queue_.carries().IsFinite()) {
+      return DataRate::PlusInfinity();
+    }
+    DataRate room = kBitLess * queue_.carries();
+    return room > voices_ + kNoLess ? room - voices_ : kNoLess;
+  }
+
+  // Whether there's a queue, and what to do about it.
+  void Look(Timestamp now) {
+    if (left_alone_until_ && now >= *left_alone_until_) {
+      left_alone_until_.reset();
+    }
+    if (left_alone_until_) {
+      return;
+    }
     if (!queue_.there()) {
       if (gone_by_) {
         gone_by_.reset();
+        gone_ = now;
         left_alone_for_ = kLeftAloneFor;
       }
-    } else if (gone_by_ && now > *gone_by_) {
-      LeaveAlone(now);
+      times_ = 0;
       return;
-    } else if (!gone_by_ && wait && queue_.there_for() >= kForAWhile) {
-      gone_by_ = now + *wait + kGoneAfter;
-      limit_ = std::min(limit_, kBitLess * queue_.rate());
     }
-    if (wait && *wait > (waits_until_ ? kShort : kTooLong)) {
-      if (!waits_until_) {
-        waited_for_ = *wait;
-        ++waits_;
-        if (now - logged_ > kLogEvery) {
-          RTC_LOG(LS_WARNING) << "Video waits for " << wait->ms()
-                              << " ms, the connection carries "
-                              << queue_.rate().kbps() << " kbit/s ("
-                              << waits_ << " times since the last line)";
-          logged_ = now;
-          waits_ = 0;
-        }
+    std::optional<DataRate> rate = queue_.rate();
+    if (!rate) {
+      return;
+    }
+    if (gone_by_) {
+      bool still = queue_.last_sent() > *gone_by_;
+      if (!still && *rate > kMuchLess * queue_.carries()) {
+        return;
       }
-      sure_ = queue_.there_for() >= kForAWhile;
-      waits_until_ = now + (sure_ ? *wait : std::min(*wait, kNoWord));
-    } else if (waits_until_ && (wait || !sure_)) {
-      GoOn(now);
+      // Next to someone else we get a share of what we send, so it'd be less
+      // each time.
+      if (times_ >= kTimes || left_alone_for_ > kLeftAloneFor) {
+        if (still) {
+          LeaveAlone(now);
+        }
+        return;
+      }
+      ++times_;
+    }
+    queue_.Carries(*rate, now);
+    double left = 1 - (voices_ + kUntilGone * Limit()) / *rate;
+    gone_by_ = now + queue_.wait() / std::max(left, kLeftAtLeast) + kGoneAfter;
+  }
+
+  // Whether video has to wait.
+  void Hold(Timestamp now) {
+    now_ = now;
+    if (left_alone_until_ || !queue_.overdue(now)) {
+      overdue_.reset();
+    } else if (!overdue_) {
+      overdue_ = now;
+    } else if (now - *overdue_ > kTryAfter) {
+      overdue_.reset();
+      queue_.WaitAnew(now);
+    }
+    bool waited = waits_;
+    waits_ = overdue_ || (!left_alone_until_ &&
+                          queue_.wait() > (waits_ ? kShort : kTooLong));
+    if (waits_ && !waited) {
+      ++waits_so_far_;
+      if (now - logged_ > kLogEvery) {
+        RTC_LOG(LS_WARNING) << "Video waits for " << queue_.wait().ms()
+                            << " ms, the connection carries "
+                            << queue_.carries().kbps_or(0) << " kbit/s ("
+                            << waits_so_far_ << " times since the last line)";
+        logged_ = now;
+        waits_so_far_ = 0;
+      }
     }
   }
 
-  void GoOn(Timestamp now) {
-    waits_until_.reset();
-    if (sure_) {
-      went_on_ = now;
+  // Until when, as far as that's known. Voices go on, so the queue takes longer
+  // to go.
+  Timestamp WaitsUntil() const {
+    if (overdue_) {
+      return now_ + kTryAfter;
     }
+    double left = std::max(1 - voices_ / queue_.carries(), kLeftAtLeast);
+    return now_ + (queue_.wait() - kShort) / left;
   }
 
   void LeaveAlone(Timestamp now) {
-    left_alone_ = true;
     left_alone_until_ = now + left_alone_for_;
     left_alone_for_ = std::min(2 * left_alone_for_, kLeftAloneAtMost);
+    queue_.Carries(DataRate::PlusInfinity(), now);
     Forget();
   }
 
   void Forget() {
-    limit_ = DataRate::PlusInfinity();
     gone_by_.reset();
-    waits_until_.reset();
-    went_on_.reset();
+    times_ = 0;
+    overdue_.reset();
+    waits_ = false;
   }
 
   NetworkControlUpdate With(NetworkControlUpdate update) {
-    // The pacer sends voices alone while more is under way than the congestion
-    // window. That field is free: with MinBitrate in WebRTC-CongestionWindow,
-    // WebRTC's own window only makes the encoder send less.
-    bool waits = waits_until_.has_value();
-    if (waits) {
-      waits_until_us = waits_until_->us();
-      // To find out how much there is, more would be sent.
-      update.probe_cluster_configs.clear();
+    if (waits_) {
+      waits_until_us = WaitsUntil().us();
     } else if (told_) {
       waits_until_us = 0;
     }
+    // The pacer sends voices alone while more is under way than the congestion
+    // window. That field is free: with MinBitrate in WebRTC-CongestionWindow,
+    // WebRTC's own window only makes the encoder send less.
     update.congestion_window.reset();
-    if (waits != told_) {
+    if (waits_ != told_) {
       update.congestion_window =
-          waits ? DataSize::Zero() : DataSize::PlusInfinity();
-      told_ = waits;
+          waits_ ? DataSize::Zero() : DataSize::PlusInfinity();
+      told_ = waits_;
     }
 
-    if (update.target_rate) {
-      DataRate wants = update.target_rate->target_rate;
-      if (wants_ && wants > kFoundMore * wants_->target_rate) {
-        limit_ = std::max(limit_, wants);
-      }
-      if (limit_ > 2 * wants) {
-        limit_ = DataRate::PlusInfinity();
-      }
-      wants_ = update.target_rate;
-    }
+    DataRate limit = Limit();
     if (update.pacer_config) {
       paces_ = update.pacer_config;
     }
     if (paces_) {
       DataRate pace = paces_->data_rate();
-      if (limit_.IsFinite()) {
-        pace = std::min(pace, limit_ * (gone_by_ ? kUntilGone : kFaster));
+      if (limit.IsFinite()) {
+        pace = std::min(pace, limit * (gone_by_ ? kUntilGone : kFaster));
       }
-      TimeDelta at_once = left_alone_ ? paces_->time_window : kAtOnce;
+      TimeDelta at_once = left_alone_until_ ? paces_->time_window : kAtOnce;
       if (update.pacer_config || pace != pace_ || at_once != at_once_) {
         update.pacer_config = webrtc::PacerConfig::Create(
             paces_->at_time, pace, paces_->pad_rate(), at_once);
@@ -429,8 +567,11 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
         at_once_ = at_once;
       }
     }
+    if (update.target_rate) {
+      wants_ = update.target_rate;
+    }
     if (wants_) {
-      DataRate gets = std::min(wants_->target_rate, limit_);
+      DataRate gets = std::min(wants_->target_rate, limit);
       if (update.target_rate ||
           std::abs(gets / gets_ - 1) > kWorthTelling) {
         update.target_rate = wants_;
@@ -452,24 +593,24 @@ class VoicesFirst final : public webrtc::NetworkControllerInterface {
 
   std::unique_ptr<webrtc::NetworkControllerInterface> rates_;
   Queue queue_;
-  // By when the queue should be gone, if it's ours, and until when it's not
-  // looked at because it wasn't.
+  // By when the queue should be gone, if it's ours, how many times it has been
+  // measured anew, and when the last one was gone.
   std::optional<Timestamp> gone_by_;
-  bool left_alone_ = false;
-  Timestamp left_alone_until_ = Timestamp::MinusInfinity();
+  int times_ = 0;
+  Timestamp gone_ = Timestamp::MinusInfinity();
+  // Until when it's not looked at because it wasn't ours.
+  std::optional<Timestamp> left_alone_until_;
   TimeDelta left_alone_for_ = kLeftAloneFor;
-  // How much video there may be.
-  DataRate limit_ = DataRate::PlusInfinity();
-  Timestamp looked_ = Timestamp::MinusInfinity();
-  // Until when no video is sent, whether that's for sure, for how long it was to
-  // be at first, and when the last wait was over.
-  std::optional<Timestamp> waits_until_;
-  Timestamp word_ = Timestamp::MinusInfinity();
-  bool sure_ = false;
+  // How much the voices take, and when and at how many that was counted.
+  DataRate voices_ = DataRate::Zero();
+  Timestamp counted_ = Timestamp::MinusInfinity();
+  DataSize counted_voices_ = DataSize::Zero();
+  // Whether video waits, whether WebRTC knows, and since when word is overdue.
+  Timestamp now_ = Timestamp::MinusInfinity();
+  bool waits_ = false;
   bool told_ = false;
-  TimeDelta waited_for_ = TimeDelta::Zero();
-  std::optional<Timestamp> went_on_;
-  int waits_ = 0;
+  std::optional<Timestamp> overdue_;
+  int waits_so_far_ = 0;
   Timestamp logged_ = Timestamp::MinusInfinity();
   // What WebRTC wants, and what was told instead.
   std::optional<webrtc::TargetTransferRate> wants_;
@@ -502,6 +643,10 @@ class VoicesFirstFactory final
 std::unique_ptr<webrtc::NetworkControllerFactoryInterface>
 create_voices_first_factory() {
   return std::make_unique<VoicesFirstFactory>();
+}
+
+void sound_goes_out(size_t bytes) {
+  voices_out += bytes + kAround;
 }
 
 TimeDelta video_waits(Timestamp now) {

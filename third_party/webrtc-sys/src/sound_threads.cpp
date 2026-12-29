@@ -14,6 +14,7 @@
 #include "api/make_ref_counted.h"
 #include "api/task_queue/default_task_queue_factory.h"
 #include "api/task_queue/task_queue_base.h"
+#include "livekit/voices_first.h"
 
 namespace livekit_ffi {
 namespace {
@@ -97,6 +98,10 @@ class SoundTransformer : public webrtc::FrameTransformerInterface,
   void OnTransformedFrame(
       std::unique_ptr<webrtc::TransformableFrameInterface> frame) override {
     CarriesSound();
+    if (frame->GetDirection() ==
+        webrtc::TransformableFrameInterface::Direction::kSender) {
+      sound_goes_out(frame->GetData().size());
+    }
     webrtc::scoped_refptr<webrtc::TransformedFrameCallback> callback;
     {
       std::lock_guard<std::mutex> lock(mutex_);

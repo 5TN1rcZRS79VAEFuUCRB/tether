@@ -129,10 +129,16 @@ Each change is marked with a `Tether:` comment.
   voices don't have to wait behind it. WebRTC only sees queues that grow, and
   takes half a second for it.
   - video goes out evenly, not 40 ms of it at once;
-  - while packets have to wait somewhere on their way, there's a bit less video
-    than the connection carries, until none do;
-  - when a voice would wait more than 100 ms behind the video that's under way
-    already, none is sent until that's through, nor made if it takes long;
+  - once packets have to wait somewhere on their way, it's known how much the
+    connection carries. From then on there's a bit less video than voices leave
+    room for, and a bit more every second. How many voices there are is counted
+    where they're encrypted (`src/sound_threads.cpp`), as WebRTC doesn't say;
+  - what's still under way is worked out all the time, as LiveKit's server only
+    gives word of video once it has 21 packets of it, which takes seconds on a
+    slow connection. When a voice would wait more than 100 ms behind it, no
+    video is sent until that's through, nor made if it takes long;
+  - nor when that word is overdue, so that the first pictures of a call don't
+    fill a slow connection for seconds;
   - while pictures still have to be sent, `LayeredVp9Encoder` makes the next
     ones with fewer bits, but not smaller: the connection isn't any slower;
   - when the queue doesn't get shorter by that, it's someone else's, and WebRTC

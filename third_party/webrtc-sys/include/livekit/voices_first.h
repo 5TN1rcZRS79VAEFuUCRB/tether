@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <memory>
 
 #include "api/transport/network_control.h"
@@ -21,6 +22,10 @@ namespace livekit_ffi {
 // for long.
 std::unique_ptr<webrtc::NetworkControllerFactoryInterface>
 create_voices_first_factory();
+
+// An encrypted packet of a voice, or of any other sound, goes out. That leaves
+// less room for video, and WebRTC doesn't say.
+void sound_goes_out(size_t bytes);
 
 // How long it still takes until more video is sent; nothing as a rule.
 webrtc::TimeDelta video_waits(webrtc::Timestamp now);
