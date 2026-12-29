@@ -984,6 +984,7 @@ mod tests {
             }
             let stream = |[bytes, packets, lost]: [f64; 3], sound| Stream {
                 sound,
+                at: 0.0,
                 bytes: bytes as u64,
                 packets: packets as u64,
                 lost: lost as i64,
@@ -991,7 +992,7 @@ mod tests {
                 held: if sound { self.held } else { (0, 0.0) },
             };
             let streams = HashMap::from([(1, stream(self.voice, true)), (2, stream(self.video, false))]);
-            let look = Look { streams, path: self.path.into(), answer: self.answer, videos };
+            let look = Look { streams, path: self.path.into(), answer: self.answer, videos, sent: Sent::default() };
             if let Some((most, _)) = self.line.look(&look, self.now) {
                 self.most = most;
             }
