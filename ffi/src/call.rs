@@ -1010,6 +1010,7 @@ mod tests {
         assert_eq!(call.state.correct(&own(20_000)), None);
         call.state.asks.mine = voices::Voice::Whole;
         assert_eq!(call.state.resize(call.now), Some(WHOLE_SOUND + voices::AROUND_ON_PHONES));
+        assert_eq!(call.state.resize(call.now), None, "somebody says the same again");
         assert_eq!(call.state.correct(&own(20_000)), None, "that may have been counted before");
         let taken_off = own(WHOLE_SOUND + voices::AROUND_ON_PHONES - 24_000);
         assert_eq!(call.state.correct(&taken_off), Some(WHOLE_SOUND + 24_000));
