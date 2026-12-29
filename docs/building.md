@@ -192,9 +192,11 @@ screen (`calls/ScreenSound.kt`) comes after that, so that a game doesn't change
 the voice. Both go out in one track, which stays on while somebody who shares
 their screen is muted, only without the voice.
 
-It also changes one call inside LiveKit as it's packed into the app, for the
-order of a camera's sizes (`OrderSizes` in `app/build.gradle.kts`). If a new
-version of LiveKit does it another way, the build stops and says so.
+It also changes two things inside LiveKit as it's packed into the app
+(`app/build.gradle.kts`): the order of a camera's sizes (`OrderSizes`), and
+that others' sounds and pictures are decrypted from their first packet on
+(`DecryptEarly`), not only once LiveKit knows whose they are. If a new version
+of LiveKit does it another way, the build stops and says so.
 
 APKs come out one per CPU type (`arm64-v8a` for phones, `x86_64` for the
 emulator); `-PforEmulator` builds only the latter, in a third of the time. `./gradlew assembleRelease` signs with the key described in
