@@ -185,11 +185,12 @@ internal fun rememberCameras(call: Call, eyes: Eyes, mates: List<CallMate>, lost
     val yours by call.camera.collectAsStateWithLifecycle()
     val all = mates.map { mate ->
         key(mate.id) {
-            val video = mate.tile?.video?.takeIf { room != null && !mate.tile.undecryptable }
+            val tile = mate.tile?.takeIf { !it.undecryptable }
+            val video = tile?.video?.takeIf { room != null }
             // There's room for your own one before it has started.
             val usual = (if (sideways()) 1 / Eyes.UPRIGHT else Eyes.UPRIGHT).takeIf { mate.you }
             val shape = videoShape(room, video)?.let { 1 / it } ?: usual
-            val on = if (mate.you) yours else video != null
+            val on = if (mate.you) yours else tile?.on == true
             Eyes.Eye(mate.id, shape.takeIf { on }, on)
         }
     }
@@ -220,15 +221,17 @@ internal class CallPage {
 }
 
 /** Tells the second of two taps from one by itself, without letting that one wait. */
-internal class Taps(private val clock: () -> Long = SystemClock::uptimeMillis) {
+internal class Taps {
     private var last: String? = null
     private var at = 0L
 
+    /** When the finger came down, in milliseconds. Whoever is asked about the tap may only get round to that later. */
+    var down = 0L
+
     fun second(on: String): Boolean {
-        val now = clock()
-        val second = last == on && now - at < 320
+        val second = last == on && down - at < 320
         last = on.takeIf { !second }
-        at = now
+        at = down
         return second
     }
 }
@@ -319,7 +322,11 @@ internal fun CallPictures(
                 act.onTap()
                 if (second) twice()
             }
-            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { act.onTap() } }) {
+            Box(
+                Modifier.fillMaxSize().pointerInput(taps) {
+                    awaitEachGesture { taps.down = awaitFirstDown(requireUnconsumed = false, PointerEventPass.Initial).uptimeMillis }
+                }.pointerInput(Unit) { detectTapGestures { act.onTap() } },
+            ) {
                 val alone = places.beyond?.toInt() ?: all.lastIndex.takeIf { waits }
                 all.forEachIndexed { at, mate ->
                     key(mate.id) {
@@ -686,7 +693,7 @@ private fun Name(
                         val end = min(place.bottom, low) - edge
                         // Nobody who's small down there is covered.
                         val covered = stage.panes.filter { it.kind == PaneKind.ROUND || it.kind == PaneKind.SMALL }.map { it.home }
-                            .filter { left + wide > it.left - 8 && left < it.right + 8 && end > it.top - 8 && end - high < it.bottom + 25 }
+                            .filter { left + wide > it.left - 8 && left < it.right + 8 && end - high < it.bottom + 25 }
                         Offset(left, max(min(end, covered.minOfOrNull { it.top - 8 } ?: end) - high, place.top + 6))
                     }
                 }

@@ -63,6 +63,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -107,7 +108,7 @@ internal fun TileView(
         val video = tile.video
         if (video != null && !tile.undecryptable) {
             VideoView(room, video, tile.mirrored, fit, Modifier.fillMaxSize(), zoom = zoom)
-        } else {
+        } else if (!tile.screen || tile.undecryptable) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Avatar(tile.name, face, rememberPicture(tether, tile.userId))
                 if (tile.undecryptable) Text("Can't decrypt", color = Shade.bad, style = look(13.0, FontWeight.SemiBold))
@@ -214,6 +215,13 @@ internal fun videoShape(room: Room?, track: VideoTrack?): Float? {
             }
             track.addRenderer(sink)
             onDispose { track.removeRenderer(sink) }
+        }
+        // Only once that's known there's room for it somewhere.
+        if (aspect == null) {
+            LifecycleStartEffect(track) {
+                Shown.awaited += track
+                onStopOrDispose { Shown.awaited -= track }
+            }
         }
     }
     return aspect

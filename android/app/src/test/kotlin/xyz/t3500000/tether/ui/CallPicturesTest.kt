@@ -131,10 +131,9 @@ class CallPicturesTest {
 
     @Test
     fun aSecondTapSoonAfterIsOne() {
-        var now = 1000L
-        val taps = Taps { now }
+        val taps = Taps().apply { down = 1000 }
         fun tap(after: Long, on: String): Boolean {
-            now += after
+            taps.down += after
             return taps.second(on)
         }
         assertFalse(tap(0, "bob"))

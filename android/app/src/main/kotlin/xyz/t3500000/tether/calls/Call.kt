@@ -17,6 +17,8 @@ data class Tile(
     val local: Boolean,
     val screen: Boolean,
     val video: VideoTrack?,
+    /** The camera or the screen is on, also in the moments in which its video is only about to come. */
+    val on: Boolean,
     val muted: Boolean,
     /** Their media arrives but won't decrypt: a wrong or missing key. */
     val undecryptable: Boolean,
@@ -134,6 +136,7 @@ class Call(
                 local = local,
                 screen = false,
                 video = (camera?.track as? VideoTrack)?.takeIf { camera.muted.not() },
+                on = camera?.muted == false,
                 // Your own is also on while you're muted, for a shared screen's sound.
                 muted = if (local) !this.microphone.value else microphone == null || microphone.muted,
                 undecryptable = broken,
@@ -146,9 +149,12 @@ class Call(
                 speaking = participant.isSpeaking,
             )
             val screenSound = participant.getTrackPublication(Track.Source.SCREEN_SHARE_AUDIO)?.track != null
-            (screen?.track as? VideoTrack)?.let { track ->
+            if (screen != null) {
                 val label = if (local) "Your screen" else "$name's screen"
-                tiles += Tile(identity + Tile.SCREEN, label, local, true, track, false, broken, sound = screenSound)
+                tiles += Tile(
+                    identity + Tile.SCREEN, label, local, screen = true, screen.track as? VideoTrack, on = true, muted = false, broken,
+                    sound = screenSound,
+                )
             }
         }
         inTheirOrder(room.remoteParticipants.values.sortedBy { it.joinedAt ?: Long.MAX_VALUE }, came) { it.identity?.value }

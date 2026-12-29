@@ -13,8 +13,8 @@ class WatchingTest {
     private fun shown(vararg talking: String, full: String? = null): String? {
         val tiles = there.keys.map { key ->
             Tile(
-                key, key, local = key == "me", screen = key.endsWith(Tile.SCREEN), video = null, muted = false, undecryptable = false,
-                speaking = key in talking,
+                key, key, local = key == "me", screen = key.endsWith(Tile.SCREEN), video = null, on = false, muted = false,
+                undecryptable = false, speaking = key in talking,
             )
         }
         return watching.choose(tiles, full) { it.key in films }?.key

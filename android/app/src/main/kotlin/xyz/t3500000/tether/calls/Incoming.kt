@@ -109,8 +109,21 @@ object Shown {
         return if (view.isAvailable && width > 0 && height > 0) view.getBitmap(width, height) else null
     }
 
+    /**
+     * Those whose first picture is waited for, to know their shape: until then there's no room for them anywhere. If
+     * they counted as not to be seen, the server would be told to stop sending them, and that picture would never come.
+     */
+    var awaited = emptySet<VideoTrack>()
+        set(value) {
+            field = value
+            changed()
+        }
+
     /** How big it's shown at most, in pixels on its shorter side; 0 if nobody sees it. */
-    fun side(track: VideoTrack): Int = places[track].orEmpty().filter { it.view.isShown }.maxOfOrNull { it.side() } ?: 0
+    fun side(track: VideoTrack): Int {
+        val side = places[track].orEmpty().filter { it.view.isShown }.maxOfOrNull { it.side() } ?: 0
+        return if (side == 0 && track in awaited) 1080 else side
+    }
 }
 
 /** What WebRTC calls the network the phone uses. A VPN is one of its own there. */
