@@ -27,6 +27,8 @@ internal class Opening(
     /** The message it's opened for, if it's for one. */
     wanted: String? = null,
     val typing: List<String> = emptyList(),
+    /** What's written there already is an answer to this. */
+    val answered: Message? = null,
 ) {
     val rows = shownMessages(messages, newFrom, all = messages.size < asked.toInt())
     private val left = messages.indexOfFirst { it.id == newFrom }
@@ -65,12 +67,13 @@ internal class Opening(
         }
 
         /** Never on the main thread: it may have to wait while messages are being taken in. */
-        fun read(client: TetherClient, id: String, wanted: String?): Opening {
+        fun read(client: TetherClient, id: String, wanted: String?, answered: String?): Opening {
             val left = client.firstUnread(id)
             val asked = howMany(left?.let { client.depth(id, it) } ?: 0u, wanted?.let { client.depth(id, it) } ?: 0u)
             val conversation = client.conversation(id)
             val messages = client.messages(conversation.id, null, asked).asReversed()
-            return Opening(conversation, messages, asked, left, wanted, client.typing(conversation.id))
+            val answers = answered?.let { runCatching { client.message(id, it) }.getOrNull() }?.takeUnless { it.body is MessageBody.Deleted }
+            return Opening(conversation, messages, asked, left, wanted, client.typing(conversation.id), answers)
         }
     }
 }
@@ -83,8 +86,9 @@ internal class Openings(private val tether: Tether, private val client: TetherCl
 
     private fun begin(id: String, wanted: String?): Deferred<Opening?> {
         chat = id
+        val answered = tether.drafts.value[id]?.replyTo
         return tether.finishing {
-            withContext(Dispatchers.IO) { runCatching { Opening.read(client, id, wanted) }.getOrNull() }?.also { opening ->
+            withContext(Dispatchers.IO) { runCatching { Opening.read(client, id, wanted, answered) }.getOrNull() }?.also { opening ->
                 tether.pictures.look(client, opening.messages.mapTo(HashSet()) { it.senderUserId })
             }
         }.also { reading = it }

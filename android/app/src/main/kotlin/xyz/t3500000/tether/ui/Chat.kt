@@ -175,9 +175,11 @@ internal fun Chat(
     val field = remember(conversationId) { TextFieldState(tether.drafts.value[conversationId]?.text ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf(opening?.typing.orEmpty()) }
-    var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
+    var replyingTo by remember(conversationId) { mutableStateOf(opening?.answered) }
     /** What the draft answers, until it's been looked up. */
-    var draftAnswers by remember(conversationId) { mutableStateOf(tether.drafts.value[conversationId]?.replyTo) }
+    var draftAnswers by remember(conversationId) {
+        mutableStateOf(tether.drafts.value[conversationId]?.replyTo.takeIf { opening?.answered == null })
+    }
     /** How many times Reply was chosen. */
     var replies by remember(conversationId) { mutableIntStateOf(0) }
     fun keepDraft() = tether.keepDraft(conversationId, field.text.toString(), replyingTo?.id ?: draftAnswers)
