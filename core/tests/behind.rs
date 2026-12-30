@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use common::*;
 use tether_core::{Client, ConversationState, MessageStatus};
@@ -101,8 +101,20 @@ async fn a_device_that_missed_a_change_gets_back_into_the_group() {
     assert_eq!(news(&bob, &group), ["dave joined.", "carol left."]);
 }
 
+/// She asks in a new one, and the two become one. Which of them that is, is up
+/// to their ids: both are to be tried.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_direct_conversation_recovers_as_well() {
+    let mut kept = BTreeSet::new();
+    for _ in 0..12 {
+        if kept.len() < 2 {
+            kept.insert(a_direct_conversation_recovers().await);
+        }
+    }
+}
+
+/// Returns whether they go on in the one they had.
+async fn a_direct_conversation_recovers() -> bool {
     let server = server("").await;
     let alice = server.register("alice", "phone").await;
     let bob = server.register("bob", "phone").await;
@@ -119,11 +131,14 @@ async fn a_direct_conversation_recovers_as_well() {
     lose_changes(&server, &alice);
     bob.send_text(&dm, "one").await.unwrap();
     alice.sync().await.unwrap();
-    assert!(warned(&alice, &dm));
+    let kept = alice.conversation(&dm).unwrap().id == dm;
+    assert_eq!(warned(&alice, &dm), kept, "she's told, unless she can write already");
     settle(&[&alice, &bob, &laptop]).await;
     let here = alice.conversations().unwrap();
     assert_eq!(here.len(), 1, "one conversation with bob");
     let here = &here[0].id;
+    assert_eq!(here == &dm, kept);
+    assert_eq!(notices(&alice, here), ["Some messages from before this may be missing on this device."]);
     let there = bob.conversations().unwrap();
     assert_eq!((there.len(), &there[0].id), (1, here), "the same one for both");
     assert!(!warned(&alice, here));
@@ -137,6 +152,7 @@ async fn a_direct_conversation_recovers_as_well() {
     assert_eq!(texts(&bob, here), ["bob: before", "bob: one", "bob: two", "bob: three", "alice: four"]);
     assert_eq!(texts(&laptop, here), texts(&bob, here));
     assert_eq!(news(&bob, here), Vec::<String>::new());
+    kept
 }
 
 /// Your other device does it, also when nobody else is around, and has what

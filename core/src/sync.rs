@@ -552,8 +552,10 @@ impl Client {
             add_notice(connection, &id, format!("{who} added you back."), Some(item.server_time), events)?;
         }
         if was_behind {
+            // They may go on in the one that was begun to ask in.
+            let shown = crate::merge::shown_in(connection, &id)?;
             let text = "Some messages from before this may be missing on this device.".into();
-            add_notice(connection, &id, text, Some(item.server_time), events)?;
+            add_notice(connection, &shown, text, Some(item.server_time), events)?;
             // A newer device of this account couldn't be added meanwhile.
             todo::add(connection, Task::OwnDevices, "", "", "")?;
             self.inner.outbox.notify_one();
