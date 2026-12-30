@@ -383,12 +383,14 @@ private fun Said(
                     val new = Modifier.below(below).appearing(fresh = shownBefore[0])
                     Reactions(message, now.canAnswer, new, ::openMenu) { actions.react(message, it) }
                 }
-                // Sending usually takes a moment; only say so when it takes longer.
-                var slow by remember { mutableStateOf(false) }
+                // Sending usually takes a moment; only say so when it takes longer. One that's been waiting says so from the
+                // start: nothing moves a moment after its chat has opened.
+                fun waits() = sending.isNotEmpty() && System.currentTimeMillis() - message.sentAt > SLOW
+                var slow by remember { mutableStateOf(waits()) }
                 LaunchedEffect(sending.isEmpty()) {
-                    slow = false
-                    if (sending.isNotEmpty()) {
-                        delay(1500)
+                    slow = waits()
+                    if (sending.isNotEmpty() && !slow) {
+                        delay(SLOW)
                         slow = true
                     }
                 }
@@ -539,6 +541,9 @@ private fun SeenBy(tether: Tether, readers: List<Pair<String, String>>, modifier
 
 /** How many of the pictures of who's seen a message, before the rest are just counted. */
 private const val SEEN_SHOWN = 8
+
+/** Sent longer ago than that, in milliseconds, it takes its time. */
+private const val SLOW = 1500L
 
 /** What the others, and you, think of it. A tap reacts the same, or takes yours back. */
 @Composable
