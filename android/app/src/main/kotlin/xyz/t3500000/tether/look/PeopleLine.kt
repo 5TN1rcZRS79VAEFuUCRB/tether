@@ -15,8 +15,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -35,18 +38,20 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.collectLatest
 
 /** Somebody on the line over the chats. */
 data class Mate(val id: String, val name: String, val hue: Hue, val picture: ImageBitmap?, val typing: Boolean)
 
-/** Everybody you know on one line, over the chats: a tap opens the one with them. */
+/** Everybody you know on one line, over the chats: a tap opens the one with them. It holds still while `waits`, as something else moves then. */
 @Composable
-fun PeopleLine(mates: List<Mate>, modifier: Modifier = Modifier, onTap: (Mate) -> Unit) {
+fun PeopleLine(mates: List<Mate>, modifier: Modifier = Modifier, waits: () -> Boolean = { false }, onTap: (Mate) -> Unit) {
     val motion = remember { Motion(Line(thick = 3.2f, slack = 1.2f, deepest = 18f), sways = 0.4f, lasts = 12f) }
     val line = motion.line
     val brush = remember { LineBrush(line) }
     val still = Looks.still
-    LaunchedEffect(still) { if (!still) motion.move() }
+    val wait by rememberUpdatedState(waits)
+    LaunchedEffect(still) { if (!still) snapshotFlow { wait() }.collectLatest { if (!it) motion.move() } }
     // As high as the names below the pictures ask for.
     val high = 75.dp + with(LocalDensity.current) { 13.sp.toDp() } * 1.45f
     val seats = remember(mates.size) { Seats.besideEachOther(mates.size) }

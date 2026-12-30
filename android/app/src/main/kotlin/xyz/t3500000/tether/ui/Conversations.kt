@@ -62,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,6 +106,7 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.R
@@ -123,6 +125,7 @@ import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
+import xyz.t3500000.tether.look.LocalPageNow
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.Mate
 import xyz.t3500000.tether.look.Nothing
@@ -137,6 +140,8 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.appendAbout
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.same
+import xyz.t3500000.tether.look.whileOpen
 import xyz.t3500000.tether.look.writtenInLine
 import xyz.t3500000.tether.toast
 
@@ -155,9 +160,10 @@ fun Conversations(
     onNew: () -> Unit,
     onAccount: () -> Unit,
 ) {
-    val chats by tether.chats.collectAsStateWithLifecycle()
+    val page = LocalPageNow.current
+    val chats by tether.chats.whileOpen()
     var typing by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
-    val drafts by tether.drafts.collectAsStateWithLifecycle()
+    val drafts by tether.drafts.whileOpen()
     val call by tether.calls.active.collectAsStateWithLifecycle()
     var search by rememberSaveable { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
@@ -171,14 +177,21 @@ fun Conversations(
     // One that's found while you look at the list waits until you're back at
     // it: the banner would move the chats away from under your finger.
     var updateKnown by remember { mutableStateOf(update != null) }
-    LifecycleStartEffect(client) {
-        updateKnown = tether.updates.state.value != null
-        tether.updates.check()
+    val here = page?.onTop != false
+    LifecycleStartEffect(client, here) {
+        if (here) {
+            updateKnown = tether.updates.state.value != null
+            tether.updates.check()
+        }
         onStopOrDispose { }
     }
     LaunchedEffect(client) {
-        typing = tether.chats.value.orEmpty().associate { it.id to client.typing(it.id) }
-        tether.events.collect { if (it is Event.Typing) typing = typing + (it.conversationId to client.typing(it.conversationId)) }
+        // Not under another page, nor while one comes or goes.
+        snapshotFlow { page?.rests != false }.collectLatest { rests ->
+            if (!rests) return@collectLatest
+            typing = withContext(Dispatchers.IO) { tether.chats.value.orEmpty().associate { it.id to client.typing(it.id) } }
+            tether.events.collect { if (it is Event.Typing) typing = typing + (it.conversationId to client.typing(it.conversationId)) }
+        }
     }
     var muting by remember { mutableStateOf<Conversation?>(null) }
     var deleting by remember { mutableStateOf<Conversation?>(null) }
@@ -268,7 +281,7 @@ fun Conversations(
                 ) {
                     if (search.isEmpty()) item(key = "people") {
                         val mates = mates(tether, all, typing)
-                        if (mates.isNotEmpty()) PeopleLine(mates, Modifier.padding(bottom = 6.dp), ::talk)
+                        if (mates.isNotEmpty()) PeopleLine(mates, Modifier.padding(bottom = 6.dp), { page?.rests == false || list.isScrollInProgress }, ::talk)
                     }
                     items(found, key = { it.id }) { conversation ->
                         val picture = rememberPicture(tether, pictureId(conversation))
@@ -377,10 +390,12 @@ private fun mates(tether: Tether, chats: List<Conversation>, typing: Map<String,
     val names = remember(chats) { chats.flatMap { it.members }.associate { it.userId to it.username } }
     val writing = chats.flatMapTo(HashSet()) { typing[it.id].orEmpty() }
     val version by tether.pictures.version.collectAsStateWithLifecycle()
-    return order.mapNotNull { id ->
-        val name = names[id] ?: return@mapNotNull null
-        Mate(id, name, Hues.of(name), remember(id, version) { tether.pictures.get(id) }, name in writing)
-    }
+    return same(
+        order.mapNotNull { id ->
+            val name = names[id] ?: return@mapNotNull null
+            Mate(id, name, Hues.of(name), remember(id, version) { tether.pictures.get(id) }, name in writing)
+        },
+    )
 }
 
 /** What dragging a chat sideways does. */
