@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -191,6 +192,8 @@ internal fun Chat(
     val field = remember(conversationId) { TextFieldState(tether.drafts.value[conversationId]?.text ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf(opening?.typing.orEmpty()) }
+    /** The message that was being written until it came. */
+    var typed by remember(conversationId) { mutableStateOf<String?>(null) }
     var replyingTo by remember(conversationId) { mutableStateOf(opening?.answered) }
     /** What the draft answers, until it's been looked up. */
     var draftAnswers by remember(conversationId) {
@@ -438,6 +441,9 @@ internal fun Chat(
             if (opened && newest.isNotEmpty() && newest.first().id != messages.firstOrNull()?.id) {
                 if (newest.first().outgoing) onItsWay = false
                 if (!away && !climb.begin()) following = true
+                val from = newest.first().senderUsername
+                typed = newest.first().id.takeIf { typing.singleOrNull() == from }
+                typing = typing - from
             }
             conversation = loaded
             messages = newest
@@ -447,7 +453,13 @@ internal fun Chat(
             tether.seen(conversationId)
         }
         launch {
-            tether.events.collect { if (it is Event.Typing && it.conversationId == conversationId) typing = client.typing(conversationId) }
+            tether.events.filter { it is Event.Typing && it.conversationId == conversationId }.conflate().collect {
+                suspend fun types() = withContext(Dispatchers.IO) { client.typing(conversationId) }
+                // When somebody doesn't any more, that's mostly because what they've written is here: it takes the place of
+                // the line that said so, unless it's long in coming.
+                if (types().size < typing.size) delay(HOLD)
+                typing = types()
+            }
         }
         // Once for all that came in meanwhile, and first for what did before anybody listened.
         val news = tether.events.onSubscription { emit(Event.ConversationsChanged) }.filter { event ->
@@ -544,7 +556,7 @@ internal fun Chat(
     }
     /** Your own message is there at once, and its words fly there from where you've written them. It has yet to be stored. */
     fun say(text: String, answered: Message?, words: Hops.Start?, quote: Hops.Start?) {
-        val message = saying(text, conversationId, client.account(), messages.firstOrNull(), answered)
+        val message = saying(text, conversationId, tether.me.value ?: client.account(), messages.firstOrNull(), answered)
         val ends = climb.ends(with(density) { 30.dp.toPx() })
         val climbs = climb.begin()
         if (climbs && ends && words != null && !isHigh(text)) {
@@ -743,11 +755,23 @@ internal fun Chat(
                 // A picture covers the end of the line that comes down to it.
                 val below = remember { Below { climb.about }.also { climb.rows[row.id] = it } }
                 val places = if (changing || editing != null || climb.goes) null else placing
-                Column(Modifier.zIndex(-index.toFloat()).animateItem(fadeInSpec = null, placementSpec = places).liftedBy(below).staysPut { opens }) {
-                    if (row.marked) {
+                // Not again when it comes back into view.
+                val fresh = remember { message.sentAt > cameIn && came.add(row.id) }
+                Column(
+                    Modifier.zIndex(-index.toFloat()).animateItem(fadeInSpec = null, placementSpec = places)
+                        // The very first one with its line.
+                        .appearing(remember { fresh && oldest }).liftedBy(below).staysPut { opens },
+                ) {
+                    var mark by remember { mutableStateOf<ShownMessage?>(null) }
+                    if (row.marked) mark = row
+                    mark?.let { marked ->
+                        // Once it's gone it fades where it was, while what's over it comes closer.
+                        val there = if (row.marked) Modifier.over(below) else {
+                            Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Bottom, unbounded = true).disappearing { mark = null }
+                        }
                         ChatDivider(
-                            if (row.day) dayName(context, message.sentAt) else null, row.new,
-                            if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername), row.beadAt, oldest, Modifier.over(below),
+                            if (marked.day) dayName(context, message.sentAt) else null, marked.new,
+                            if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername), row.beadAt, oldest, there,
                         )
                     }
                     MessageRow(
@@ -755,22 +779,28 @@ internal fun Chat(
                         showSeen = row.all.any { it.id == newestMine },
                         highlighted = highlighted == row.id,
                         editing = editing?.id == row.id,
-                        // Not again when it comes back into view.
-                        fresh = remember { message.sentAt > cameIn && came.add(row.id) },
+                        fresh = fresh,
+                        typed = remember { typed == row.id && !row.marked },
                         oldest = oldest,
                         below = below,
                         hop = climb.hops[row.id],
                         actions = actions,
                     )
                     // They stay where they are while the chat goes up.
-                    if (index == 0) WhoTypes(tether, typing, ids, Modifier.graphicsLayer { translationY = -climb.under })
+                    if (index == 0) WhoTypes(tether, typing, ids, Modifier.graphicsLayer {
+                        translationY = -climb.under
+                        alpha = climb.aside
+                    })
                 }
             }
         }
-        if (loadedOnce && messages.isEmpty() && active) {
-            Column(Modifier.align(Alignment.Center).padding(horizontal = 64.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
-                Ringed(current.title, 92.dp, rememberPicture(tether, pictureId(current)), Modifier.padding(bottom = 8.dp), 4.dp, 3.dp)
-                Text(current.title, textAlign = TextAlign.Center, style = title(22.0))
+        androidx.compose.animation.AnimatedVisibility(
+            loadedOnce && messages.isEmpty() && active, Modifier.align(Alignment.Center), enter = fadeIn(), exit = fadeOut(tween(150)),
+        ) {
+            Column(Modifier.padding(horizontal = 64.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+                val to = current?.title.orEmpty()
+                Ringed(to, 92.dp, rememberPicture(tether, current?.let(::pictureId)), Modifier.padding(bottom = 8.dp), 4.dp, 3.dp)
+                Text(to, textAlign = TextAlign.Center, style = title(22.0))
                 Text("Say hello. Only the people in this chat can read it.", color = Shade.dim, textAlign = TextAlign.Center, style = look(15.0))
             }
         }
@@ -1054,22 +1084,8 @@ private fun WhoTypes(tether: Tether, typing: List<String>, ids: Map<String, Stri
     // Still there to fade out.
     var kept by remember { mutableStateOf(typing) }
     if (typing.isNotEmpty()) kept = typing
-    // Under the name it says so too, also for screen readers.
-    Box(modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true).clearAndSetSemantics {}) {
-        androidx.compose.animation.AnimatedVisibility(typing.isNotEmpty(), enter = fadeIn(), exit = fadeOut()) {
-            val first = kept.firstOrNull() ?: return@AnimatedVisibility
-            Row(Modifier.height(Strand.END.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(Strand.WORDS.dp), Alignment.Center) {
-                    Box(Modifier.size(24.dp).background(Shade.ground, CircleShape), Alignment.Center) {
-                        Avatar(first, 20.dp, rememberPicture(tether, ids[first]))
-                    }
-                }
-                Text(
-                    if (kept.size > 1) "${kept.joinToString(" and ")} are typing" else "$first is typing",
-                    color = Shade.dim, style = underWords, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+    Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true).then(modifier)) {
+        androidx.compose.animation.AnimatedVisibility(typing.isNotEmpty(), enter = fadeIn(), exit = fadeOut()) { TypingLine(tether, kept, ids) }
     }
 }
 
@@ -1126,6 +1142,9 @@ private const val PAGE = 300u
 
 /** How long after a chat has come in everything else is done, in milliseconds. */
 private const val AFTER = 250L
+
+/** So long a message may take that has just been written, until it doesn't say any more that it is. */
+private const val HOLD = 200L
 
 /** So many bytes fit into one message, or nearly. */
 private const val MOST = 60_000

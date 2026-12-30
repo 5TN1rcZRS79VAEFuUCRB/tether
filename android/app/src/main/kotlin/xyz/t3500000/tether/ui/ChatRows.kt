@@ -7,6 +7,7 @@ import android.view.MotionEvent
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -60,6 +61,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -95,6 +97,7 @@ import xyz.t3500000.tether.look.About
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Below
 import xyz.t3500000.tether.look.Bunch
+import xyz.t3500000.tether.look.Climb
 import xyz.t3500000.tether.look.Hops
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
@@ -158,6 +161,7 @@ private val smallWords = look(12.0)
 private val happenedWords = look(14.5)
 private val happenedName = look(14.5, FontWeight.SemiBold)
 private val deletedWords = look(16.0).copy(fontStyle = FontStyle.Italic)
+private val typingWords = look(13.0)
 private val quoteName = look(14.0, FontWeight.SemiBold)
 private val quoteWords = look(14.0)
 private val againWords = look(13.0, FontWeight.SemiBold)
@@ -181,6 +185,8 @@ internal fun MessageRow(
     editing: Boolean,
     /** It came while you're here: it fades in. */
     fresh: Boolean,
+    /** Until then it said here that it was being written: that turns into it. */
+    typed: Boolean,
     /** There's nothing over it in the list. */
     oldest: Boolean,
     below: Below,
@@ -201,7 +207,7 @@ internal fun MessageRow(
             Text(body.text, color = Shade.dim, style = happenedWords)
         }
         is MessageBody.Call -> Happened(line, fresh, { CallSign(body, hue) }) { Called(message, body, hue, now, actions) }
-        else -> Said(tether, client, shown, now, hue, line, showSeen, highlighted, editing, fresh, below, hop, actions)
+        else -> Said(tether, client, shown, now, hue, line, showSeen, highlighted, editing, fresh, typed, below, hop, actions)
     }
 }
 
@@ -249,12 +255,62 @@ private fun Called(message: Message, call: MessageBody.Call, hue: Hue, now: Rows
 
 /** What comes while you're here fades in. But not its line, which goes on at once. */
 @Composable
-private fun Modifier.appearing(fresh: Boolean): Modifier {
+internal fun Modifier.appearing(fresh: Boolean): Modifier {
     val strong = remember { Animatable(if (fresh) 0f else 1f) }
     val there by remember { derivedStateOf { strong.value == 1f } }
     if (there) return this
     LaunchedEffect(Unit) { strong.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow)) }
+    // Also what's drawn beyond its edges, as the line is.
+    return graphicsLayer {
+        alpha = strong.value
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+    }
+}
+
+/** What was there before that is gone sooner than it's here. */
+@Composable
+internal fun Modifier.disappearing(onGone: () -> Unit = {}): Modifier {
+    val strong = remember { Animatable(1f) }
+    LaunchedEffect(Unit) {
+        strong.animateTo(0f, tween(120, easing = LinearEasing))
+        onGone()
+    }
     return graphicsLayer { alpha = strong.value }
+}
+
+/** Whoever has just written it: from their small picture under the newest message to the large one beside it, as quickly as all of the chat goes up. */
+@Composable
+private fun Modifier.growing(): Modifier {
+    val far = remember { Animatable(1f) }
+    LaunchedEffect(Unit) { far.animateTo(0f, spring(stiffness = Climb.QUICK * Climb.QUICK, visibilityThreshold = 0.002f)) }
+    return graphicsLayer {
+        scaleX = 1 - (1 - TYPING / Strand.FACE) * far.value
+        scaleY = scaleX
+        translationY = (Strand.END / 2 - Strand.FACE_AT).dp.toPx() * far.value
+    }
+}
+
+/** How large the picture of whoever's writing is. */
+private const val TYPING = 20f
+
+/** Who's writing, on the line under the newest message. */
+@Composable
+internal fun TypingLine(tether: Tether, names: List<String>, ids: Map<String, String>, modifier: Modifier = Modifier, faced: Boolean = true) {
+    val first = names.firstOrNull() ?: return
+    // Under the chat's name it says so too, also for screen readers.
+    Box(modifier.clearAndSetSemantics {}) {
+        Row(Modifier.height(Strand.END.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(Strand.WORDS.dp), Alignment.Center) {
+                if (faced) Box(Modifier.size((TYPING + 4).dp).background(Shade.ground, CircleShape), Alignment.Center) {
+                    Avatar(first, TYPING.dp, rememberPicture(tether, ids[first]))
+                }
+            }
+            Text(
+                if (names.size > 1) "${names.joinToString(" and ")} are typing" else "$first is typing",
+                color = Shade.dim, style = typingWords, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 /** How far a message is pulled away from the line, to answer it. */
@@ -301,6 +357,7 @@ private fun Said(
     highlighted: Boolean,
     editing: Boolean,
     fresh: Boolean,
+    typed: Boolean,
     below: Below,
     hop: Hops.Hop?,
     actions: RowActions,
@@ -347,16 +404,19 @@ private fun Said(
                     onLongClickLabel = "open its menu",
                     onLongClick = ::openMenu,
                 )
-                .padding(top = 2.dp, bottom = 2.dp, end = 14.dp)
-                .appearing(fresh),
+                .padding(top = 2.dp, bottom = 2.dp, end = 14.dp),
         ) {
             Box(Modifier.width(Strand.WORDS.dp), Alignment.TopCenter) {
-                if (heading) Avatar(name, Strand.FACE.dp, rememberPicture(tether, message.senderUserId), Modifier.padding(top = 3.dp))
+                // It may have been here already, on the line under the newest message.
+                if (heading) Avatar(
+                    name, Strand.FACE.dp, rememberPicture(tether, message.senderUserId),
+                    Modifier.padding(top = 3.dp).then(if (typed) Modifier.growing() else Modifier.appearing(fresh)),
+                )
                 // Screen readers say whose it is each time.
                 else Spacer(Modifier.size(1.dp).semantics { contentDescription = name })
             }
             Column(
-                Modifier.weight(1f, fill = false).widthIn(max = widest)
+                Modifier.weight(1f, fill = false).widthIn(max = widest).appearing(fresh)
                     .then(if (pull.any) Modifier.graphicsLayer { translationX = pull.moved.value * turn } else Modifier)
                     .highlight(highlighted, hue.middle),
                 Arrangement.spacedBy(2.dp),
@@ -455,6 +515,10 @@ private fun Said(
                     Spacer(Modifier.height(SEEN.dp).fillMaxWidth())
                 }
             }
+        }
+        if (typed) {
+            val over = if (heading) (Strand.FACE_AT - 23).dp else 0.dp
+            TypingLine(tether, listOf(message.senderUsername), now.ids, Modifier.matchParentSize().offset(y = -over).disappearing(), faced = !heading)
         }
         SeenBy(tether, seen.map { it.userId to it.username }, Modifier.align(Alignment.BottomStart).offset(y = if (showSeen) 0.dp else SEEN.dp))
         if (pull.any) PullSign(pull, turn, Modifier.align(Alignment.CenterStart))

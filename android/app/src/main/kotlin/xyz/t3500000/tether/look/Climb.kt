@@ -12,6 +12,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -36,6 +37,15 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
     /** It's about to set out, or on its way. */
     var goes by mutableStateOf(false)
         private set
+
+    /**
+     * How much there is to see of what stays under the newest message. What's
+     * new goes up past it: it's gone before that gets there, and comes back
+     * when it's over it.
+     */
+    var aside by mutableFloatStateOf(1f)
+        private set
+    private var whole = 0f
 
     /** So much further up it goes on meanwhile, beyond where it does otherwise. */
     var over = 0
@@ -85,8 +95,11 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
         return true
     }
 
-    /** These are laid out now, in a list that high. Have they been waited for? Then it sets out from where it was. */
-    fun sets(rows: Any, high: Int): Boolean {
+    /**
+     * These are laid out now, in a list that high, with the [name] that high over their words. Have they been waited
+     * for? Then it sets out from where it was.
+     */
+    fun sets(rows: Any, high: Int, name: Float): Boolean {
         // Once more when it rests, as high as it is otherwise.
         rests
         val before = from
@@ -94,8 +107,11 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
         laid = rows
         if (before == null || !new) return false
         val now = tops()
-        way.away += climbed(before, now).coerceIn(-high.toFloat(), high.toFloat())
+        // With nothing there before, all of it comes in, but for a day over it: so whose words they are goes along with them.
+        val up = if (before.isEmpty()) now.lastOrNull()?.let { it.second + name } ?: 0f else climbed(before, now)
+        way.away += up.coerceIn(-high.toFloat(), high.toFloat())
         under = way.away
+        whole = max(whole, under)
         over = max(over, ceil(under).toInt())
         return true
     }
@@ -134,10 +150,13 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
                     way.speed = 0f
                 }
                 under = way.away
+                if (whole > 0) aside = max(aside - passed / 0.08f, (0.1f - under / whole) / 0.08f).coerceIn(0f, 1f)
                 val hop = hops.step(QUICK, passed)
                 waits() || hop || under != 0f
             }
             goes = false
+            aside = 1f
+            whole = 0f
             over = 0
             rests++
         }
@@ -158,11 +177,11 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
         private const val PATIENCE = 30
 
         /**
-         * How far everything has gone up between those two: by as much as the newest that was there [before]. With
-         * nothing there before, all there is [now] comes in.
+         * How far everything has gone up between those two: by as much as the newest that was there [before] and is [now].
+         * If there's none, as far as it can.
          */
         fun climbed(before: Map<Any, Float>, now: List<Pair<Any, Float>>): Float {
-            val known = now.firstOrNull { it.first in before } ?: return if (before.isEmpty()) now.lastOrNull()?.second ?: 0f else Float.MAX_VALUE
+            val known = now.firstOrNull { it.first in before } ?: return Float.MAX_VALUE
             return known.second - before.getValue(known.first)
         }
 
@@ -188,7 +207,7 @@ internal fun Modifier.climbs(climb: Climb, rows: Any, hidden: Dp, before: (Int) 
     fun all() = (room.maxHeight + hidden.roundToPx() + climb.over).let { list.measure(room.copy(minHeight = it, maxHeight = it)) }
     val were = climb.over
     var all = all()
-    if (climb.sets(rows, room.maxHeight)) {
+    if (climb.sets(rows, room.maxHeight, Strand.FACE_AT.dp.toPx())) {
         if (climb.over != were) all = all()
         climb.parts()
     }
