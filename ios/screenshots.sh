@@ -20,6 +20,8 @@ for part in want:
     if match:
         print(match[-1]["udid"]); break')
 xcrun simctl shutdown all || true
+# It may still be signed in from the last time.
+xcrun simctl erase "$device"
 xcrun simctl bootstatus "$device" -b > /dev/null
 if [ "$kind" = iPad ]; then
     # Settings > Multitasking & Gestures > Full Screen Apps. With windows every

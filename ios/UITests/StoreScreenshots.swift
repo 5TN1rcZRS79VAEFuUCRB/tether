@@ -106,24 +106,30 @@ final class StoreScreenshots: XCTestCase {
     /// The same of calls in groups, which wait for whoever wants to join: who isn't there can be rung.
     func testWaitingInGroups() throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["TETHER_LOOK"] != "1", "nobody asked for them")
-        let bell = app.buttons["Ring Somebody"]
+        let bell = app.buttons["Ring Somebody"], list = app.staticTexts["Not in the call"]
         call("ring - priya", "Cabin trip", "m-waiting", with: "Call")
         XCTAssert(app.buttons["Ringing priya…"].exists, "it doesn't say that it rings")
         app.buttons["Ring theo"].tap()
         wait(app.buttons["Ringing theo…"], 5)
         call("ring u priya", "Cabin trip", "n-waiting-filmed")
         call("talk --- -theo,priya", "Cabin trip", "o-list", with: "Call") { bell.tap() }
-        app.buttons["Ring theo"].tap()
+        // In the list it's a button at the end of their row.
+        app.buttons["Ring theo"].buttons["Ring"].tap()
         wait(app.buttons["Ringing theo…"], 5)
         call("talk uuu -theo,priya", "Cabin trip", "p-list-over-pictures") {
-            // By now the buttons have gone.
-            if !bell.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap() }
-            wait(bell, 5)
+            // Over pictures the buttons go by themselves: not just when one is tapped. (Gone, they still "exist".)
+            sleep(4)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
             bell.tap()
+            wait(list, 5)
         }
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
         shot("q-list-sideways", after: 3)
+        XCTAssert(list.exists, "turning closes the list")
+        let title = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        title.press(forDuration: 0.05, thenDragTo: title.withOffset(CGVector(dx: 0, dy: 300)))
+        XCTAssert(list.waitForNonExistence(timeout: 5), "it can't be closed sideways")
         call("ring - priya", "Cabin trip", "r-waiting-sideways", with: "Call")
     }
 
