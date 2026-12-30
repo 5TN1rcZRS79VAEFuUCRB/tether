@@ -13,6 +13,7 @@ struct ChatView: View {
     let onClose: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.mine) private var mine
+    @Environment(\.still) private var still
     @State private var conversation: Conversation?
     @State private var messages: [Message] = []
     /// How they're shown; kept, as working it out takes a while in a long chat.
@@ -58,6 +59,12 @@ struct ChatView: View {
     /// How many were asked for when those that are here came.
     @State private var asked = Opening.few
     @State private var place = ListPlace()
+    /// Your own that have only just been sent: it takes a moment until they're among those that are loaded.
+    @State private var coming: [Message] = []
+    /// Those whose words are still on their way there from where you've written them.
+    @State private var flying: Set<String> = []
+    /// The one that came last, while this was open.
+    @State private var fresh: Fresh?
     private static let page: UInt32 = 300
 
     /// `opening`: what it opens with, unless that took too long to read.
@@ -78,6 +85,106 @@ struct ChatView: View {
 
     var body: some View {
         let _ = prepare()
+        whole
+            // In another time zone, other messages are the first of their day.
+            .onChange(of: Today.shared.began) { refresh() }
+            .task(id: goTo) {
+                guard let wanted = goTo else { return }
+                await show(wanted)
+                // Also when the chat was left before it got there: the next one isn't to look for it.
+                if goTo == wanted { goTo = nil }
+            }
+            .sheet(isPresented: $showingDetails) {
+                if let conversation {
+                    DetailsView(
+                        client: client, conversation: conversation,
+                        onChanged: { Task { await reload() } },
+                        onGone: onClose,
+                        onShow: { goTo = $0 },
+                        onReport: { person in
+                            // Once this one is out of the way.
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(600))
+                                reporting = .init(person: person)
+                            }
+                        }
+                    )
+                }
+            }
+            // It would cover the call.
+            .onChange(of: model.calls.active?.uuid) {
+                showingDetails = false
+                viewing = nil
+            }
+            .onChange(of: opened.error) { if let problem = opened.error { error = problem } }
+            .fullScreenCover(item: $viewing) { sight in
+                Viewer(client: client, sights: sights(in: messages), start: sight, onForward: { forwarding = Forwarded(ids: [$0.id]) }) {
+                    withTransaction(.still) { viewing = nil }
+                }
+            }
+            .sheet(item: $forwarding) { ForwardView(client: client, from: id, messages: $0.ids) { said = $0 } }
+            .sheet(item: $reporting) { subject in
+                ReportView(client: client, subject: subject) {
+                    if conversation?.kind == .dm { onClose() }
+                }
+            }
+            .task {
+                await reload()
+                // The rest once the page has come in, so that nothing gets in its way.
+                guard (try? await Task.sleep(for: .milliseconds(700))) != nil else { return }
+                if limit < Self.page {
+                    limit = Self.page
+                    refresh()
+                }
+                // Pictures and videos further up are here before you scroll to them.
+                try? await client.fetchMedia(conversationId: id)
+            }
+            .onAppear {
+                model.visible = id
+                model.notifications.clear(id)
+                VoicePlayer.shared.following = (id, nextVoice)
+            }
+            .onDisappear {
+                if model.visible == id { model.visible = nil }
+                // A voice message plays while its chat is open.
+                VoicePlayer.stopCurrent()
+                if VoicePlayer.shared.following?.chat == id { VoicePlayer.shared.following = nil }
+            }
+            .onReceive(model.events, perform: heard)
+            // It became part of another with the same person.
+            .onChange(of: id) {
+                model.notifications.clear(id)
+                VoicePlayer.shared.following = (id, nextVoice)
+                refresh()
+            }
+            .onChange(of: model.reading) {
+                guard model.reading else { return }
+                // Here again, from another app or from a call over it.
+                model.notifications.clear(id)
+                cameBack = .now
+                refresh()
+            }
+            .sheet(item: $reactingTo) { message in
+                let mine = message.reactions.first { $0.mine }?.emoji
+                // Choosing your current reaction again takes it back.
+                ReactionPicker(mine: mine) { react(message, $0 == mine ? nil : $0) }
+            }
+            .confirmationDialog(
+                deleting.count > 1 ? "Delete all \(deleting.count) for everyone?" : "Delete for everyone?",
+                isPresented: Binding { !deleting.isEmpty } set: { if !$0 { deleting = [] } },
+                titleVisibility: .visible,
+                presenting: deleting
+            ) { messages in
+                Button("Delete", role: .destructive) { delete(messages) }
+            } message: { messages in
+                Text("\(messages.count > 1 ? "They disappear" : "It disappears") for everyone in this conversation.")
+            }
+            .sheet(item: $selecting) { SelectTextView(text: $0.preview(full: true)) }
+            .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
+    }
+
+    /// The page, without what comes over it.
+    private var whole: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 head
@@ -104,112 +211,18 @@ struct ChatView: View {
             // Down to the end of the screen, under the keyboard too.
             bottomBar.background { Color.ground.ignoresSafeArea() }
         }
+        .overlay { HopsAir(hops: place.hops).allowsHitTesting(false).accessibilityHidden(true) }
         .background { Color.ground.ignoresSafeArea() }
         .opening(opened)
-        // In another time zone, other messages are the first of their day.
-        .onChange(of: Today.shared.began) { refresh() }
-        .task(id: goTo) {
-            guard let wanted = goTo else { return }
-            await show(wanted)
-            // Also when the chat was left before it got there: the next one isn't to look for it.
-            if goTo == wanted { goTo = nil }
-        }
-        .sheet(isPresented: $showingDetails) {
-            if let conversation {
-                DetailsView(
-                    client: client, conversation: conversation,
-                    onChanged: { Task { await reload() } },
-                    onGone: onClose,
-                    onShow: { goTo = $0 },
-                    onReport: { person in
-                        // Once this one is out of the way.
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(600))
-                            reporting = .init(person: person)
-                        }
-                    }
-                )
-            }
-        }
-        // It would cover the call.
-        .onChange(of: model.calls.active?.uuid) {
-            showingDetails = false
-            viewing = nil
-        }
-        .onChange(of: opened.error) { if let problem = opened.error { error = problem } }
-        .fullScreenCover(item: $viewing) { sight in
-            Viewer(client: client, sights: sights(in: messages), start: sight, onForward: { forwarding = Forwarded(ids: [$0.id]) }) {
-                withTransaction(.still) { viewing = nil }
-            }
-        }
-        .sheet(item: $forwarding) { ForwardView(client: client, from: id, messages: $0.ids) { said = $0 } }
-        .sheet(item: $reporting) { subject in
-            ReportView(client: client, subject: subject) {
-                if conversation?.kind == .dm { onClose() }
-            }
-        }
-        .task {
-            await reload()
-            // The rest once the page has come in, so that nothing gets in its way.
-            guard (try? await Task.sleep(for: .milliseconds(700))) != nil else { return }
-            if limit < Self.page {
-                limit = Self.page
-                refresh()
-            }
-            // Pictures and videos further up are here before you scroll to them.
-            try? await client.fetchMedia(conversationId: id)
-        }
-        .onAppear {
-            model.visible = id
-            model.notifications.clear(id)
-            VoicePlayer.shared.following = (id, nextVoice)
-        }
-        .onDisappear {
-            if model.visible == id { model.visible = nil }
-            // A voice message plays while its chat is open.
-            VoicePlayer.stopCurrent()
-            if VoicePlayer.shared.following?.chat == id { VoicePlayer.shared.following = nil }
-        }
-        .onReceive(model.events, perform: heard)
-        // It became part of another with the same person.
-        .onChange(of: id) {
-            model.notifications.clear(id)
-            VoicePlayer.shared.following = (id, nextVoice)
-            refresh()
-        }
-        .onChange(of: model.reading) {
-            guard model.reading else { return }
-            // Here again, from another app or from a call over it.
-            model.notifications.clear(id)
-            cameBack = .now
-            refresh()
-        }
-        .sheet(item: $reactingTo) { message in
-            let mine = message.reactions.first { $0.mine }?.emoji
-            // Choosing your current reaction again takes it back.
-            ReactionPicker(mine: mine) { react(message, $0 == mine ? nil : $0) }
-        }
-        .confirmationDialog(
-            deleting.count > 1 ? "Delete all \(deleting.count) for everyone?" : "Delete for everyone?",
-            isPresented: Binding { !deleting.isEmpty } set: { if !$0 { deleting = [] } },
-            titleVisibility: .visible,
-            presenting: deleting
-        ) { messages in
-            Button("Delete", role: .destructive) { delete(messages) }
-        } message: { messages in
-            Text("\(messages.count > 1 ? "They disappear" : "It disappears") for everyone in this conversation.")
-        }
-        .sheet(item: $selecting) { SelectTextView(text: $0.preview(full: true)) }
-        .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
     }
 
     /// The messages. What there is to see in them is read here, and handed to those rows it's for.
     private var list: some View {
-        let (rows, lit, changing, typing, mine) = (rows, highlighted, editing?.id, typing, mine)
+        let (rows, lit, changing, flying, fresh, typing, mine) = (rows, highlighted, editing?.id, flying, fresh, typing, mine)
         let (group, canAnswer) = (conversation?.kind == .group, conversation?.state == .active)
-        let people = (conversation?.members.map(\.username) ?? []) + [client.account().username]
+        let people = people
         let newestMine = messages.last { $0.outgoing }?.id
-        let more = messages.count >= Int(asked)
+        let more = messages.count - coming.count >= Int(asked)
         func part(_ what: Part.What) -> Part { Part(what: what, group: group, canAnswer: canAnswer, people: people, mine: mine) }
         return MessageList(
             place: place, ids: rows.map(\.id), opensAt: opensAt, mine: messages.last?.outgoing == true, kept: changing,
@@ -217,12 +230,13 @@ struct ChatView: View {
             input: { spot in
                 switch spot {
                 case .top: return part(.top(more: more))
-                case .end: return part(.end(typing: rows.isEmpty ? [] : typing, line: !rows.isEmpty))
+                case .end: return part(.end(typing: rows.isEmpty ? [] : typing, line: !rows.isEmpty, taken: fresh?.typed != nil))
                 case .row(let number):
                     let shown = rows[number]
                     return part(.message(
                         shown, oldest: number == 0, showSeen: shown.latest.id == newestMine,
-                        highlighted: shown.id == lit, editing: shown.id == changing
+                        highlighted: shown.id == lit, editing: shown.id == changing, flying: flying.contains(shown.id),
+                        fresh: shown.id == fresh?.id ? fresh : nil
                     ))
                 }
             },
@@ -235,9 +249,9 @@ struct ChatView: View {
         enum What: Equatable {
             /// Over the oldest message that's here.
             case top(more: Bool)
-            case message(ShownMessage, oldest: Bool, showSeen: Bool, highlighted: Bool, editing: Bool)
+            case message(ShownMessage, oldest: Bool, showSeen: Bool, highlighted: Bool, editing: Bool, flying: Bool, fresh: Fresh?)
             /// Under the newest one.
-            case end(typing: [String], line: Bool)
+            case end(typing: [String], line: Bool, taken: Bool)
         }
 
         let what: What
@@ -253,32 +267,36 @@ struct ChatView: View {
             switch part.what {
             case .top(let more):
                 VStack(spacing: 0) { if more { ProgressView().frame(maxWidth: .infinity).padding(8) } }.padding(.top, 12)
-            case .message(let shown, let oldest, let showSeen, let highlighted, let editing):
+            case .message(let shown, let oldest, let showSeen, let highlighted, let editing, let flying, let fresh):
                 VStack(alignment: .leading, spacing: 0) {
                     if shown.marked {
                         ChatDivider(day: shown.day, new: shown.new, hue: shown.hue(part.mine), below: shown.beadUnderMark)
                     }
                     MessageRow(
                         client: client, shown: shown, group: part.group, showSeen: showSeen, canAnswer: part.canAnswer,
-                        highlighted: highlighted, editing: editing, actions: actions
+                        highlighted: highlighted, editing: editing, flies: flying ? place.hops : nil, fresh: fresh, actions: actions
                     )
                 }
                 .overlay(alignment: .topLeading) {
                     if oldest { StrandBeyond(hue: shown.hue(part.mine)).offset(y: shown.beadBegins - StrandBeyond.long) }
                 }
-            case .end(let typing, let line): ChatEnd(typing: typing, line: line)
+            case .end(let typing, let line, let taken): ChatEnd(typing: typing, line: line, taken: taken)
             }
         }
         .environment(\.look, looker)
         .environment(\.people, part.people)
         .environment(opened)
-        // The same as around the whole app.
-        .foregroundStyle(.ink)
-        .font(.look(16))
-        .environment(\.mine, part.mine)
-        .modifier(AsChosen())
-        .tint(part.mine.line)
+        .modifier(AsAround(mine: part.mine))
         .environment(model)
+    }
+
+    /// The same as around the whole app.
+    private struct AsAround: ViewModifier {
+        let mine: Hue
+
+        func body(content: Content) -> some View {
+            content.foregroundStyle(.ink).font(.look(16)).environment(\.mine, mine).modifier(AsChosen()).tint(mine.line)
+        }
     }
 
     /// Who it's with, and the way to call them.
@@ -379,7 +397,7 @@ struct ChatView: View {
             Composer(
                 client: client, id: id, to: conversation?.title,
                 people: conversation?.kind == .group ? conversation?.members ?? [] : [], begun: !messages.isEmpty,
-                replyingTo: $replyingTo, error: $error, onSend: place.expect
+                replyingTo: $replyingTo, error: $error, onSend: place.expect, onSay: say, onLost: lost
             ) {
                 if let last = messages.last(where: \.editable) {
                     replyingTo = nil
@@ -521,6 +539,44 @@ struct ChatView: View {
         withAnimation(high ? nil : .snappy(duration: 0.25)) { editing = message }
     }
 
+    /// Your own message is there at once, and its words fly there from where you've written them. It has yet to be stored,
+    /// by the id that's returned.
+    private func say(_ text: String, answering answered: Message?, from start: Hops.Start, answer: Hops.Start?) -> String {
+        let account = client.account()
+        let message = Message(saying: text, in: id, by: account, after: messages.last, answering: answered)
+        let flies = !still && !message.isHigh && place.ends
+        if flies {
+            let hops = place.hops
+            hops.start(message.id) { flying.remove(message.id) }
+            hops.add(.words, of: message.id, from: start, Words(text).environment(\.people, people).modifier(AsAround(mine: mine)))
+            if let quote = message.reply {
+                let quote = QuoteView(client: client, quote: quote) {}.modifier(AsAround(mine: mine)).environment(model)
+                hops.add(.answered, of: message.id, from: answer ?? start, quote)
+            }
+        } else if !still {
+            place.hops.fade(start)
+        }
+        place.expect()
+        let (messages, coming) = (messages + [message], coming + [message])
+        let rows = shownMessages(messages, newFrom: nil, all: messages.count - coming.count < Int(asked)).bending(like: rows)
+        // One change: if any of it came without easing in, nothing would.
+        withAnimation(.snappy(duration: 0.25)) {
+            if flies { flying.insert(message.id) }
+            (self.messages, self.coming, self.rows) = (messages, coming, rows)
+            (newFrom, fresh) = (nil, Fresh(id: message.id))
+        }
+        return message.id
+    }
+
+    /// It couldn't be sent. If it's been stored all the same, it's in the chat as that.
+    private func lost(_ id: String) {
+        coming.removeAll { $0.id == id }
+        refresh()
+    }
+
+    /// Everybody in this chat.
+    private var people: [String] { (conversation?.members.map(\.username) ?? []) + [client.account().username] }
+
     private func save(_ message: Message, _ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text != message.preview(full: true) else { return change(nil) }
@@ -581,9 +637,26 @@ struct ChatView: View {
         case .message(let message, _) where message.conversationId == id: refresh()
         case .messageChanged(let conversation, _) where conversation == id: refresh()
         case .seen(let conversation) where conversation == id: refresh()
-        case .typing(let conversation) where conversation == id: typing = client.typing(conversationId: id)
+        case .typing(let conversation) where conversation == id: readTyping()
         case .conversationsChanged: refresh()
         default: break
+        }
+    }
+
+    /// Who's typing now. When somebody isn't any more, that's mostly because what they've written is here: it takes the place
+    /// of the line that said so, unless it's long in coming.
+    private func readTyping() {
+        Task {
+            let (client, id) = (client, id)
+            func read() async -> [String] { (try? await offMain { client.typing(conversationId: id) }) ?? [] }
+            var now = await read()
+            if now.count < typing.count {
+                try? await Task.sleep(for: .milliseconds(100))
+                now = await read()
+            } else if now != typing {
+                fresh?.typed = nil
+            }
+            typing = now
         }
     }
 
@@ -629,7 +702,7 @@ struct ChatView: View {
             let messages = try client.messages(conversationId: id, before: nil, limit: most)
             let new = since == nil ? nil : try client.firstUnread(conversationId: id).flatMap { try client.message(conversationId: id, messageId: $0) }
             if reading { try client.markRead(conversationId: id) }
-            return (conversation, messages, new)
+            return (conversation, messages, new, client.typing(conversationId: id))
         }
         // It's part of another by now, which goes on here.
         if let now = loaded?.0.id, now != id { model.goOn(in: now, from: id) }
@@ -642,16 +715,21 @@ struct ChatView: View {
         }
         // More were asked for meanwhile: those are on their way.
         if let loaded, most == self.limit {
-            // What's under messages eases in. New messages don't: scrolling
-            // to them is the movement, and the two animated together made
-            // the chat drop and spring back when you sent one.
-            let arrived = loaded.1.last?.id != messages.last?.id || loaded.1.count != messages.count
-            if arrived, loaded.1.last?.outgoing == true, loaded.1.last?.id != messages.last?.id { newFrom = nil }
-            let rows = shownMessages(loaded.1, newFrom: newFrom, all: loaded.1.count < Int(most)).bending(like: self.rows)
-            if conversation != loaded.0 || messages != loaded.1 || self.rows != rows || asked != most {
-                withAnimation(arrived ? nil : .snappy(duration: 0.25)) {
-                    (conversation, messages, asked) = (loaded.0, loaded.1, most)
-                    self.rows = rows
+            let there = Set(loaded.1.map(\.id))
+            let coming = coming.filter { !there.contains($0.id) }
+            let all = loaded.1 + coming
+            let arrived = !messages.isEmpty && all.last?.id != messages.last?.id
+            let newFrom = arrived && all.last?.outgoing == true ? nil : newFrom
+            let rows = shownMessages(all, newFrom: newFrom, all: loaded.1.count < Int(most)).bending(like: self.rows)
+            if conversation != loaded.0 || messages != all || self.rows != rows || asked != most || self.coming.count != coming.count {
+                // What's under messages eases in, as does what a new one changes. Older ones are just there. All of it's one
+                // change: if any of it came without easing in, nothing would.
+                withAnimation(arrived || all.count == messages.count ? .snappy(duration: 0.25) : nil) {
+                    if arrived, let last = rows.last, !self.rows.contains(where: { $0.id == last.id }) {
+                        fresh = Fresh(id: last.id, typed: typing == [last.message.senderUsername] && !last.marked ? typing[0] : nil)
+                    }
+                    (conversation, messages, asked, self.coming) = (loaded.0, all, most, coming)
+                    (self.rows, self.newFrom, typing) = (rows, newFrom, loaded.3)
                 }
                 if let saving, messages.contains(where: { $0.id == saving.id && $0.preview(full: true) == saving.text }) { change(nil) }
             }
@@ -715,6 +793,26 @@ private struct DownButton: View {
 }
 
 extension Message: Identifiable {
+    /// Your own, as it'll be there once it's stored.
+    init(saying text: String, in conversation: String, by account: Account, after last: Message?, answering answered: Message?) {
+        let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+        let quote = answered.map { answered in
+            var picture: Attachment?
+            if case .attachment(let file) = answered.body, file.mime.hasPrefix("image/") { picture = file }
+            return Quote(
+                messageId: answered.id, senderUsername: answered.outgoing ? "You" : answered.senderUsername,
+                preview: answered.preview, picture: picture
+            )
+        }
+        self.init(
+            id: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(), conversationId: conversation,
+            senderUserId: account.userId, senderUsername: account.username, outgoing: true,
+            sentAt: now, receivedAt: max(now, (last?.receivedAt ?? 0) + 1), body: .text(text: text, replyTo: answered?.id),
+            preview: text, status: .sending, edited: false, reactions: [], seenBy: 0, readers: [], reply: quote, link: nil,
+            uploaded: nil
+        )
+    }
+
     /// Part of a run of messages from one person, which shows their name once.
     func continues(_ previous: Message?) -> Bool {
         guard let previous, previous.senderUserId == senderUserId, !previous.happened else { return false }
@@ -910,6 +1008,13 @@ final class RowActions {
     var cancel: () -> Void = {}
 }
 
+/// The message that came last, while its chat was open.
+struct Fresh: Equatable {
+    let id: String
+    /// Until then it said here that this one's typing: that turns into it.
+    var typed: String?
+}
+
 struct MessageRow: View {
     enum Action { case react, reply, forward, edit, delete, select, save, share, join, callBack, report, resend, discard }
 
@@ -922,6 +1027,10 @@ struct MessageRow: View {
     let highlighted: Bool
     /// Being changed, where it is: its text is a box.
     let editing: Bool
+    /// Its words are still on their way here.
+    var flies: Hops?
+    /// It has only just come.
+    var fresh: Fresh?
     let actions: RowActions
     @Environment(AppModel.self) private var model
     /// Sending usually takes a moment; only say so when it takes longer.
@@ -930,9 +1039,12 @@ struct MessageRow: View {
     @State private var timed = false
     /// How far it's been dragged aside, to answer it.
     @State private var pulled: CGFloat = 0
+    /// It's all there. Before that it fades in.
+    @State private var came = false
     @Environment(\.mine) private var mine
 
     private var message: Message { shown.message }
+    private var comes: Bool { fresh != nil && !came }
     private var hue: Hue { shown.hue(mine) }
     private var album: [Message]? { shown.album }
     private var deleted: Int { shown.deleted }
@@ -946,6 +1058,11 @@ struct MessageRow: View {
     }
 
     var body: some View {
+        row.onAppear { if fresh != nil { withAnimation(.smooth(duration: 0.35)) { came = true } } }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         switch message.body {
         case .notice(let text):
             happened {
@@ -1001,6 +1118,7 @@ struct MessageRow: View {
                 .frame(minHeight: 40)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .opacity(comes ? 0 : 1)
         .padding(.trailing, 14)
         .background(alignment: .topLeading) { ground(over: Strand.signAt - 10) }
         .contentShape(.rect)
@@ -1030,14 +1148,24 @@ struct MessageRow: View {
         case .you: mine
         case .somebody(let name): Hues.of(name)
         }
-        return StrandPiece(tie: shown.tie, hue: hue, next: next, from: from, start: half > 0 ? from + half + 1 : from)
+        return StrandPiece(
+            tie: shown.tie, hue: hue, next: next, from: from, start: half > 0 ? from + half + 1 : from, fresh: fresh != nil
+        )
     }
 
     private var said: some View {
         HStack(alignment: .top, spacing: 0) {
             Group {
                 if heading {
-                    Avatar(name: name, size: Strand.face, picture: model.picture(message.senderUserId)).padding(.top, 3)
+                    let small = comes && fresh?.typed != nil
+                    Avatar(name: name, size: Strand.face, picture: model.picture(message.senderUserId))
+                        // It was here already, on the line under the newest message.
+                        .scaleEffect(small ? ChatEnd.face / Strand.face : 1)
+                        .offset(y: small ? Strand.end / 2 - Strand.faceAt : 0)
+                        .opacity(comes && !small ? 0 : 1)
+                        // The line doesn't have a hole in it meanwhile.
+                        .background { StrandBehind(hue: hue).opacity(comes ? 1 : 0).animation(.linear(duration: 0.1).delay(0.3), value: came) }
+                        .padding(.top, 3)
                 } else {
                     Color.clear.frame(height: 1)
                 }
@@ -1051,7 +1179,11 @@ struct MessageRow: View {
                     }
                     .lineLimit(1)
                 }
-                if let quote = message.reply { QuoteView(client: client, quote: quote) { actions.quote(quote.messageId) } }
+                if let quote = message.reply {
+                    QuoteView(client: client, quote: quote) { actions.quote(quote.messageId) }
+                        .opacity(flies == nil ? 1 : 0)
+                        .background { if let flies { HopsEnd(hops: flies, what: .answered, id: message.id) } }
+                }
                 content
                 if !message.reactions.isEmpty { reactions }
                 if !notes.isEmpty {
@@ -1073,6 +1205,7 @@ struct MessageRow: View {
                 if !seen.isEmpty { Color.clear.frame(height: 18).transition(.opacity) }
             }
             .environment(\.speaker, hue)
+            .opacity(comes ? 0 : 1)
             .frame(maxWidth: 680, alignment: .leading)
             .background {
                 RoundedRectangle(cornerRadius: 9).fill(hue.middle).padding(.horizontal, -7).padding(.vertical, -3)
@@ -1092,14 +1225,26 @@ struct MessageRow: View {
         .id(editing && message.isHigh)
         .modifier(PullToReply(pulled: $pulled, enabled: answerable && !editing) { onAction(.reply) })
         .overlay { strand(from: heading ? Strand.faceAt - 14 : 0, half: heading ? Strand.face / 2 : 0) }
-        .overlay(alignment: .topLeading) { if message.reply != nil, !heading { QuoteHook(hue: hue, right: shown.tie.right) } }
-        .overlay(alignment: .bottomLeading) { if !seen.isEmpty { seenFaces.transition(.opacity) } }
+        .overlay(alignment: .topLeading) {
+            if message.reply != nil, !heading { QuoteHook(hue: hue, right: shown.tie.right, fresh: fresh != nil) }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if !seen.isEmpty { seenFaces.transition(.opacity.animation(.easeOut(duration: 0.15))) }
+        }
         .task(id: sending) {
             slow = false
             guard sending, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
             withAnimation { slow = true }
         }
         .padding(.top, heading ? 14 : 0)
+        .overlay(alignment: .topLeading) {
+            if let typed = fresh?.typed {
+                TypingLine(names: [typed], faced: !heading)
+                    .frame(height: Strand.end)
+                    .opacity(comes ? 1 : 0)
+                    .animation(.easeOut(duration: 0.12), value: came)
+            }
+        }
     }
 
     @ViewBuilder
@@ -1109,7 +1254,10 @@ struct MessageRow: View {
             EditBox(original: text, onAppear: actions.changes, onSave: { actions.save(message, $0) }, onCancel: { actions.cancel() })
                 .transition(AroundWords())
         case .text(let text, _):
-            if text.isFewEmoji { Text(text).font(.system(size: 40)) } else { FormattedText(text).transition(AroundWords.outOfIt) }
+            Words(text)
+                .opacity(flies == nil ? 1 : 0)
+                .background { if let flies { HopsEnd(hops: flies, what: .words, id: message.id) } }
+                .transition(AroundWords.outOfIt)
             if let link = message.link { LinkCard(client: client, link: link) }
         case .attachment where album != nil:
             AlbumView(client: client, members: album ?? [])
@@ -1300,6 +1448,17 @@ struct MessageRow: View {
     }
 }
 
+/// What a message says.
+private struct Words: View {
+    /// How large a few emoji are, if there's nothing else.
+    static let emoji: CGFloat = 40
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View { if text.isFewEmoji { Text(text).font(.system(size: Self.emoji)) } else { FormattedText(text) } }
+}
+
 /// One after another, going on in another row where there's no more room.
 private struct Wrapped: Layout {
     let spacing: CGFloat
@@ -1458,51 +1617,86 @@ private struct QuoteHook: View {
     let hue: Hue
     /// The side the line is on here.
     let right: Bool
+    /// The message has only just come: this grows out of the line, as that bends.
+    let fresh: Bool
+    @State private var bent = false
+    @State private var grown = false
 
     var body: some View {
-        Path { path in
-            let x = Strand.x + (right ? Strand.aside : -Strand.aside)
-            path.move(to: CGPoint(x: x, y: -5))
-            path.addLine(to: CGPoint(x: x, y: 2))
-            path.addQuadCurve(to: CGPoint(x: x + 11, y: 13), control: CGPoint(x: x, y: 13))
-            path.addLine(to: CGPoint(x: Strand.words - 6, y: 13))
+        let aside = right ? Strand.aside : -Strand.aside
+        Hook(x: Strand.x + (fresh && !bent ? 0 : aside))
+            .trim(from: 0, to: fresh && !grown ? 0 : 1)
+            .stroke(hue.line, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+            .opacity(0.85)
+            .onAppear {
+                guard fresh else { return }
+                withAnimation(Pace.along.animation) { bent = true }
+                withAnimation(.easeOut(duration: 0.3).delay(0.1)) { grown = true }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private struct Hook: Shape {
+        /// Where the line is.
+        var x: Double
+
+        var animatableData: Double {
+            get { x }
+            set { x = newValue }
         }
-        .stroke(hue.line, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-        .opacity(0.85)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+
+        func path(in rect: CGRect) -> Path {
+            Path { path in
+                path.move(to: CGPoint(x: x, y: -5))
+                path.addLine(to: CGPoint(x: x, y: 2))
+                path.addQuadCurve(to: CGPoint(x: x + 11, y: 13), control: CGPoint(x: x, y: 13))
+                path.addLine(to: CGPoint(x: Strand.words - 6, y: 13))
+            }
+        }
     }
 }
 
 /// Under the newest message: the line goes on to where you write. Whoever is writing just now is on it.
 private struct ChatEnd: View {
+    /// How large their picture is.
+    static let face = 20.0
     let typing: [String]
     /// There are messages, so there's a line.
     let line: Bool
-    @Environment(AppModel.self) private var model
+    /// What was being written is here now, and has taken its place.
+    let taken: Bool
     @Environment(\.mine) private var mine
 
     var body: some View {
         Color.clear
             .frame(height: Strand.end)
             .overlay(alignment: .topLeading) { if line { StrandBeyond(hue: mine).offset(y: Strand.end) } }
-            .overlay(alignment: .leading) {
-                if let first = typing.first {
-                    HStack(spacing: 0) {
-                        Avatar(name: first, size: 20, picture: model.picture(named: first))
-                            .background { Circle().fill(.ground).padding(-2) }
-                            .frame(width: Strand.words)
-                        Text(typing.count > 1 ? "\(typing.joined(separator: " and ")) are typing" : "\(first) is typing")
-                            .font(.look(13, like: .footnote))
-                            .foregroundStyle(.dim)
-                            .lineLimit(1)
-                    }
-                    .transition(.opacity)
-                    // Under the name it says so too.
-                    .accessibilityHidden(true)
-                }
-            }
-            .animation(.easeOut(duration: 0.2), value: typing)
+            .overlay(alignment: .leading) { if !typing.isEmpty { TypingLine(names: typing).transition(.opacity) } }
+            .animation(taken ? nil : .easeOut(duration: 0.2), value: typing)
+    }
+}
+
+private struct TypingLine: View {
+    let names: [String]
+    /// The first one's picture is there, too.
+    var faced = true
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Avatar(name: names[0], size: ChatEnd.face, picture: model.picture(named: names[0]))
+                .background { Circle().fill(.ground).padding(-2) }
+                .opacity(faced ? 1 : 0)
+                .frame(width: Strand.words)
+            Text(names.count > 1 ? "\(names.joined(separator: " and ")) are typing" : "\(names[0]) is typing")
+                .font(.look(13, like: .footnote))
+                .foregroundStyle(.dim)
+                .lineLimit(1)
+        }
+        .allowsHitTesting(false)
+        // Under the name it says so too.
+        .accessibilityHidden(true)
     }
 }
 
@@ -1688,6 +1882,11 @@ private struct Composer: View {
     @Binding var error: String?
     /// Something's about to go: where it's written gets lower.
     let onSend: () -> Void
+    /// This is said, in answer to that, and here's where both set out from. It's in the chat from then on, by the id that's
+    /// returned.
+    let onSay: (String, Message?, Hops.Start, Hops.Start?) -> String
+    /// Only it couldn't be sent.
+    let onLost: (String) -> Void
     /// Up on a keyboard, in an empty box: change your last message.
     let onEditLast: () -> Void
     @Environment(AppModel.self) private var model
@@ -1711,6 +1910,9 @@ private struct Composer: View {
     @State private var looking: Picks.Ready?
     /// What shows over the box.
     @State private var over = Over()
+    /// Where what's being answered is, and what has been: that isn't to be seen here any more while it gets to the chat.
+    @State private var answerAt = Whereabouts()
+    @State private var gone: String?
 
     /// There may be something over the box.
     private struct Over: Equatable {
@@ -1762,7 +1964,9 @@ private struct Composer: View {
             .onChange(of: wanted, initial: true) { was, now in withAnimation(was == now ? nil : .box) { over = now } }
             .onChange(of: replyingTo?.id) {
                 keepDraft()
-                if replyingTo != nil, answered == nil { draft.focus() }
+                guard replyingTo != nil else { return }
+                gone = nil
+                if answered == nil { draft.focus() }
             }
             .onAppear(perform: goOnWriting)
             .onChange(of: id, goOnWriting)
@@ -1827,7 +2031,7 @@ private struct Composer: View {
     private func answering(_ message: Message) -> some View {
         let hue = message.outgoing ? mine : Hues.of(message.senderUsername)
         return HStack(spacing: 8) {
-            Image(sign: .reply).across(16).foregroundStyle(hue.line).accessibilityHidden(true)
+            Image(sign: .reply).across(16).foregroundStyle(hue.line).accessibilityHidden(true).background { Located(at: answerAt) }
             HStack(spacing: 6) {
                 Text(message.outgoing ? "You" : message.senderUsername)
                     .font(.look(13.5, .semibold, like: .footnote))
@@ -1844,6 +2048,7 @@ private struct Composer: View {
             Spacer(minLength: 0)
             SignButton("Cancel Reply", .x, across: 18, room: 36) { replyingTo = nil }.foregroundStyle(.dim)
         }
+        .opacity(message.id == gone ? 0 : 1)
         .frame(minHeight: 36)
     }
 
@@ -1963,8 +2168,10 @@ private struct Composer: View {
                     .padding(.vertical, 9)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                    // Not still fading over what's written there.
-                    .transition(.identity)
+                    // Not still fading over what's written there, nor in the way of what sets out from there.
+                    .transition(.asymmetric(
+                        insertion: draft.gone ? .opacity.animation(.easeOut(duration: 0.2).delay(0.15)) : .identity, removal: .identity
+                    ))
             }
         }
         .frame(minHeight: 38)
@@ -2103,31 +2310,45 @@ private struct Composer: View {
     }
 
     private func sendText() {
-        onSend()
-        let text = draft.take().trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.finish().trimmingCharacters(in: .whitespacesAndNewlines)
+        let start = draft.start(plain: isPlain(text), large: text.isFewEmoji ? .systemFont(ofSize: Words.emoji) : nil)
+        _ = draft.take()
         defer {
             keepDraft()
             Drafts.save()
         }
         if !picks.ready.isEmpty {
+            onSend()
             // What's written goes with them, as their caption.
             let files = picks.take()
-            return send(files, caption: text, answering: answeredNow())
+            return send(files, caption: text, answering: answeredNow()?.id)
         }
         guard !text.isEmpty else { return }
+        let answer = answerAt.frame.map { Hops.Start(at: CGPoint(x: $0.minX, y: $0.midY), middle: true, fades: true) }
         let reply = answeredNow()
+        withAnimation(.easeOut(duration: 0.1)) { gone = reply?.id }
+        // So long that it goes as a file.
+        let sent = text.utf8.count > 60_000 ? nil : onSay(text, reply, start, answer)
         Task {
-            do { _ = try await client.sendReply(conversationId: id, text: text, replyTo: reply) } catch {
+            do { _ = try await client.sendReply(conversationId: id, text: text, replyTo: reply?.id, id: sent) } catch {
                 // It's in the chat as "Not sent", to try again there.
                 self.error = error.text
+                if let sent { onLost(sent) }
             }
         }
     }
 
+    /// Whether it looks the same in the chat as where it's written.
+    private func isPlain(_ text: String) -> Bool {
+        let blocks = formatText(text: text, people: people.map(\.username))
+        guard blocks.count == 1, case .paragraph(let spans) = blocks[0], spans.count == 1, let span = spans.first else { return false }
+        return !span.bold && !span.italic && !span.strike && !span.code && !span.mention && span.link == nil
+    }
+
     /// The message that what's being sent answers; the next one doesn't.
-    private func answeredNow() -> String? {
+    private func answeredNow() -> Message? {
         defer { replyingTo = nil }
-        return replyingTo?.id
+        return replyingTo
     }
 
     /// Send files in the order they were picked, shown together; the caption
@@ -2180,7 +2401,7 @@ private struct Composer: View {
                     return
                 }
                 onSend()
-                let reply = answeredNow()
+                let reply = answeredNow()?.id
                 keepDraft()
                 _ = try await client.sendVoice(
                     conversationId: id, bytes: sound, mime: "audio/ogg", durationMs: length, moments: moments, replyTo: reply

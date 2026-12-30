@@ -213,6 +213,104 @@ final class MessageListTests: XCTestCase {
         XCTAssertEqual(holds.frame, holds.bounds)
     }
 
+    /// The display does the gliding there. What it passes shows until it's past.
+    func testShowsWhatsOnTheWayToItsEnd() async throws {
+        let chat = try show(Chat(rows(300)))
+        await wait(0.4)
+        for far: CGFloat in [400, 1000, 1500, 1900, 2400, 4000] {
+            var left = far
+            let there = try XCTUnwrap(chat.rows.last { row in
+                left -= row.high
+                return left < 0
+            })
+            chat.place.show(there.id)
+            await wait(0.9)
+            XCTAssertFalse(chat.place.ends)
+            chat.place.goToEnd()
+            await wait(1.1)
+            XCTAssertEqual(try XCTUnwrap(eyes.see()?.short), 0, accuracy: 0.6)
+            XCTAssertLessThan(eyes.hole, 1.5, "\(Int(far)): \(eyes.worst)")
+        }
+    }
+
+    /// What you've written sets out from there, and never goes back. It's where it belongs as soon as the chat is.
+    func testYourWordsFlyToTheirPlace() async throws {
+        let chat = try show(Chat(rows(60)))
+        await wait(0.4)
+        // The next one while the first is still on its way, too.
+        for pause in [0.15, 0.15, 1] {
+            let (id, eyes) = (write(in: chat), try XCTUnwrap(eyes))
+            var ways: [CGRect] = [], shown: [Double] = []
+            eyes.each = { _ in
+                eyes.find("copy of \(id)").map { ways.append($0) }
+                if !ways.isEmpty { shown.append(eyes.shows("copy of \(id)") + eyes.shows("words of \(id)")) }
+            }
+            await wait(pause)
+            let first = try XCTUnwrap(ways.first)
+            XCTAssertEqual(first.minX, Self.written.x, accuracy: 8)
+            XCTAssertEqual(first.minY, Self.written.y, accuracy: 12)
+            for (one, next) in zip(ways, ways.dropFirst()) {
+                XCTAssertLessThan(next.minY, one.minY + 0.6)
+                XCTAssertLessThan(next.minX, one.minX + 0.6)
+            }
+            for sum in shown { XCTAssertEqual(sum, 1, accuracy: 0.01, "once, in every picture") }
+            guard pause > 0.5, let last = ways.last, let row = eyes.find(id) else { continue }
+            XCTAssertEqual(last.minX, 56, accuracy: 1)
+            XCTAssertEqual(last.minY, row.minY, accuracy: 1)
+            XCTAssertEqual(last.width, 121, accuracy: 0.6, "as wide as its place, and a bit")
+            XCTAssertGreaterThan(shown.count, ways.count)
+        }
+        XCTAssertFalse(chat.rows.contains { $0.flies })
+        XCTAssertFalse(Mark.all.contains { $0.id.hasPrefix("copy") && $0.window != nil })
+        XCTAssertLessThan(eyes.hole, 4, eyes.worst)
+    }
+
+    /// With a finger on the list they go along with the rows, and do the rest of their way there.
+    func testAFingerTakesYourWordsAlong() async throws {
+        let chat = try show(Chat(rows(60)))
+        await wait(0.4)
+        let id = write(in: chat)
+        await wait(0.12)
+        let (list, eyes) = (try XCTUnwrap(list), try XCTUnwrap(eyes))
+        func apart() -> CGFloat? {
+            guard let copy = eyes.find("copy of \(id)"), let row = eyes.find(id) else { return nil }
+            return copy.minY - row.minY
+        }
+        var ways = [try XCTUnwrap(apart())], shown: [Double] = []
+        XCTAssertGreaterThan(ways[0], 3)
+        list.delegate?.scrollViewWillBeginDragging?(list)
+        list.contentOffset.y -= 80
+        // What's only just been put among the rows is nowhere until it's been on the screen once.
+        CATransaction.flush()
+        eyes.each = { _ in
+            apart().map { ways.append($0) }
+            shown.append(eyes.shows("copy of \(id)") + eyes.shows("words of \(id)"))
+        }
+        await wait(0.1)
+        XCTAssertTrue(chat.rows.last!.flies)
+        list.contentOffset.y -= 40
+        await wait(0.3)
+        XCTAssertFalse(chat.rows.last!.flies)
+        XCTAssertNil(apart())
+        XCTAssertGreaterThan(ways.count, 5)
+        for (one, next) in zip(ways, ways.dropFirst()) { XCTAssertLessThan(next, one + 0.6) }
+        XCTAssertEqual(ways.last!, 0, accuracy: 1)
+        for sum in shown { XCTAssertEqual(sum, 1, accuracy: 0.01, "once, in every picture") }
+    }
+
+    /// Whatever goes wrong, nobody's words stay away.
+    func testWordsWithoutAPlaceShowAllTheSame() async throws {
+        let chat = try show(Chat(rows(3)))
+        var shows = false
+        chat.place.hops.start("nobody") { shows = true }
+        chat.place.hops.add(.words, of: "nobody", from: Hops.Start(at: Self.written), Mark(id: "copy of nobody"))
+        await wait(1)
+        XCTAssertFalse(shows)
+        await wait(0.8)
+        XCTAssertTrue(shows)
+        XCTAssertNil(eyes.find("copy of nobody"))
+    }
+
     /// A tap on the clock. UIKit alone would go as far as rows were made by then.
     func testATapOnTheClockGoesToTheTop() async throws {
         try show(Chat(rows(300)))
@@ -345,6 +443,22 @@ final class MessageListTests: XCTestCase {
         return find(window)
     }
 
+    /// Where a message is written, on the screen.
+    private static let written = CGPoint(x: 90, y: high + 15)
+
+    /// A new message of your own that flies from there.
+    private func write(in chat: Chat) -> String {
+        var row = rows(1, high: 40)[0]
+        (row.speaks, row.flies) = (true, true)
+        chat.place.hops.start(row.id) { chat.rows.firstIndex { $0.id == row.id }.map { chat.rows[$0].flies = false } }
+        chat.place.hops.add(.words, of: row.id, from: Hops.Start(at: Self.written, same: true), Mark(id: "copy of \(row.id)"))
+        withAnimation(.snappy(duration: 0.25)) {
+            chat.mine = true
+            chat.rows.append(row)
+        }
+        return row.id
+    }
+
     /// What the rows are in. UIKit puts views of its own into the list too, on iOS 27 before this one.
     private var holds: UIView? { list?.subviews.first { $0.subviews.contains { $0 is RowHost } } }
 
@@ -372,9 +486,13 @@ private final class Chat {
     struct Row: Equatable {
         let id: String
         var high: CGFloat
+        /// There are words in it, and they're still on their way.
+        var speaks = false
+        var flies = false
     }
 
     var rows: [Row]
+    var mine = false
     let opensAt: Scrolling.Spot
     let more: Bool
     let place = ListPlace()
@@ -400,7 +518,7 @@ private struct Showing: View {
         let rows = chat.rows
         VStack(spacing: 0) {
             MessageList(
-                place: chat.place, ids: rows.map(\.id), opensAt: chat.opensAt, mine: false, kept: chat.kept,
+                place: chat.place, ids: rows.map(\.id), opensAt: chat.opensAt, mine: chat.mine, kept: chat.kept,
                 older: chat.more ? { chat.asked += 1 } : nil,
                 input: { part -> Chat.Row in
                     switch part {
@@ -411,10 +529,20 @@ private struct Showing: View {
                 }
             ) { row in
                 Block(high: row.high + (chat.grown[row.id] ?? 0)) { Mark(id: row.id) }
+                    .overlay(alignment: .topLeading) {
+                        if row.speaks {
+                            Mark(id: "words of \(row.id)")
+                                .opacity(row.flies ? 0 : 1)
+                                .background { if row.flies { HopsEnd(hops: chat.place.hops, what: .words, id: row.id) } }
+                                .frame(width: 120, height: 20)
+                                .padding(.leading, 56)
+                        }
+                    }
                     .modifier(Restless(is: chat.restless == row.id))
             }
             Mark(id: "bar").frame(height: bar + chat.keyboard)
         }
+        .overlay { HopsAir(hops: chat.place.hops).allowsHitTesting(false) }
         .ignoresSafeArea()
     }
 }
@@ -520,10 +648,18 @@ private final class Watcher: NSObject {
 
     /// Nil as long as there's nothing on the screen.
     func see() -> Picture? {
-        let spots = Mark.all.filter { $0.window === window }.compactMap { spot in rect(spot).map { (spot.id, $0) } }
+        let spots = Mark.all.filter { $0.window === window && !$0.id.contains(" of ") }.compactMap { spot in rect(spot).map { (spot.id, $0) } }
         guard let high = spots.first(where: { $0.0 == "bar" })?.1.minY else { return nil }
         let rows = spots.filter { $0.0 != "bar" && $0.1.maxY > 0.5 && $0.1.minY < high - 0.5 }
         return Picture(rows: rows.map { ($0.0, $0.1.minY, $0.1.maxY) }.sorted { $0.1 < $1.1 }, high: high)
+    }
+
+    func find(_ id: String) -> CGRect? { Mark.all.first { $0.window === window && $0.id == id }.flatMap(rect) }
+
+    /// How much of it there is to see: 1 is all of it.
+    func shows(_ id: String) -> Double {
+        guard let view = Mark.all.first(where: { $0.window === window && $0.id == id }), rect(view) != nil else { return 0 }
+        return sequence(first: view.layer, next: \.superlayer).reduce(1) { $0 * Double($1.presentation()?.opacity ?? 0) }
     }
 
     /// As it was on the screen just now, movements and all.

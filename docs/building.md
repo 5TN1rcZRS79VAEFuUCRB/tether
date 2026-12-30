@@ -245,6 +245,11 @@ when a test failed (`iPhone-failed-TEST.txt`, a sample of all its threads).
 A Mac with memory to spare can run them all at once, on an iPhone and an iPad and
 on each version of iOS it has simulators for: `ios/everywhere.sh`.
 
+A chat's list is Tether's own (SwiftUI's jumps, and can hang). Where its rows go
+is worked out in `Scrolling.swift`, which knows nothing of views and is tested by
+itself; `MessageList.swift` shows them, and `Hops.swift` lets what you've written
+fly from the message box to its place in the chat.
+
 CI builds it on every push to main and checks signing up, chatting and calls on
 an iPhone simulator. Before a release, `gh workflow run ios.yml -f full=true`
 runs every test on an iPhone and an iPad and builds the app for real devices

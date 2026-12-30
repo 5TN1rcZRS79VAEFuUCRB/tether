@@ -25,33 +25,63 @@ enum Strand {
     /// The piece from what a row has on the line, `from` under its upper edge, to what's next, which may be under
     /// its lower one. It's seen from `start` on: before that it's behind a picture.
     static func piece(_ tie: Tie, from: Double, start: Double, high: Double) -> Curve {
-        let to = high + tie.below
-        let long = to - from
+        Bend(tie).piece(from: from, start: start, high: high)
+    }
+}
+
+/// How a row's piece of the line bends. As numbers, so that it can go over into another little by little.
+struct Bend: AdditiveArithmetic {
+    /// How far aside its four points are, how much more the two between are if it's long, how far those are from the ends
+    /// (as parts of how long it is), and how far under its row it ends.
+    private(set) var parts: SIMD16<Double>
+
+    static let zero = Bend(parts: .zero)
+
+    init(parts: SIMD16<Double>) { self.parts = parts }
+
+    private init(_ aside: (Double, Double, Double, Double), long: (Double, Double) = (0, 0), ends: (Double, Double), below: Double) {
+        parts = .zero
+        (parts[0], parts[1], parts[2], parts[3]) = aside
+        (parts[4], parts[5]) = long
+        (parts[6], parts[7]) = ends
+        parts[8] = below
+    }
+
+    init(_ tie: Tie) {
         let side = tie.right ? 1.0 : -1.0
-        let away = side * aside
-        func spot(_ aside: Double, _ y: Double) -> Spot { Spot(x + aside, y) }
-        let whole: Curve
+        let away = side * Strand.aside
         switch (tie.first, tie.last) {
         case (true, true):
-            let bend = side * min(long * 0.055, 6.5) * 1.33
             // At the lower end it's upright: from there it goes straight on to you.
-            whole = Curve(
-                a: spot(0, from), b: spot(tie.ends ? bend * 1.5 : bend, from + long * 0.3),
-                c: spot(tie.ends ? 0 : bend, to - long * 0.3), d: spot(0, to)
-            )
+            self.init((0, 0, 0, 0), long: (tie.ends ? side * 1.5 : side, tie.ends ? 0 : side), ends: (0.3, 0.3), below: tie.below)
         // Out beside the first message, straight on beside those between, and back beside the last.
-        case (true, false):
-            whole = Curve(a: spot(0, from), b: spot(away * 0.8, from + long * 0.35), c: spot(away, to - long * 0.4), d: spot(away, to))
-        case (false, false):
-            whole = Curve(a: spot(away, from), b: spot(away, from + long / 3), c: spot(away, to - long / 3), d: spot(away, to))
-        case (false, true):
-            whole = Curve(
-                a: spot(away, from), b: spot(away, from + long * 0.4),
-                c: spot(tie.ends ? 0 : away * 0.8, to - long * 0.35), d: spot(0, to)
-            )
+        case (true, false): self.init((0, away * 0.8, away, away), ends: (0.35, 0.4), below: tie.below)
+        case (false, false): self.init((away, away, away, away), ends: (1.0 / 3, 1.0 / 3), below: tie.below)
+        case (false, true): self.init((away, away, tie.ends ? 0 : away * 0.8, 0), ends: (0.4, 0.35), below: tie.below)
         }
-        return whole.under(start)
     }
+
+    /// Not bent yet, but as long.
+    var straight: Bend {
+        var straight = self
+        for number in 0..<6 { straight.parts[number] = 0 }
+        return straight
+    }
+
+    func piece(from: Double, start: Double, high: Double) -> Curve {
+        let to = high + parts[8]
+        let long = to - from
+        let more = min(long * 0.055, 6.5) * 1.33
+        func spot(_ aside: Double, _ y: Double) -> Spot { Spot(Strand.x + aside, y) }
+        return Curve(
+            a: spot(parts[0], from), b: spot(parts[1] + parts[4] * more, from + long * parts[6]),
+            c: spot(parts[2] + parts[5] * more, to - long * parts[7]), d: spot(parts[3], to)
+        ).under(start)
+    }
+
+    static func + (one: Bend, other: Bend) -> Bend { Bend(parts: one.parts + other.parts) }
+
+    static func - (one: Bend, other: Bend) -> Bend { Bend(parts: one.parts - other.parts) }
 }
 
 /// How the line goes on from one row of a chat to the next.

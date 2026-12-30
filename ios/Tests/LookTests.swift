@@ -373,6 +373,24 @@ final class LookTests: XCTestCase {
         }
     }
 
+    /// A new row's piece is straight at first, and bends then: every point goes straight to its place.
+    func testTheLineBendsLittleByLittle() {
+        for tie in [Tie(), Tie(right: false), Tie(ends: true), Tie(last: false), Tie(first: false), Tie(first: false, last: false)] {
+            let bent = Bend(tie)
+            func piece(_ bend: Bend) -> Curve { bend.piece(from: Strand.faceAt, start: 0, high: 120) }
+            let (from, to) = (piece(bent.straight), piece(bent))
+            for part in stride(from: 0.0, through: 1, by: 0.125) {
+                XCTAssertEqual(from.at(part).x, Strand.x, accuracy: 0.001)
+                XCTAssertEqual(from.at(part).y, to.at(part).y, accuracy: 0.001, "it only goes sideways")
+            }
+            let half = piece(bent.straight + Bend(parts: (bent - bent.straight).parts * 0.5))
+            for part in stride(from: 0.0, through: 1, by: 0.125) {
+                assertNear(half.at(part), (from.at(part) + to.at(part)) * 0.5, 0.001)
+            }
+            assertNear(Strand.piece(tie, from: Strand.faceAt, start: 0, high: 120).at(0.4), to.at(0.4), 0.001)
+        }
+    }
+
     /// What's behind a picture isn't drawn, and the rest is where it was.
     func testTheLineBeginsUnderAPicture() {
         let whole = Strand.piece(Tie(), from: Strand.faceAt, start: 0, high: 140)
