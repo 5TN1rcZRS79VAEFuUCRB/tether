@@ -838,15 +838,15 @@ final class ChatTests: XCTestCase {
         them.type("erin")
         app.buttons["Start"].tap()
         let message = app.textViews["message"], said = app.scrollViews.staticTexts
-        func write(_ text: String) {
+        /// Sends it and waits until it's there, or until `answer` is: on a fast Mac hers push it out of sight at once.
+        func write(_ text: String, until answer: String? = nil, _ seconds: TimeInterval = 10) {
             wait(message)
             message.tap()
             message.type(text)
             app.buttons["Send"].tap()
-            wait(said[text].firstMatch, 10)
+            wait(said[answer ?? text].firstMatch, seconds)
         }
-        write("talk to me")
-        wait(said["that's all for now"], 240)
+        write("talk to me", until: "that's all for now", 240)
 
         var newest = "that's all for now", came = 0, gaps: [String] = []
         /// How far the newest message is over the message box, a moment after it opened and once it had the time to settle.
