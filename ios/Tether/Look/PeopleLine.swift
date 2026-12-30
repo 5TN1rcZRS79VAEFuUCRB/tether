@@ -26,7 +26,8 @@ struct PeopleLine: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 TimelineView(.animation(minimumInterval: nil, paused: !awake)) { timeline in
                     let _ = step(to: timeline.date)
-                    Canvas { context, _ in draw(context) } symbols: { symbols }
+                    // It's told the time, as only what's given something new is drawn again.
+                    Canvas { context, _ in draw(context, timeline.date) } symbols: { symbols }
                 }
                 .accessibilityHidden(true)
                 .overlay(alignment: .topLeading) { buttons }
@@ -68,7 +69,7 @@ struct PeopleLine: View {
         Task { awake = false }
     }
 
-    private func draw(_ context: GraphicsContext) {
+    private func draw(_ context: GraphicsContext, _: Date) {
         for mate in mates {
             guard let place = line.place(mate.id) else { continue }
             var here = context

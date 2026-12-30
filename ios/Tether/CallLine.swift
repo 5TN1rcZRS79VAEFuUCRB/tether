@@ -187,8 +187,9 @@ struct CallLine: View {
             let seats = strip ? Seats.strip(mates.count, mine: mine, size: size) : Seats.inCall(mates.count, mine: mine, size: size)
             TimelineView(.animation(minimumInterval: 1 / 60, paused: !awake)) { timeline in
                 let _ = step(to: timeline.date)
+                // They're told the time, as only what's given something new is drawn again.
                 ZStack(alignment: .topLeading) {
-                    ForEach(mates) { person($0) }
+                    ForEach(mates) { person($0, timeline.date) }
                     lines(seats, size, timeline.date)
                 }
             }
@@ -288,7 +289,7 @@ struct CallLine: View {
     private func films(_ mate: CallMate) -> Bool { mate.you && mine != nil }
 
     @ViewBuilder
-    private func person(_ mate: CallMate) -> some View {
+    private func person(_ mate: CallMate, _: Date) -> some View {
         if let place = line.place(mate.id) {
             let size = CGSize(width: place.width, height: place.height)
             MatePicture(mate: mate, films: films(mate), size: size, ring: ring)

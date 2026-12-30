@@ -71,7 +71,8 @@ struct RootView: View {
             .accessibilityHidden(call?.hidden == false)
             // Still there to watch, in a corner.
             if let call, call.hidden { WatchedView(call: call).transition(.opacity) }
-            if let call, !call.hidden { CallView(call: call).transition(.move(edge: .bottom)) }
+            // It comes in as one, also what's on it a moment later: everybody's faces.
+            if let call, !call.hidden { CallView(call: call).geometryGroup().transition(.move(edge: .bottom)) }
         }
         .animation(.default, value: call?.hidden)
         .saying($calls.said)
