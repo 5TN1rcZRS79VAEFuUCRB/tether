@@ -9,6 +9,7 @@ struct ConversationsView: View {
     @State private var conversations: [Conversation] = []
     /// Who's on the line over the chats. It's by who wrote last, but only at first: nobody should jump to and fro.
     @State private var people: [String] = []
+    @State private var around = PeopleLine.Around()
     /// The conversation that's open: beside the list on an iPad, over it on an iPhone.
     @State private var open: String?
     /// The one that's about to, once what it opens with has been read.
@@ -72,6 +73,14 @@ struct ConversationsView: View {
             // Back from a chat: what was read there isn't unread here. (The list
             // may have counted a message that came in before the chat marked it read.)
             .onChange(of: open) { Task { await reload() } }
+            .onChange(of: open != nil && !beside, initial: true) { _, covered in
+                if covered { return around.covered = true }
+                // Once its page has gone.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    if open == nil || beside { around.covered = false }
+                }
+            }
             .onChange(of: model.openRequest, initial: true) {
                 guard let wanted = model.openRequest else { return }
                 model.openRequest = nil
@@ -153,7 +162,7 @@ struct ConversationsView: View {
     private var list: some View {
         List(selection: Binding { showing } set: { if let chat = $0 { go(to: chat) } else { open = nil } }) {
             if search.isEmpty, !people.isEmpty {
-                PeopleLine(mates: mates, onTap: talk)
+                PeopleLine(mates: mates, around: around, onTap: talk)
                     .plainRow(.init(top: 0, leading: 0, bottom: 6, trailing: 0))
                     .selectionDisabled()
             }
@@ -179,6 +188,7 @@ struct ConversationsView: View {
             }
         }
         .listStyle(.plain)
+        .onScroll { around.scrolls = $0 }
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
         .contentMargins(.bottom, 10, for: .scrollContent)

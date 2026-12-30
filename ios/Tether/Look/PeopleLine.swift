@@ -10,7 +10,18 @@ struct PeopleLine: View {
         let typing: Bool
     }
 
+    /// What it waits for: two things that move at once get in each other's way.
+    @MainActor
+    @Observable
+    final class Around {
+        /// The list it's in is being scrolled.
+        var scrolls = false
+        /// A page lies over it, or is on its way there or back.
+        var covered = false
+    }
+
     let mates: [Mate]
+    let around: Around
     let onTap: (Mate) -> Void
     @State private var motion = Motion(Line(thick: 3.2, slack: 1.2, deepest: 18), sways: 0.4, lasts: 12)
     @State private var awake = true
@@ -24,7 +35,7 @@ struct PeopleLine: View {
         GeometryReader { geometry in
             let size = Spot(max(geometry.size.width, Double(mates.count) * Seats.apart + 10), high)
             ScrollView(.horizontal, showsIndicators: false) {
-                TimelineView(.animation(minimumInterval: 1 / 60, paused: !awake)) { timeline in
+                TimelineView(.animation(minimumInterval: 1 / 60, paused: !awake || around.scrolls || around.covered)) { timeline in
                     let _ = step(to: timeline.date)
                     // It's told the time, as only what's given something new is drawn again.
                     Canvas { context, _ in draw(context, timeline.date) } symbols: { symbols }
@@ -116,5 +127,13 @@ struct PeopleLine: View {
             .position(x: seat.at.x, y: high / 2)
             .accessibilityLabel(mate.typing ? "\(mate.name), typing" : mate.name)
         }
+    }
+}
+
+extension View {
+    /// Says when what's in there begins to be scrolled, and when it's at rest again. iOS 17 can't tell.
+    @ViewBuilder
+    func onScroll(_ moves: @escaping (Bool) -> Void) -> some View {
+        if #available(iOS 18, *) { onScrollPhaseChange { _, phase in moves(phase != .idle) } } else { self }
     }
 }
