@@ -689,16 +689,22 @@ impl TetherClient {
 
     /// Send files in this order, shown together if there are several; the
     /// caption goes with the last, and what they answer with the first. They
-    /// go on by themselves, also when nobody waits for this any more.
+    /// go on by themselves, also when nobody waits for this any more. An app
+    /// that wants to know their messages again says what the `ids` are to be,
+    /// one for each file, as in `send_reply`.
+    #[uniffi::method(default(ids = []))]
     pub async fn send_files(
         &self,
         conversation_id: String,
         files: Vec<NewFile>,
         caption: Option<String>,
         reply_to: Option<String>,
+        ids: Vec<String>,
     ) -> Result<(), TetherError> {
         let files = files.into_iter().map(Into::into).collect();
-        call!(self, |client| client.send_files(&conversation_id, files, caption.as_deref(), reply_to.as_deref()))
+        call!(self, |client| {
+            client.send_files_as(&ids, &conversation_id, files, caption.as_deref(), reply_to.as_deref())
+        })
     }
 
     /// Send a voice message: an Ogg Opus (or MP4 AAC) recording, with how loud

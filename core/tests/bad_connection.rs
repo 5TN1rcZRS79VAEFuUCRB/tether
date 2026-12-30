@@ -733,13 +733,19 @@ async fn files_sent_together_all_wait_and_all_go() {
 
     // Nor does one that can't be read.
     let gone = NewFile { content: Content::Copy(server.data_dir().join("gone")), ..file("gone.png") };
-    let refused = alice.send_files(&dm, vec![file("6.png"), gone, file("7.png")], Some("Two"), None).await.unwrap_err();
+    let ids = ["6", "0", "7"].map(|digit| digit.repeat(32));
+    let files = vec![file("6.png"), gone, file("7.png")];
+    let refused = alice.send_files_as(&ids, &dm, files, Some("Two"), None).await.unwrap_err();
     assert!(refused.to_string().contains("Couldn't read gone.png"), "{refused}");
     bob.sync().await.unwrap();
     let there = shown(&bob).split_off(5);
     let caption = Some("Two".to_owned());
     let received = MessageStatus::Received;
     assert_eq!(there, [("6.png".to_owned(), 0, 2, None, received), ("7.png".to_owned(), 1, 2, caption, received)]);
+    // Both are known by the ids they were to have.
+    let last: Vec<_> = bob.messages(&dm, None, 2).unwrap().into_iter().map(|message| message.id).collect();
+    assert_eq!(last, [ids[0].clone(), ids[2].clone()]);
+    assert!(alice.send_files_as(&["8".into()], &dm, vec![file("8.png")], None, None).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

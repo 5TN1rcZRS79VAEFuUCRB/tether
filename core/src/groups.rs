@@ -1358,9 +1358,7 @@ impl Client {
         text: &str,
         reply_to: Option<&str>,
     ) -> Result<Message> {
-        if id.is_some_and(|id| id.len() != 32 || !id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))) {
-            return Err(Error::Invalid("That's no message's id.".into()));
-        }
+        id.map_or(Ok(()), check_id)?;
         let text = text.trim_end();
         let long = text.len() > MAX_TEXT_SIZE;
         if !long {
@@ -1384,11 +1382,7 @@ impl Client {
                 MessageBody::Text { text, reply_to, link: None },
             )
         };
-        let mut envelope = Envelope::new(body);
-        if let Some(id) = id {
-            envelope.id = id.to_owned();
-        }
-        self.send_body(conversation_id, envelope, shown, false).await
+        self.send_body(conversation_id, envelope(id, body), shown, false).await
     }
 
     /// React to a message with `emoji`, replacing your earlier reaction to
@@ -1498,46 +1492,62 @@ impl Client {
         caption: Option<&str>,
         reply_to: Option<&str>,
     ) -> Result<()> {
+        self.send_files_as(&[], conversation_id, files, caption, reply_to).await
+    }
+
+    /// The same for an app that wants to know their messages again: it says
+    /// what the ids are to be, one for each file, as in `send_as`.
+    pub async fn send_files_as(
+        &self,
+        ids: &[String],
+        conversation_id: &str,
+        files: Vec<NewFile>,
+        caption: Option<&str>,
+        reply_to: Option<&str>,
+    ) -> Result<()> {
+        ids.iter().try_for_each(|id| check_id(id))?;
         self.check_joined(conversation_id)?;
-        let (mut files, too_big): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| file.content.fits());
+        let files = files.into_iter().enumerate().map(|(index, file)| (ids.get(index), file));
+        let (mut files, too_big): (Vec<_>, Vec<_>) = files.partition(|(_, file)| file.content.fits());
         let mut caption = caption;
         if let Some(long) = caption.take_if(|caption| caption.len() > MAX_TEXT_SIZE) {
             let content = Content::Bytes(long.as_bytes().to_vec());
-            files.push(NewFile { name: LONG_TEXT.into(), mime: "text/plain".into(), content });
+            files.push((None, NewFile { name: LONG_TEXT.into(), mime: "text/plain".into(), content }));
         }
         let mut ready = Vec::new();
         let mut left_out = Ok(());
-        for NewFile { name, mime, content } in files {
+        for (id, NewFile { name, mime, content }) in files {
             let prepared = match content.take().await {
                 Ok(bytes) => self.prepare_attachment(&bytes, &mime, &name).await,
                 Err(error) => Err(Error::Invalid(format!("Couldn't read {name}: {error}"))),
             };
             match prepared {
-                Ok(attachment) => ready.push(attachment),
+                Ok(attachment) => ready.push((id, attachment)),
                 Err(error) => left_out = Err(error),
             }
         }
         let album = (ready.len() > 1).then(|| uuid::Uuid::new_v4().simple().to_string());
         let count = ready.len() as u32;
-        let new = (0..count).zip(ready).map(|(index, mut attachment)| {
+        let new = (0..count).zip(ready).map(|(index, (id, mut attachment))| {
             attachment.caption = caption.filter(|_| index + 1 == count).map(str::to_owned);
             attachment.reply_to = reply_to.filter(|_| index == 0).map(str::to_owned);
             attachment.album = album.clone().map(|id| Album { id, index, count });
-            (Envelope::new(Body::Attachment(attachment.clone())), MessageBody::Attachment(attachment))
+            let body = Body::Attachment(attachment.clone());
+            (envelope(id.map(String::as_str), body), MessageBody::Attachment(attachment))
         });
         let mut result = Ok(());
         for message in self.show_unsent(conversation_id, new.collect())? {
             let sent = self.send_stored(&message.id).await;
             result = result.and(sent);
         }
-        for file in &too_big {
+        for (_, file) in &too_big {
             if let Content::Copy(path) = &file.content {
                 let _ = tokio::fs::remove_file(path).await;
             }
         }
         match too_big.as_slice() {
             [] => result.and(left_out),
-            [file] => Err(Error::Invalid(format!("{} is too big: files can be at most 100 MB.", file.name))),
+            [(_, file)] => Err(Error::Invalid(format!("{} is too big: files can be at most 100 MB.", file.name))),
             files => Err(Error::Invalid(format!("{} files are too big: at most 100 MB each.", files.len()))),
         }
     }
@@ -2350,6 +2360,21 @@ impl Content {
             }
         }
     }
+}
+
+/// What an app says a message's id is to be.
+fn check_id(id: &str) -> Result<()> {
+    if id.len() == 32 && id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(())
+    } else {
+        Err(Error::Invalid("That's no message's id.".into()))
+    }
+}
+
+/// A new message, with that id if the app has said one.
+fn envelope(id: Option<&str>, body: Body) -> Envelope {
+    let new = Envelope::new(body);
+    Envelope { id: id.map_or(new.id, str::to_owned), ..new }
 }
 
 /// Encrypt a file, without the place a photo or video was taken at. Its
