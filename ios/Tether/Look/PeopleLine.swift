@@ -24,7 +24,7 @@ struct PeopleLine: View {
         GeometryReader { geometry in
             let size = Spot(max(geometry.size.width, Double(mates.count) * Seats.apart + 10), high)
             ScrollView(.horizontal, showsIndicators: false) {
-                TimelineView(.animation(minimumInterval: nil, paused: !awake)) { timeline in
+                TimelineView(.animation(minimumInterval: 1 / 60, paused: !awake)) { timeline in
                     let _ = step(to: timeline.date)
                     // It's told the time, as only what's given something new is drawn again.
                     Canvas { context, _ in draw(context, timeline.date) } symbols: { symbols }

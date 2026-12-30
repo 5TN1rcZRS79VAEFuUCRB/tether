@@ -220,7 +220,7 @@ private struct Waves: View {
     @Environment(\.still) private var still
 
     var body: some View {
-        TimelineView(.animation(paused: still)) { timeline in
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: still)) { timeline in
             // Nothing waves with movement switched off, but it can be seen all the same.
             let wave = still ? nil : timeline.date.timeIntervalSince(since) / 1.8
             ZStack {

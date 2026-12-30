@@ -166,6 +166,8 @@ final class RowsView: UIScrollView {
     private func run() {
         if link == nil {
             let link = CADisplayLink(target: Ticks(self), selector: #selector(Ticks.tick))
+            // As many pictures as the display has: what a finger moves shows every one that's missing.
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             self.link = link
         }
@@ -302,13 +304,14 @@ final class RowsView: UIScrollView {
         }
     }
 
-    /// Next to what shows, rows are made for a few thousandths of a second in each picture, so that a finger never
-    /// waits for them. At least one, or it would never get done.
+    /// Next to what shows, rows are made for a quarter of the time each picture has, so that a finger never waits for
+    /// them. At least one, or it would never get done.
     private func spare(_ now: CFTimeInterval) -> () -> Bool {
-        if now - spareSince > 0.012 { (spareSince, spared) = (now, false) }
+        let each = min(max(link?.duration ?? 0, 1 / 120), 1 / 60)
+        if now - spareSince > 0.7 * each { (spareSince, spared) = (now, false) }
         return { [unowned self] in
             defer { spared = true }
-            return !spared || CACurrentMediaTime() < spareSince + 0.004
+            return !spared || CACurrentMediaTime() < spareSince + each / 4
         }
     }
 

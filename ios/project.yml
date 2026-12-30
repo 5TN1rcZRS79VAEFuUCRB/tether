@@ -47,6 +47,8 @@ targets:
         LSRequiresIPhoneOS: true
         # Standard encryption only, so App Store Connect needn't ask about each build.
         ITSAppUsesNonExemptEncryption: false
+        # Up to 120 pictures a second on iPhones that can: without this, they show an app's own movements at 60.
+        CADisableMinimumFrameDurationOnPhone: true
         # Tether is dark, whatever the phone is set to, from the first moment on.
         UIUserInterfaceStyle: Dark
         UILaunchScreen:
