@@ -8,6 +8,8 @@ enum Strand {
     static let thick = 2.6
     /// From where on there are words.
     static let words = 56.0
+    /// The line, and whatever is on it, is left of that.
+    static let beside = 46.0
     /// How large the pictures are of those who wrote something, and the signs of what happened.
     static let face = 36.0
     static let sign = 30.0

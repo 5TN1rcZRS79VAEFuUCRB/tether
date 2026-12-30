@@ -26,6 +26,8 @@ struct ChatView: View {
     @State private var error: String?
     @State private var replyingTo: Message?
     @State private var editing: Message?
+    /// Where something was being written when that began.
+    @State private var wrote: GrowingTextView?
     /// To delete for everyone, once that's been confirmed: a message, or all of an album.
     @State private var deleting: [Message] = []
     @State private var forwarding: Forwarded?
@@ -379,7 +381,7 @@ struct ChatView: View {
             ) {
                 if let last = messages.last(where: \.editable) {
                     replyingTo = nil
-                    editing = last
+                    change(last)
                 }
             }
                 .disabled(conversation == nil)
@@ -394,7 +396,7 @@ struct ChatView: View {
         actions.quote = { quoted in Task { await show(quoted) } }
         actions.react = { react($0, $1) }
         actions.save = { save($0, $1) }
-        actions.cancel = { editing = nil }
+        actions.cancel = { change(nil) }
         actions.act = { action, shown in
             let all = shown.album ?? [shown.message]
             switch action {
@@ -412,11 +414,11 @@ struct ChatView: View {
         switch action {
         case .react: reactingTo = message
         case .reply:
-            editing = nil
+            if editing != nil { change(nil) }
             replyingTo = message
         case .edit:
             replyingTo = nil
-            editing = message
+            change(message)
         case .join, .callBack:
             if let conversation, case .call(let callId, let video, _, _, _) = message.body {
                 let joins = action == .join
@@ -493,8 +495,20 @@ struct ChatView: View {
         }
     }
 
+    /// Change that message, or no more.
+    private func change(_ message: Message?) {
+        if message != nil {
+            if editing == nil { wrote = UIResponder.first as? GrowingTextView }
+        } else {
+            // First of all this: once its box has gone, the keyboard is gone too, without sliding out.
+            if let wrote { wrote.becomeFirstResponder() } else { UIResponder.first?.resignFirstResponder() }
+            wrote = nil
+        }
+        withAnimation(.snappy(duration: 0.25)) { editing = message }
+    }
+
     private func save(_ message: Message, _ text: String) {
-        editing = nil
+        change(nil)
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text != message.preview(full: true) else { return }
         Task {
@@ -506,7 +520,7 @@ struct ChatView: View {
 
     private func delete(_ messages: [Message]) {
         if messages.contains(where: { $0.id == replyingTo?.id }) { replyingTo = nil }
-        if messages.contains(where: { $0.id == editing?.id }) { editing = nil }
+        if messages.contains(where: { $0.id == editing?.id }) { change(nil) }
         Task {
             for message in messages {
                 do { try await client.deleteMessage(conversationId: id, messageId: message.id) } catch {
@@ -957,10 +971,23 @@ struct MessageRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.trailing, 14)
-        .background(.ground)
+        .background(alignment: .topLeading) { ground(over: Strand.signAt - 10) }
         .contentShape(.rect)
         .overlay { strand(from: Strand.signAt - 10, half: happenedHalf) }
         .padding(.top, 10)
+    }
+
+    /// Held, a row is lifted off the chat, and isn't seen through where its words are. The line beside them stays where it
+    /// is: it ends just over the picture or sign that the row has on it, but isn't covered below that.
+    private func ground(over sign: Double) -> some View {
+        ZStack(alignment: .topLeading) {
+            UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 12)
+                .fill(.ground)
+                .padding(.leading, Strand.beside)
+                // Those who have seen it are on the line, or beside it.
+                .padding(.bottom, seen.isEmpty ? 0 : 20)
+            Color.ground.frame(width: Strand.beside, height: sign)
+        }
     }
 
     /// Half of how high the sign is.
@@ -1025,8 +1052,7 @@ struct MessageRow: View {
         }
         .padding(.trailing, 14)
         .padding(.vertical, 2)
-        // Held, it's lifted off the chat: it isn't seen through. Over it the line comes in.
-        .background { Color.ground.padding(.top, heading ? 3 : 0) }
+        .background(alignment: .topLeading) { ground(over: heading ? Strand.faceAt - 14 - 3 : 0).padding(.top, heading ? 3 : 0) }
         .contentShape(.rect)
         // The first of a run says when already.
         .onTapGesture { if !heading { withAnimation(.snappy(duration: 0.2)) { timed.toggle() } } }
@@ -2174,39 +2200,30 @@ private struct PickedView: View {
 /// Changing a message where it is. On a keyboard, Return saves,
 /// Shift+Return starts a new line and Escape puts it back.
 private struct EditBox: View {
-    let original: String
     let onSave: (String) -> Void
     let onCancel: () -> Void
-    @State private var text = ""
-    @FocusState private var focused: Bool
+    @State private var draft: Writing
+
+    init(original: String, onSave: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+        self.onSave = onSave
+        self.onCancel = onCancel
+        _draft = State(initialValue: Writing(changing: original))
+    }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            TextField("Edit Message", text: $text, axis: .vertical)
-                .lineLimit(1...10)
-                .focused($focused)
-                .lineSpacing(3.5)
-                .padding(.vertical, 9)
-                .modifier(Field(ground: .up, focused: focused))
-                .accessibilityIdentifier("edit message")
-                .onKeyPress(.return, phases: .down) { press in
-                    if press.modifiers.contains(.shift) { return .ignored }
-                    onSave(text)
-                    return .handled
-                }
-                .onKeyPress(.escape) {
-                    onCancel()
-                    return .handled
-                }
+            MessageField(draft: draft, turn: draft.turn, onEdit: {}, onReturn: save, onEscape: onCancel)
+                // It has that much beside the text itself.
+                .padding(.horizontal, -4)
+                .modifier(Field(ground: .up, focused: draft.writing))
             HStack(spacing: 8) {
                 Button("Cancel", action: onCancel).buttonStyle(.quiet(small: true))
-                Button("Save") { onSave(text) }.buttonStyle(.tinted(small: true))
+                Button("Save", action: save).buttonStyle(.tinted(small: true))
             }
         }
         .padding(.vertical, 4)
-        .onAppear {
-            text = original
-            focused = true
-        }
+        .onAppear { draft.focus() }
     }
+
+    private func save() { onSave(draft.finish()) }
 }

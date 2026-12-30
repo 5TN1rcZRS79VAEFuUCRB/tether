@@ -20,25 +20,35 @@ struct StrandPiece: View {
     @Environment(\.strung) private var strung
 
     var body: some View {
-        GeometryReader { geometry in
-            let high = geometry.size.height
-            let line = Path(Strand.piece(tie, from: from, start: start, high: high))
-            let style = StrokeStyle(lineWidth: Strand.thick, lineCap: .round)
+        let line = StrandCurve(tie: tie, from: from, start: start)
+        let style = StrokeStyle(lineWidth: Strand.thick, lineCap: .round)
+        Group {
             if !tie.last || next == hue {
                 line.stroke(hue.line, style: style)
             } else {
-                let stops = [Gradient.Stop(color: hue.line, location: 0.15), Gradient.Stop(color: next.line, location: 0.85)]
-                line.stroke(
-                    LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
-                        .in(CGRect(x: 0, y: from, width: Strand.words, height: high + tie.below - from)),
-                    style: style
-                )
+                GeometryReader { geometry in
+                    let stops = [Gradient.Stop(color: hue.line, location: 0.15), Gradient.Stop(color: next.line, location: 0.85)]
+                    line.stroke(
+                        LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
+                            .in(CGRect(x: 0, y: from, width: Strand.words, height: geometry.size.height + tie.below - from)),
+                        style: style
+                    )
+                }
             }
         }
         .opacity(strung ? 1 : 0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
+}
+
+/// A shape, as those know how high they are while that changes: the line stays whole while its row gets lower.
+private struct StrandCurve: Shape {
+    let tie: Tie
+    let from: Double
+    let start: Double
+
+    func path(in rect: CGRect) -> Path { Path(Strand.piece(tie, from: from, start: start, high: rect.height)) }
 }
 
 /// The line goes straight on, far beyond where a list ends: above its first message, and below while it's pulled up.

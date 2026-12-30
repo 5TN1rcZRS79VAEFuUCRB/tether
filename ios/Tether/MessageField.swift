@@ -20,19 +20,28 @@ final class Writing {
     fileprivate(set) var mention: String?
     /// Every time the box has to get higher or lower for what's written, this is another.
     private(set) var turn = 0
-    @ObservationIgnored fileprivate lazy var view = GrowingTextView()
+    /// What a message said until now that's changed where it is. None for a new one.
+    @ObservationIgnored private let sent: String?
+    @ObservationIgnored fileprivate lazy var view = GrowingTextView(changing: sent)
     /// Put there, and not written in since.
     @ObservationIgnored private var restored = false
 
+    init(changing sent: String? = nil) { self.sent = sent }
+
     var text: String { view.text ?? "" }
 
-    /// What's written, with any pending correction applied, leaving the box empty.
-    func take() -> String {
+    /// What's written, with any pending correction applied.
+    func finish() -> String {
         // Says the cursor moved, which makes the keyboard finish the word.
         view.inputDelegate?.selectionWillChange(view)
         view.inputDelegate?.selectionDidChange(view)
         view.unmarkText()
-        let text = view.text ?? ""
+        return text
+    }
+
+    /// The same, leaving the box empty.
+    func take() -> String {
+        let text = finish()
         put("", eased: true)
         return text
     }
@@ -64,7 +73,10 @@ final class Writing {
         }
     }
 
-    func focus() { view.becomeFirstResponder() }
+    /// At once, or as soon as the box is there.
+    func focus() {
+        if view.window == nil { view.wanted = true } else { view.becomeFirstResponder() }
+    }
 
     /// The whole name in place of its start.
     func finishMention(_ username: String) {
@@ -170,7 +182,20 @@ enum Drafts {
     }
 }
 
-/// Where a message is written: grows up to six lines, then scrolls.
+extension UIResponder {
+    private static weak var found: UIResponder?
+
+    /// What the keyboard writes in.
+    static var first: UIResponder? {
+        found = nil
+        UIApplication.shared.sendAction(#selector(isFirst), to: nil, from: nil, for: nil)
+        return found
+    }
+
+    @objc private func isFirst() { UIResponder.found = self }
+}
+
+/// Where a message is written, or changed: gets higher up to some lines, then scrolls.
 struct MessageField: UIViewRepresentable {
     let draft: Writing
     /// The draft's own: when it's another, the box asks for its height anew.
@@ -183,7 +208,7 @@ struct MessageField: UIViewRepresentable {
     /// Escape, while there's something to call off.
     var onEscape: (() -> Void)?
     /// Pictures pasted in, to be read, or a very long text.
-    var onPasted: ([@Sendable () throws -> Outgoing]) -> Void = { _ in }
+    var onPasted: (([@Sendable () throws -> Outgoing]) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -223,12 +248,12 @@ struct MessageField: UIViewRepresentable {
         /// What's too long for a message goes as a file, wherever it's pasted
         /// from, and one that's dropped here too.
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText pasted: String) -> Bool {
-            guard pasted.utf16.count > 1 else { return true }
+            guard let onPasted = (view as? GrowingTextView)?.onPasted, pasted.utf16.count > 1 else { return true }
             let text = view.text as NSString
             let replaced = NSIntersectionRange(range, NSRange(location: 0, length: text.length))
             let there = text.replacingCharacters(in: replaced, with: "")
             guard pastedAsFile(there: there, pasted: pasted) else { return true }
-            (view as? GrowingTextView)?.onPasted([{ try Outgoing(text: pasted) }])
+            onPasted([{ try Outgoing(text: pasted) }])
             if replaced.length > 0, let selected = view.selectedTextRange { view.replace(selected, withText: "") }
             return false
         }
@@ -250,11 +275,15 @@ final class GrowingTextView: UITextView {
     /// All that's written shows, or will once the box is high enough. It stays where it is until then, rather than being
     /// scrolled to the cursor and back.
     private var fits = true
+    /// How many lines are the most it shows at once.
+    private let lines: CGFloat
+    /// To be written in as soon as it's there.
+    fileprivate var wanted = false
 
     var onUp: () -> Void = {}
     var onReturn: () -> Void = {}
     var onEscape: (() -> Void)?
-    var onPasted: ([@Sendable () throws -> Outgoing]) -> Void = { _ in }
+    var onPasted: (([@Sendable () throws -> Outgoing]) -> Void)?
 
     /// Only a keyboard's own keys come here, not those on the screen. With
     /// Shift, Return starts a new line as ever.
@@ -272,14 +301,14 @@ final class GrowingTextView: UITextView {
     @objc private func escaped() { onEscape?() }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return isEditable }
+        if action == #selector(paste(_:)), onPasted != nil, UIPasteboard.general.hasImages { return isEditable }
         return super.canPerformAction(action, withSender: sender)
     }
 
     override func paste(_ sender: Any?) {
         let copied = UIPasteboard.general
         // Copied from a web page, a picture often comes with words: those then.
-        if copied.hasImages, !copied.hasStrings, let pictures = copied.images {
+        if let onPasted, copied.hasImages, !copied.hasStrings, let pictures = copied.images {
             if let gif = copied.data(forPasteboardType: UTType.gif.identifier), moves(gif) {
                 onPasted([{ try Outgoing(gif: gif) }])
             } else {
@@ -300,7 +329,9 @@ final class GrowingTextView: UITextView {
         super.pressesBegan(presses, with: event)
     }
 
-    init() {
+    /// To change a message that's been sent, the lines are as far apart as they are in the chat.
+    init(changing sent: String?) {
+        lines = sent == nil ? 6 : 10
         super.init(frame: .zero, textContainer: nil)
         font = .look(16)
         textColor = Tone.ink.ui
@@ -308,9 +339,15 @@ final class GrowingTextView: UITextView {
         backgroundColor = .clear
         textContainerInset = UIEdgeInsets(top: 9, left: 0, bottom: 9, right: 0)
         textContainer.lineFragmentPadding = 4
-        accessibilityLabel = "Message"
-        accessibilityIdentifier = "message"
+        accessibilityLabel = sent == nil ? "Message" : "Edit Message"
+        accessibilityIdentifier = sent == nil ? "message" : "edit message"
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        guard let sent else { return }
+        let apart = NSMutableParagraphStyle()
+        apart.lineSpacing = 3.5
+        typingAttributes = [.font: UIFont.look(16), .foregroundColor: Tone.ink.ui, .paragraphStyle: apart]
+        attributedText = NSAttributedString(string: sent, attributes: typingAttributes)
+        selectedRange = NSRange(location: (sent as NSString).length, length: 0)
     }
 
     @available(*, unavailable)
@@ -319,7 +356,7 @@ final class GrowingTextView: UITextView {
     func height(for width: CGFloat) -> CGFloat {
         let line = font?.lineHeight ?? 20
         if let known, known.wide == width, known.line == line { return known.high }
-        let most = (line * 6 + textContainerInset.top + textContainerInset.bottom).rounded(.up)
+        let most = (line * lines + textContainerInset.top + textContainerInset.bottom).rounded(.up)
         let all = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up)
         fits = all <= most
         known = (width, line, min(all, most))
@@ -332,6 +369,13 @@ final class GrowingTextView: UITextView {
         let high = height(for: bounds.width)
         defer { given = (bounds.width, high) }
         return high != given.high
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard wanted, window != nil else { return }
+        wanted = false
+        becomeFirstResponder()
     }
 
     override func layoutSubviews() {
