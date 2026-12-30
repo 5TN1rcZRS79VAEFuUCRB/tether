@@ -1033,7 +1033,7 @@ impl Client {
                             video: *video,
                         });
                     } else if let Some(announcement) =
-                        crate::notify::of_call(connection, &self.me(), conversation_id, call_id, true)
+                        crate::notify::of_call(connection, &self.me(), conversation_id, call_id)
                     {
                         events.push(Event::Announced { announcement });
                     }

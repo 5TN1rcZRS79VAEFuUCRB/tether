@@ -128,7 +128,7 @@ impl Waiting {
                 Event::Ring { conversation_id, call_id, .. }
                     if self.handled.contains(call_id) || self.over.contains(call_id) =>
                 {
-                    let now = of_call(connection, me, conversation_id, call_id, true);
+                    let now = of_call(connection, me, conversation_id, call_id);
                     announced.extend(now.filter(|now| announced.iter().all(|one| one.id != now.id)));
                     continue;
                 }
@@ -256,28 +256,16 @@ pub(crate) fn of_message(
 }
 
 /// What to tell of a call that somebody should have been rung for, and wasn't.
-/// `later`: only if that was after it had begun, as that was told then.
-pub(crate) fn of_call(
-    connection: &Connection,
-    me: &Me,
-    conversation_id: &str,
-    call_id: &str,
-    later: bool,
-) -> Option<Announcement> {
-    let (message_id, body): (String, String) = connection
+pub(crate) fn of_call(connection: &Connection, me: &Me, conversation_id: &str, call_id: &str) -> Option<Announcement> {
+    let message_id: String = connection
         .query_row(
             &format!(
-                "SELECT id, body FROM messages WHERE group_id = ?1 AND {IS_CALL}
-                 AND json_extract(body, '$.call_id') = ?2"
+                "SELECT id FROM messages WHERE group_id = ?1 AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"
             ),
             params![conversation_id, call_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .ok()?;
-    let MessageBody::Call { record, .. } = serde_json::from_str(&body).ok()? else { return None };
-    if later && record.rang_at.is_none() {
-        return None;
-    }
     of_message(connection, me, conversation_id, &message_id)
 }
 

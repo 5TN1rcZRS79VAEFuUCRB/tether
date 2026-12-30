@@ -156,7 +156,7 @@ impl Client {
 
     /// What to tell of a call where nothing can ring for it.
     pub fn instead_of_ringing(&self, conversation_id: &str, call_id: &str) -> Option<Announcement> {
-        crate::notify::of_call(&self.db(), &self.me(), conversation_id, call_id, false)
+        crate::notify::of_call(&self.db(), &self.me(), conversation_id, call_id)
     }
 
     /// This device left a group's call that others may still be in.

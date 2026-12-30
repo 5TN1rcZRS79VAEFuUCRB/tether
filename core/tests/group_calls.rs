@@ -45,6 +45,7 @@ async fn everyone(clients: &[&Client]) {
 #[derive(Default, Debug)]
 struct Heard {
     rings: Vec<String>,
+    with_video: bool,
     rung: Vec<Vec<String>>,
     turned_down: Vec<String>,
     announced: Vec<Announcement>,
@@ -56,7 +57,10 @@ fn heard(events: &mut tokio::sync::broadcast::Receiver<Event>) -> Heard {
     let mut heard = Heard::default();
     while let Ok(event) = events.try_recv() {
         match event {
-            Event::Ring { from_user_id, .. } => heard.rings.push(from_user_id),
+            Event::Ring { from_user_id, video, .. } => {
+                heard.rings.push(from_user_id);
+                heard.with_video = video;
+            }
             Event::Rung { user_ids, .. } => heard.rung.push(user_ids),
             Event::TurnedDown { user_id, .. } => heard.turned_down.push(user_id),
             Event::Announced { announcement } => heard.announced.push(announcement),
@@ -124,7 +128,7 @@ async fn a_call_in_a_group_rings_nobody() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_list_need_not_count_the_call() {
-    let Group { alice, bob, id, .. } = group().await;
+    let Group { alice, bob, carol, id, .. } = group().await;
     let unread = |client: &Client| {
         let call = client.ongoing_calls().unwrap()[&id].unread;
         (client.conversation(&id).unwrap().unread, call)
@@ -134,6 +138,8 @@ async fn a_list_need_not_count_the_call() {
     bob.sync().await.unwrap();
     assert_eq!(unread(&bob), (2, true));
     assert_eq!(unread(&alice), (0, false));
+    carol.sync().await.unwrap();
+    carol.mark_read(&id).unwrap();
     alice.send_text(&id, "come in").await.unwrap();
     bob.sync().await.unwrap();
     assert_eq!(unread(&bob), (3, true));
@@ -143,6 +149,10 @@ async fn a_list_need_not_count_the_call() {
     alice.send_text(&id, "still here").await.unwrap();
     bob.sync().await.unwrap();
     assert_eq!(unread(&bob), (1, false));
+
+    // For her the call was the last she had read.
+    carol.sync().await.unwrap();
+    assert_eq!(unread(&carol), (2, false));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -232,6 +242,78 @@ async fn one_of_them_is_rung() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_video_call_rings_as_one() {
+    let Group { alice, bob, carol, id, .. } = group().await;
+    for video in [true, false] {
+        let joined = alice.start_call(&id, video).await.unwrap();
+        everyone(&[&bob, &carol]).await;
+        // Also when somebody else than who started it wants him there.
+        carol.ring(&id, &joined.call_id, &id_of(&bob)).await.unwrap();
+        let told = catch_up(&bob).await;
+        assert_eq!((told.rings, told.with_video), (vec![id_of(&carol)], video));
+        alice.end_call(&id, &joined.call_id, false).await.unwrap();
+        everyone(&[&bob, &carol]).await;
+    }
+}
+
+/// For this device, everything it hasn't fetched came a minute and a half ago.
+fn long_ago(server: &TestServer, client: &Client) {
+    let late = "UPDATE inbox SET server_time = server_time - 90000 WHERE device_id = ?1";
+    assert!(server.database().execute(late, [&client.account().device_id]).unwrap() > 0);
+}
+
+/// One of your devices was off while you answered, or didn't, on another.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_you_did_on_another_device_is_no_news() {
+    let Group { alice, bob, carol, id, server, .. } = group().await;
+    let laptop = server.link(&bob, "laptop").await;
+    everyone(&[&bob, &alice, &carol, &laptop]).await;
+    let unread = |client: &Client| (client.conversation(&id).unwrap().unread, client.first_unread(&id).unwrap());
+    let older = alice.send_text(&id, "anybody there?").await.unwrap();
+    for (joins, late) in [(false, false), (false, true), (true, false), (true, true)] {
+        let joined = alice.start_call(&id, false).await.unwrap();
+        alice.ring(&id, &joined.call_id, &id_of(&bob)).await.unwrap();
+        laptop.sync().await.unwrap();
+        if joins {
+            laptop.join_call(&id, &joined.call_id).await.unwrap();
+        } else {
+            laptop.end_call(&id, &joined.call_id, true).await.unwrap();
+        }
+        // It tells the others by itself, a moment later.
+        laptop.sync().await.unwrap();
+        if late {
+            long_ago(&server, &bob);
+        }
+        let told = catch_up(&bob).await;
+        assert!(told.announced.iter().all(|one| one.kind == AnnouncementKind::Message), "{joins} {late}: {told:?}");
+        assert!(told.rings.is_empty(), "{joins} {late}: {told:?}");
+        // What was there before it is what's left to read.
+        for client in [&bob, &laptop] {
+            assert_eq!(unread(client), (1, Some(older.id.clone())), "{joins} {late}");
+        }
+        alice.end_call(&id, &joined.call_id, false).await.unwrap();
+        everyone(&[&bob, &laptop]).await;
+    }
+}
+
+/// Whoever rang him had not heard yet that the last one had left.
+#[tokio::test(flavor = "multi_thread")]
+async fn rung_when_it_was_over() {
+    let Group { alice, bob, carol, id, .. } = group().await;
+    let joined = alice.start_call(&id, false).await.unwrap();
+    everyone(&[&bob, &carol]).await;
+    alice.end_call(&id, &joined.call_id, false).await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!((call(&bob, &id).1, bob.conversation(&id).unwrap().unread), (false, 0));
+    carol.ring(&id, &joined.call_id, &id_of(&bob)).await.unwrap();
+    let told = catch_up(&bob).await;
+    assert!(told.rings.is_empty(), "{told:?}");
+    let [one] = &told.announced[..] else { panic!("{told:?}") };
+    assert_eq!(one.kind, AnnouncementKind::MissedCall { video: false });
+    assert_eq!((call(&bob, &id).1, bob.conversation(&id).unwrap().unread), (true, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn whoever_was_rung_and_did_not_hear_has_missed_it() {
     let Group { alice, bob, carol, id, .. } = group().await;
     let joined = alice.start_call(&id, false).await.unwrap();
@@ -259,9 +341,8 @@ async fn a_ring_that_comes_too_late_is_told_of() {
     let joined = alice.start_call(&id, false).await.unwrap();
     assert_eq!(catch_up(&bob).await.announced.len(), 1);
     alice.ring(&id, &joined.call_id, &id_of(&bob)).await.unwrap();
-    // His phone was off meanwhile, for a minute and a half.
-    let late = "UPDATE inbox SET server_time = server_time - 90000 WHERE device_id = ?1";
-    assert_eq!(server.database().execute(late, [&bob.account().device_id]).unwrap(), 1);
+    // His phone was off meanwhile.
+    long_ago(&server, &bob);
     let told = catch_up(&bob).await;
     assert!(told.rings.is_empty(), "{told:?}");
     let [one] = &told.announced[..] else { panic!("{told:?}") };
