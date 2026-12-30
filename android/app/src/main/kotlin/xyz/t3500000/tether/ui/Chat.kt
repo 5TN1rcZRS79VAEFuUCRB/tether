@@ -90,8 +90,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -120,6 +123,7 @@ import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalCovered
 import xyz.t3500000.tether.look.LocalGround
 import xyz.t3500000.tether.look.LocalMine
+import xyz.t3500000.tether.look.LocalPageNow
 import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.QuietButton
@@ -129,15 +133,17 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.same
 import xyz.t3500000.tether.look.title
 import xyz.t3500000.tether.look.writtenInLine
 import xyz.t3500000.tether.toast
 
 @Composable
-fun Chat(
+internal fun Chat(
     tether: Tether,
     client: TetherClient,
     conversationId: String,
+    openings: Openings,
     /** A message to show, wherever in the chat it is, */
     goTo: String?,
     /** and it's been shown. */
@@ -151,18 +157,22 @@ fun Chat(
     onCall: (Boolean) -> Unit,
     onJoin: (String, Boolean) -> Unit,
 ) {
+    val page = LocalPageNow.current
+    val opening = remember(conversationId) { openings.take(conversationId) }
     // As the list has it, so its name and picture are there at once.
-    var conversation by remember { mutableStateOf(tether.chats.value?.firstOrNull { it.id == conversationId }) }
+    var conversation by remember { mutableStateOf(opening?.conversation ?: tether.chats.value?.firstOrNull { it.id == conversationId }) }
     /** Its messages have been read. */
-    var loadedOnce by remember(conversationId) { mutableStateOf(false) }
+    var loadedOnce by remember(conversationId) { mutableStateOf(opening != null) }
     val cameIn = remember(conversationId) { System.currentTimeMillis() }
-    var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
+    var messages by remember { mutableStateOf(opening?.messages.orEmpty()) }
     /** How many messages to show: more load as you scroll up to the oldest. */
-    var limit by remember(conversationId) { mutableStateOf(PAGE) }
+    var limit by remember(conversationId) { mutableStateOf(opening?.asked ?: Opening.FEW) }
+    /** How many were asked for when those that are here came. */
+    var asked by remember(conversationId) { mutableStateOf(limit) }
     /** What's being written. */
     val field = remember(conversationId) { TextFieldState(tether.drafts.value[conversationId]?.text ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
-    var typing by remember { mutableStateOf<List<String>>(emptyList()) }
+    var typing by remember { mutableStateOf(opening?.typing.orEmpty()) }
     var replyingTo by remember(conversationId) { mutableStateOf<Message?>(null) }
     /** What the draft answers, until it's been looked up. */
     var draftAnswers by remember(conversationId) { mutableStateOf(tether.drafts.value[conversationId]?.replyTo) }
@@ -176,11 +186,11 @@ fun Chat(
     /** The picture or video on the whole screen, and those to swipe to. */
     var viewing by remember(conversationId) { mutableStateOf<Pair<List<Sight>, Sight>?>(null) }
     /** The first message you hadn't read when you came in: the line over it stays while you're here. */
-    var newFrom by remember(conversationId) { mutableStateOf<String?>(null) }
+    var newFrom by remember(conversationId) { mutableStateOf(opening?.newFrom) }
     /** When somebody came here, or came back, until something unread has been found. */
     var cameBack by remember(conversationId) { mutableStateOf<Long?>(cameIn) }
     /** The newest message when you were last at the bottom: what came after it is counted on the way down. */
-    var lastSeen by remember(conversationId) { mutableStateOf<String?>(null) }
+    var lastSeen by remember(conversationId) { mutableStateOf(opening?.lastSeen) }
     var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -324,9 +334,10 @@ fun Chat(
         }
     }
     /** Which rows these make, with nothing before them once it's fewer than were asked for. */
-    fun rowsOf(messages: List<Message>) = shownMessages(messages, newFrom, all = messages.size < limit.toInt())
-    val bent = remember(conversationId) { arrayOf(emptyList<ShownMessage>()) }
-    val rows = remember(messages, newFrom, messages.size < limit.toInt()) { rowsOf(messages).bendingLike(bent[0]).also { bent[0] = it } }
+    fun rowsOf(messages: List<Message>) = shownMessages(messages, newFrom, all = messages.size < asked.toInt())
+    /** The rows there are, and what they were made of. Many of them aren't made while the screen waits for it. */
+    val made = remember(conversationId) { Made(opening) }
+    val rows = remember(messages, newFrom, asked) { made.of(messages, newFrom, asked) }
     /** On the way down to what just came in. */
     var following by remember { mutableStateOf(false) }
     // Well up from the newest message: past a few of them, or half a screen into a tall one.
@@ -340,18 +351,41 @@ fun Chat(
     val density = LocalDensity.current
     /** How high the list is that one sees. */
     fun room() = with(density) { (list.layoutInfo.viewportSize.height - HIDDEN.roundToPx()).takeIf { it > 0 } ?: screen }
+    /** Goes to where it opens, in a list that high: near the top is where you left off, or a third below it what's looked for. */
+    fun openAt(opening: Opening, high: Int) {
+        if (opening.at == 0) return
+        list.requestScrollToItem(opening.at, -(if (opening.found) high / 3 else high - with(density) { 160.dp.roundToPx() }))
+    }
     LaunchedEffect(conversationId, limit) {
         suspend fun reload() {
-            val opening = !loadedOnce
+            if (!loadedOnce) {
+                // It wasn't there in time.
+                val late = openings.wait(conversationId, goTo)
+                page?.rest()
+                if (late != null && late.conversation.id == conversationId) {
+                    made.keep(late)
+                    openAt(late, room())
+                    newFrom = late.newFrom
+                    lastSeen = late.lastSeen
+                    conversation = late.conversation
+                    messages = late.messages
+                    typing = late.typing
+                    asked = late.asked
+                    limit = maxOf(limit, asked)
+                    loadedOnce = true
+                }
+            }
+            page?.rest()
+            val many = limit
+            val shown = messages
+            val new = newFrom
             val (loaded, newest) = withContext(Dispatchers.IO) {
                 runCatching {
-                    // From where you left off, unless that's very far.
-                    if (opening) {
-                        newFrom = client.firstUnread(conversationId)
-                        val depth = newFrom?.let { client.depth(conversationId, it) } ?: 0u
-                        if (depth in limit..MOST_UNREAD) limit = depth + 50u
+                    client.conversation(conversationId).let { conversation ->
+                        val newest = client.messages(conversation.id, null, many).asReversed().keeping(shown) { it.id }
+                        made.next(newest, new, many)
+                        conversation to newest
                     }
-                    client.conversation(conversationId).let { it to client.messages(it.id, null, limit).asReversed() }
                 }.getOrNull()
             } ?: return
             // It's part of another by now. Not in the middle of a voice message.
@@ -359,48 +393,46 @@ fun Chat(
                 keepDraft()
                 return tether.goOnIn(loaded.id, conversationId)
             }
-            if (opening) {
-                val first = newest.indexOfFirst { it.id == newFrom }
-                // Where you left off, with what's new under it. When that all
-                // fits on the screen, the list is at its end all the same.
-                if (first > 0 && goTo == null) {
-                    list.requestScrollToItem(
-                        rowsOf(newest).showing(newest[first].id, newest), -(room() - with(density) { 160.dp.roundToPx() }),
-                    )
-                }
-                lastSeen = newest.getOrNull(first + 1)?.id
-            }
+            page?.rest()
             // Before they're in the list: several at once push it well up.
             if (opened && !away && newest.isNotEmpty() && newest.first().id != messages.firstOrNull()?.id) following = true
             conversation = loaded
             messages = newest
+            asked = many
             loadedOnce = true
             findNew()
             tether.seen(conversationId)
         }
-        reload()
-        typing = client.typing(conversationId)
-        tether.events.collect { event ->
-            val mine = when (event) {
+        launch {
+            tether.events.collect { if (it is Event.Typing && it.conversationId == conversationId) typing = client.typing(conversationId) }
+        }
+        // Once for all that came in meanwhile, and first for what did before anybody listened.
+        tether.events.onSubscription { emit(Event.ConversationsChanged) }.filter { event ->
+            when (event) {
                 is Event.Message -> event.message.conversationId == conversationId
                 is Event.MessageChanged -> event.conversationId == conversationId
                 is Event.Seen -> event.conversationId == conversationId
                 is Event.ConversationsChanged -> true
                 else -> false
             }
-            if (event is Event.Typing && event.conversationId == conversationId) typing = client.typing(conversationId)
-            if (mine) reload()
-        }
+        }.conflate().collect { reload() }
+    }
+    // The rest once the page has come in, so that nothing gets in its way.
+    LaunchedEffect(conversationId) {
+        page?.rest()
+        snapshotFlow { loadedOnce }.first { it }
+        delay(AFTER)
+        limit = maxOf(limit, PAGE)
+        // Pictures and videos further up are here before you scroll to them.
+        runCatching { client.fetchMedia(conversationId) }
     }
     // Near the oldest message shown, the ones before it load.
     LaunchedEffect(conversationId) {
         snapshotFlow { Triple(list.layoutInfo.visibleItemsInfo.lastOrNull()?.index, list.layoutInfo.totalItemsCount, messages.size) }
             .collect { (oldestVisible, rows, shown) ->
-                if (oldestVisible != null && shown >= limit.toInt() && oldestVisible >= rows - 20) limit += PAGE
+                if (oldestVisible != null && limit >= PAGE && shown >= limit.toInt() && oldestVisible >= rows - 20) limit += PAGE
             }
     }
-    // Pictures and videos further up are here before you scroll to them.
-    LaunchedEffect(conversationId) { runCatching { client.fetchMedia(conversationId) } }
     LaunchedEffect(conversationId, messages.firstOrNull()?.id) {
         val newest = messages.firstOrNull() ?: return@LaunchedEffect
         // It opens where it should by itself.
@@ -575,9 +607,13 @@ fun Chat(
         val ids = remember(messages, current?.members, you) {
             messages.associate { it.senderUsername to it.senderUserId } + current?.members.orEmpty().associate { it.username to it.userId } + (me to you.userId)
         }
-        val now = RowsNow(group, me, ids, active, inCall)
+        val now = same(RowsNow(group, me, ids, active, inCall))
+        val placed = remember(conversationId) { arrayOf(opening == null) }
         LazyColumn(
-            Modifier.fillMaxWidth().higher(HIDDEN),
+            Modifier.fillMaxWidth().higher(HIDDEN) { high ->
+                if (!placed[0]) opening?.let { openAt(it, high) }
+                placed[0] = true
+            },
             state = list,
             reverseLayout = true,
             contentPadding = PaddingValues(top = HIDDEN + 12.dp, bottom = Strand.END.dp),
@@ -712,6 +748,34 @@ fun Chat(
     }
 }
 
+/** The rows of a chat, made of its messages where those are read. */
+private class Made(opening: Opening?) {
+    private class Set(val rows: List<ShownMessage>, val messages: List<Message>, val newFrom: String?, val asked: UInt)
+
+    @Volatile private var last = opening?.let { Set(it.rows, it.messages, it.newFrom, it.asked) }
+    @Volatile private var next: Set? = null
+
+    fun keep(opening: Opening) {
+        next = Set(opening.rows, opening.messages, opening.newFrom, opening.asked)
+    }
+
+    /** Makes those that will be asked for in a moment. */
+    fun next(messages: List<Message>, newFrom: String?, asked: UInt) {
+        next = make(messages, newFrom, asked)
+    }
+
+    private fun make(messages: List<Message>, newFrom: String?, asked: UInt): Set {
+        val before = last?.rows.orEmpty()
+        val rows = shownMessages(messages, newFrom, all = messages.size < asked.toInt()).bendingLike(before).keeping(before) { it.id }
+        return Set(rows, messages, newFrom, asked)
+    }
+
+    fun of(messages: List<Message>, newFrom: String?, asked: UInt): List<ShownMessage> {
+        fun Set.fit() = this.messages === messages && this.newFrom == newFrom && this.asked == asked
+        return (last?.takeIf { it.fit() } ?: next?.takeIf { it.fit() } ?: make(messages, newFrom, asked)).also { last = it }.rows
+    }
+}
+
 private fun typingText(typing: List<String>, group: Boolean): String = when {
     !group -> "typing…"
     typing.size == 1 -> "${typing[0]} is typing…"
@@ -778,7 +842,9 @@ private fun Warning(text: String) {
 /** How far the list goes on, unseen, beyond its upper edge: a row that's just out of sight has a piece of line that isn't. */
 private val HIDDEN = 40.dp
 
-private fun Modifier.higher(by: Dp) = layout { measurable, constraints ->
+/** `before`: what's to be done just before the list is laid out, which is that high. */
+private fun Modifier.higher(by: Dp, before: (Int) -> Unit) = layout { measurable, constraints ->
+    before(constraints.maxHeight)
     val more = by.roundToPx()
     val high = constraints.maxHeight + more
     val placeable = measurable.measure(constraints.copy(minHeight = high, maxHeight = high))
@@ -883,8 +949,8 @@ private fun ScrolledDay(list: LazyListState, away: Boolean, modifier: Modifier, 
 /** Messages loaded at a time. */
 private const val PAGE = 300u
 
-/** Opening a chat, at most this many are loaded to show where you left off. */
-private const val MOST_UNREAD = 2000u
+/** How long after a chat has come in everything else is done, in milliseconds. */
+private const val AFTER = 250L
 
 /** At most this many photos and videos in one go. */
 private const val MAX_PICKED = 20

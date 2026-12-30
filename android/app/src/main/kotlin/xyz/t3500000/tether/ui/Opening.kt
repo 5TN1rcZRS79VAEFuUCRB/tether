@@ -1,0 +1,116 @@
+package xyz.t3500000.tether.ui
+
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import xyz.t3500000.tether.Tether
+import xyz.t3500000.tether.core.Attachment
+import xyz.t3500000.tether.core.Conversation
+import xyz.t3500000.tether.core.Message
+import xyz.t3500000.tether.core.MessageBody
+import xyz.t3500000.tether.core.TetherClient
+
+/**
+ * What a chat opens with. It's read before the chat's page comes in, so that
+ * everything is there from the first moment on: read only then, a chat came
+ * in empty and filled up on the way.
+ */
+internal class Opening(
+    val conversation: Conversation,
+    /** The newest ones, back to where it opens. The newest comes first. */
+    val messages: List<Message>,
+    /** How many were asked for. With fewer than that, there's nothing before them. */
+    val asked: UInt,
+    /** The first one that hadn't been read: there's a line over it. */
+    val newFrom: String?,
+    /** The message it's opened for, if it's for one. */
+    wanted: String? = null,
+    val typing: List<String> = emptyList(),
+) {
+    val rows = shownMessages(messages, newFrom, all = messages.size < asked.toInt())
+    private val left = messages.indexOfFirst { it.id == newFrom }
+    private val sought = if (wanted == null) -1 else rows.showing(wanted, messages)
+
+    /** It opens at one that's looked for, and not where you left off. */
+    val found = sought >= 0
+
+    /** The row it opens at. Where you left off, with what's new under it; that's nothing with only one. */
+    val at = if (found) sought else if (left > 0 && wanted == null) rows.showing(messages[left].id, messages).coerceAtLeast(0) else 0
+
+    /** The newest one that had been seen. */
+    val lastSeen = messages.getOrNull(left + 1)?.id
+
+    /** Pictures that show at once, or nearly. */
+    val pictures: List<Attachment>
+        get() = rows.subList((at - 7).coerceAtLeast(0), (at + 9).coerceAtMost(rows.size)).flatMap { it.all }
+            .mapNotNull { (it.body as? MessageBody.Attachment)?.attachment?.takeIf(Attachment::viewable) }
+
+    companion object {
+        /** A few screens of them. The rest comes once the page is there. */
+        const val FEW = 40u
+
+        /** So many have to be over the one it opens at, or it would move once they are. */
+        private const val OVER = 20u
+
+        /** At most this many are loaded to show where you left off. */
+        private const val MOST_UNREAD = 2000u
+
+        /** From where you left off, unless that's very far, and with the one that's wanted. */
+        fun howMany(unread: UInt, wanted: UInt): UInt {
+            var many = FEW
+            if (unread + OVER > many && unread <= MOST_UNREAD) many = unread + 50u
+            if (wanted + OVER > many) many = wanted + 50u
+            return many
+        }
+
+        /** Never on the main thread: it may have to wait while messages are being taken in. */
+        fun read(client: TetherClient, id: String, wanted: String?): Opening {
+            val left = client.firstUnread(id)
+            val asked = howMany(left?.let { client.depth(id, it) } ?: 0u, wanted?.let { client.depth(id, it) } ?: 0u)
+            val conversation = client.conversation(id)
+            val messages = client.messages(conversation.id, null, asked).asReversed()
+            return Opening(conversation, messages, asked, left, wanted, client.typing(conversation.id))
+        }
+    }
+}
+
+/** Reads what a chat opens with, and keeps it until its page takes it. */
+internal class Openings(private val tether: Tether, private val client: TetherClient) {
+    private var chat: String? = null
+    private var reading: Deferred<Opening?>? = null
+    private var ready: Opening? = null
+
+    private fun begin(id: String, wanted: String?): Deferred<Opening?> {
+        chat = id
+        return tether.finishing {
+            withContext(Dispatchers.IO) { runCatching { Opening.read(client, id, wanted) }.getOrNull() }?.also { opening ->
+                tether.pictures.look(client, opening.messages.mapTo(HashSet()) { it.senderUserId })
+            }
+        }.also { reading = it }
+    }
+
+    /** It opens after a while at the latest, whatever isn't there yet. */
+    suspend fun read(id: String, wanted: String?) {
+        ready = null
+        val reading = begin(id, wanted)
+        withTimeoutOrNull(LONGEST) {
+            ready = reading.await()
+            ready?.let { makeReady(tether, client, it.pictures) }
+        }
+    }
+
+    /** What that chat opens with, if it was there in time. */
+    fun take(id: String): Opening? = ready?.takeIf { it.conversation.id == id && chat == id }.also { ready = null }
+
+    /** The same, however long it takes. */
+    suspend fun wait(id: String, wanted: String?): Opening? {
+        val opening = (reading?.takeIf { chat == id } ?: begin(id, wanted)).await()
+        reading = null
+        return opening
+    }
+
+    private companion object {
+        const val LONGEST = 150L
+    }
+}

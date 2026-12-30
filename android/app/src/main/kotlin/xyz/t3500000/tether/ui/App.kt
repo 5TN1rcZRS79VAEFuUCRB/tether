@@ -4,19 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.SeekableTransitionState
-import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.rememberTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -37,7 +26,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -49,7 +37,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,6 +65,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -98,6 +86,7 @@ import xyz.t3500000.tether.look.LocalGround
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.Middle
 import xyz.t3500000.tether.look.Nothing
+import xyz.t3500000.tether.look.Pages
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Ringed
 import xyz.t3500000.tether.look.Shade
@@ -328,17 +317,31 @@ private fun Signedin(
     var over by rememberSaveable { mutableStateOf(emptyList<String>()) }
     /** The message a chat should open at, for the moment that takes. */
     var goTo by remember { mutableStateOf<Pair<String, String>?>(null) }
+    /** A chat that's just being read, to be opened then. */
+    val coming = remember { arrayOf<Job?>(null) }
     val focus = LocalFocusManager.current
     val partOf by tether.partOf.collectAsStateWithLifecycle()
     /** The chat a page shows, or the one that this has become part of. */
     fun chatOn(page: String) = page.removePrefix(CHAT).let { partOf[it] ?: it }
-    fun back() { pages = pages.dropLast(1); over = emptyList() }
+    fun show(vararg now: String) { coming[0]?.cancel(); pages = now.toList(); over = emptyList() }
+    fun back() = show(*pages.dropLast(1).toTypedArray())
     fun overBack() { over = over.dropLast(1) }
     fun go(page: String) { focus.clearFocus(); over = over + page }
+    val openings = remember(client) { Openings(tether, client) }
+    val scope = rememberCoroutineScope()
+    /** At that message, if there's one. Its page comes in with everything on it: that's read first, which takes no time anybody would notice. */
     fun openChat(id: String, message: String? = null) {
-        goTo = message?.let { id to it }
-        pages = listOf(CHAT + id)
-        over = emptyList()
+        coming[0]?.cancel()
+        fun open() {
+            goTo = message?.let { id to it }
+            pages = listOf(CHAT + id)
+            over = emptyList()
+        }
+        if (pages == listOf(CHAT + id)) return open()
+        coming[0] = scope.launch {
+            openings.read(partOf[id] ?: id, message)
+            open()
+        }
     }
     val requested by tether.openRequest.collectAsStateWithLifecycle()
     LaunchedEffect(requested) {
@@ -353,8 +356,7 @@ private fun Signedin(
             withContext(Dispatchers.IO) { runCatching { client.conversation(it).state == ConversationState.ACTIVE }.getOrDefault(false) }
         }
         if (chat == null) {
-            pages = listOf(SHARE)
-            over = emptyList()
+            show(SHARE)
         } else {
             tether.sharing.value = chat to now
             tether.shareRequest.value = null
@@ -373,11 +375,11 @@ private fun Signedin(
                 tether, client,
                 selected = pages.firstOrNull()?.takeIf { wide && it.startsWith(CHAT) }?.let(::chatOn),
                 onOpen = ::openChat,
-                onClose = { pages = emptyList(); over = emptyList() },
+                onClose = { show() },
                 // With the camera only if you turn it on.
                 onJoin = { conversation, call -> onJoin(conversation, call, false) },
-                onNew = { pages = listOf(NEW_CHAT); over = emptyList() },
-                onAccount = { pages = listOf(ACCOUNT); over = emptyList() },
+                onNew = { show(NEW_CHAT) },
+                onAccount = { show(ACCOUNT) },
             )
         }
     }
@@ -388,7 +390,7 @@ private fun Signedin(
                     val chats by tether.chats.collectAsStateWithLifecycle()
                     if (chats?.isEmpty() == true) Message("Your chats open here.", Sign.MessagesSquare)
                     else Message("Pick Up Where You Left Off", Sign.MessagesSquare, "Choose a chat from the list, or start a new one.") {
-                        QuietButton("New Chat", sign = Sign.SquarePen) { pages = listOf(NEW_CHAT) }
+                        QuietButton("New Chat", sign = Sign.SquarePen) { show(NEW_CHAT) }
                     }
                 }
                 page == null -> list()
@@ -414,24 +416,21 @@ private fun Signedin(
                 }
                 else -> {
                     val conversation = chatOn(page)
-                    // Screen readers don't read what's covered.
-                    Box(if (over.isEmpty()) Modifier else Modifier.clearAndSetSemantics {}) {
-                        Chat(
-                            tether, client, conversation,
-                            goTo = goTo?.takeIf { chatOn(it.first) == conversation }?.second,
-                            onThere = { goTo = null },
-                            beside = wide,
-                            onBack = ::back,
-                            onDetails = { go(DETAILS) },
-                            onForward = { go(FORWARD + it.joinToString(",")) },
-                            onReport = { user, message -> go("$REPORT$user:${message.orEmpty()}") },
-                            onCall = { video -> onCall(conversation, video) },
-                            onJoin = { call, video -> onJoin(conversation, call, video) },
-                        )
-                    }
                     Pages(over, ::overBack) { top ->
                         when {
-                            top == null -> Box(Modifier.fillMaxSize())
+                            top == null -> Chat(
+                                tether, client, conversation,
+                                openings,
+                                goTo = goTo?.takeIf { chatOn(it.first) == conversation }?.second,
+                                onThere = { goTo = null },
+                                beside = wide,
+                                onBack = ::back,
+                                onDetails = { go(DETAILS) },
+                                onForward = { go(FORWARD + it.joinToString(",")) },
+                                onReport = { user, message -> go("$REPORT$user:${message.orEmpty()}") },
+                                onCall = { video -> onCall(conversation, video) },
+                                onJoin = { call, video -> onJoin(conversation, call, video) },
+                            )
                             top == DETAILS -> DetailsPage(
                                 tether, client, conversation, ::overBack,
                                 onOpen = { openChat(it) },
@@ -495,66 +494,6 @@ private const val SAFETY = "safety"
 private const val ADD_PEOPLE = "add people"
 private const val FORWARD = "forward:"
 private const val REPORT = "report:"
-
-/** A page, and how many are under it. */
-private data class Place(val page: String?, val depth: Int) {
-    val key get() = "$depth $page"
-}
-
-/**
- * The page on top (null: none over the list). One comes in from the side and
- * goes back there; swiping back from the edge of the screen shows what's
- * underneath on the way. That is as it was, until it's closed itself.
- */
-@Composable
-internal fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable (String?) -> Unit) {
-    val places = rememberSaveableStateHolder()
-    val top = Place(pages.lastOrNull(), pages.size)
-    val moving = remember { SeekableTransitionState(top) }
-    val transition = rememberTransition(moving, "pages")
-    var swiped by remember { mutableFloatStateOf(0f) }
-    var swiping by remember { mutableStateOf(false) }
-    PredictiveBackHandler(pages.isNotEmpty()) { events ->
-        swiped = 0f
-        try {
-            events.collect {
-                swiping = true
-                swiped = it.progress
-            }
-            onBack()
-        } finally {
-            swiping = false
-        }
-    }
-    if (swiping) {
-        val under = Place(pages.dropLast(1).lastOrNull(), pages.size - 1)
-        LaunchedEffect(swiped) { moving.seekTo(swiped, under) }
-    } else {
-        LaunchedEffect(top) {
-            if (moving.currentState != top) {
-                moving.animateTo(top)
-            } else {
-                // Let go again: back to where it was.
-                animate(moving.fraction, 0f, animationSpec = tween(180)) { at, _ ->
-                    this@LaunchedEffect.launch { if (at > 0f) moving.seekTo(at) else moving.snapTo(top) }
-                }
-            }
-        }
-    }
-    transition.AnimatedContent(
-        transitionSpec = {
-            val way = if (targetState.depth < initialState.depth) -1 else 1
-            (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { way * it / 8 }) togetherWith
-                (fadeOut(tween(120)) + slideOutHorizontally(tween(220)) { -way * it / 8 })
-        },
-    ) { place -> places.SaveableStateProvider(place.key) { content(place.page) } }
-    val open = pages.mapIndexed { at, page -> Place(page, at + 1).key }
-    var were by remember { mutableStateOf(open) }
-    LaunchedEffect(open) {
-        (were - open.toSet()).forEach(places::removeState)
-        were = open
-    }
-}
 
 /**
  * Before Android 9, the first thing that can have the focus is handed it

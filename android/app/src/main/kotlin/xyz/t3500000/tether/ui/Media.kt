@@ -78,12 +78,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.CoreSource
 import xyz.t3500000.tether.Outgoing
 import xyz.t3500000.tether.Picks
+import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.LinkPreview
 import xyz.t3500000.tether.core.TetherClient
@@ -158,6 +161,39 @@ internal object Fetched {
 /** Pictures and videos' first frames as the chat shows them, so scrolling back to one draws it at once. */
 private val shown = object : LruCache<String, ImageBitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) {
     override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
+}
+
+/** What's being made ready to be shown, before anything asks for it. */
+private val coming = HashMap<String, Deferred<ImageBitmap?>>()
+
+private suspend fun readShown(client: TetherClient, attachment: Attachment): ImageBitmap? {
+    val picture = if (attachment.mime.startsWith("video/")) {
+        client.openAttachment(attachment).use { withContext(Dispatchers.IO) { firstFrame(CoreSource(it), 960) } }
+    } else {
+        val bytes = client.downloadAttachment(attachment)
+        withContext(Dispatchers.Default) { decode(bytes)?.asImageBitmap() }
+    }
+    return picture?.also {
+        it.prepareToDraw()
+        shown.put(attachment.fileId, it)
+    }
+}
+
+/** As the chat shows it: at once, if it was read before. */
+private suspend fun getShown(client: TetherClient, attachment: Attachment): ImageBitmap? {
+    val id = attachment.fileId
+    return shown.get(id) ?: coming[id]?.await() ?: readShown(client, attachment)
+}
+
+/** Those of them that needn't come from the server are ready to be shown after this. They become it in any case. */
+internal suspend fun makeReady(tether: Tether, client: TetherClient, attachments: List<Attachment>) {
+    val here = withContext(Dispatchers.IO) { attachments.filter { shown.get(it.fileId) == null && client.isHere(it) } }
+    here.map { attachment ->
+        val id = attachment.fileId
+        coming.getOrPut(id) {
+            tether.finishing { runCatching { readShown(client, attachment) }.getOrNull().also { coming.remove(id) } }
+        }
+    }.awaitAll()
 }
 
 /** The room a picture or video of this many pixels gets in the chat, the same before it's loaded as after. */
@@ -243,10 +279,7 @@ fun Picture(
 ) {
     var failed by remember(attachment.fileId) { mutableStateOf(false) }
     val image by produceState(shown.get(attachment.fileId), attachment.fileId) {
-        value = shown.get(attachment.fileId) ?: keepTrying {
-            val bytes = client.downloadAttachment(attachment)
-            withContext(Dispatchers.Default) { decode(bytes)?.asImageBitmap() }
-        }?.also { shown.put(attachment.fileId, it) }
+        value = keepTrying { getShown(client, attachment) }
         failed = value == null
     }
     val room = (if (page != null) Modifier.size(page) else Modifier.chatSize(attachment, image))
@@ -301,9 +334,7 @@ private val small = object : LruCache<String, ImageBitmap>(24_000_000) {
 internal fun rememberPoster(client: TetherClient, attachment: Attachment): ImageBitmap? {
     val poster by produceState(shown.get(attachment.fileId), attachment.fileId) {
         if (value != null || attachment.size >= INLINE_LIMIT && !client.isHere(attachment)) return@produceState
-        value = keepTrying {
-            client.openAttachment(attachment).use { withContext(Dispatchers.IO) { firstFrame(CoreSource(it), 960) } }
-        }?.also { shown.put(attachment.fileId, it) }
+        value = keepTrying { getShown(client, attachment) }
     }
     return poster
 }
@@ -521,4 +552,6 @@ private fun TakeOut(label: String, modifier: Modifier, onClick: () -> Unit) {
 }
 
 /** Names the file on this phone: the same before and after it's uploaded, unlike its blobId. */
-internal val Attachment.fileId: String get() = sha256.joinToString("") { "%02x".format(it) }
+internal val Attachment.fileId: String get() = String(CharArray(sha256.size * 2) { DIGITS[sha256[it / 2].toInt() shr (if (it % 2 == 0) 4 else 0) and 15] })
+
+private const val DIGITS = "0123456789abcdef"

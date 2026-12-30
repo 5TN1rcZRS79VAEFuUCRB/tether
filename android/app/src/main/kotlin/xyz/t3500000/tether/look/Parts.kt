@@ -482,7 +482,7 @@ fun SearchField(
         },
     )
     // Back clears the search before it leaves.
-    BackHandler(text.isNotEmpty()) { onText(""); focus.clearFocus() }
+    BackHandler(text.isNotEmpty() && LocalPageNow.current?.onTop != false) { onText(""); focus.clearFocus() }
 }
 
 // Nothing to show.

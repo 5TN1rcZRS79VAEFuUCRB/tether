@@ -70,6 +70,7 @@ import xyz.t3500000.tether.look.Field
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.Note
 import xyz.t3500000.tether.look.Page
+import xyz.t3500000.tether.look.Pages
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Rows
 import xyz.t3500000.tether.look.Shade
