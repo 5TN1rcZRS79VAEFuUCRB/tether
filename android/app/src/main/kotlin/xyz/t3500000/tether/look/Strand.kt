@@ -68,6 +68,13 @@ object Strand {
 
     /** How far aside it is beside that row, so far over its lower end. */
     fun lean(tie: Tie, from: Float, high: Float, up: Float) = piece(tie, from, from, high).under(high - up).a.x - X
+
+    /** How much of its colour there is that of what's next: 0 to 1. */
+    fun turned(tie: Tie, from: Float, high: Float, up: Float) =
+        if (!tie.last) 0f else (((high - up - from) / (high + tie.below - from) - EVEN) / (1 - 2 * EVEN)).coerceIn(0f, 1f)
+
+    /** For so much of a piece, at either end, its colour stays as it is. */
+    const val EVEN = 0.15f
 }
 
 /** How the line goes on from one row of a chat to the next. */

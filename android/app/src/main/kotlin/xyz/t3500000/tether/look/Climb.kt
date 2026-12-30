@@ -2,6 +2,7 @@ package xyz.t3500000.tether.look
 
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -149,13 +150,11 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
         under = way.away
     }
 
-    /** How far aside the line through the chat is where it comes out from under the list, in dp. */
-    fun lean(density: Float): Float {
-        if (under <= 0f) return 0f
-        val shown = Snapshot.withoutReadObservation { list.layoutInfo }
+    /** What the line through the chat is like where the list cuts it off, also when one has scrolled up. */
+    val cut by derivedStateOf {
+        val shown = list.layoutInfo
         val end = under + shown.viewportStartOffset
-        val row = shown.visibleItemsInfo.firstOrNull { it.offset + it.size > end } ?: return 0f
-        return rows[row.key]?.lean?.invoke((end - row.offset) / density) ?: 0f
+        shown.visibleItemsInfo.firstOrNull { it.offset + it.size > end }?.let { rows[it.key]?.line?.invoke(end - it.offset) }
     }
 
     /** How far the words of each row are from the list's lower end, from the newest one on. */

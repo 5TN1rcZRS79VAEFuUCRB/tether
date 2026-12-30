@@ -185,7 +185,7 @@ internal fun Composer(
         }
     }
     Column(
-        Modifier.fillMaxWidth().besideTheEdges().then(if (begun) Modifier.strandEnd(mine, 13f + YOU / 2, climb::lean) else Modifier)
+        Modifier.fillMaxWidth().besideTheEdges().then(if (begun) Modifier.strandEnd(mine, 13f + YOU / 2) { climb.cut } else Modifier)
             .padding(end = 10.dp, top = 4.dp, bottom = 8.dp),
     ) {
         val beside = Modifier.padding(start = Strand.WORDS.dp, bottom = 6.dp)

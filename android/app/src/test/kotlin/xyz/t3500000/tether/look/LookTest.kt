@@ -354,6 +354,18 @@ class LookTest {
         }
     }
 
+    /** Beside the last thing somebody says in a row it becomes the colour of whoever is next. */
+    @Test
+    fun theLineHasTheColourOfWhereItsCutOff() {
+        val last = Tie(first = false, last = true, below = 20f)
+        assertEquals(0f, Strand.turned(last, 10f, 100f, 90f), 0.001f)
+        assertEquals("it stays as it is for a bit", 0f, Strand.turned(last, 10f, 100f, 75f), 0.001f)
+        assertEquals(0.5f, Strand.turned(last, 10f, 100f, 35f), 0.001f)
+        assertEquals(1f, Strand.turned(last, 10f, 100f, -20f), 0.001f)
+        assertEquals("before the end", 1f, Strand.turned(last, 10f, 100f, -5f), 0.001f)
+        assertEquals("not beside the others", 0f, Strand.turned(last.copy(last = false), 10f, 100f, -20f), 0.001f)
+    }
+
     /** What's behind a picture isn't drawn, and the rest is where it was. */
     @Test
     fun theLineBeginsUnderAPicture() {

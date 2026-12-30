@@ -16,15 +16,18 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 
 /** Higher than any screen: how far the line goes on beyond where a list ends. */
 private const val BEYOND = 3000f
@@ -45,7 +48,7 @@ internal fun Modifier.strand(
     /** There's no row above it: the line comes down to there from beyond the screen. */
     top: Float? = null,
     below: Below? = null,
-): Modifier = leans(below, tie, from).drawWithCache {
+): Modifier = told(below, tie, hue, next, from).drawWithCache {
     val high = size.height / density
     val to = high + tie.below
     val curve = Strand.piece(tie, from, if (half > 0) from + half + 1 else from, high)
@@ -54,7 +57,7 @@ internal fun Modifier.strand(
         cubicTo(curve.b.x, curve.b.y, curve.c.x, curve.c.y, curve.d.x, curve.d.y)
     }
     val brush = if (!tie.last || next === hue) SolidColor(hue.line)
-    else Brush.verticalGradient(0.15f to hue.line, 0.85f to next.line, startY = from, endY = to)
+    else Brush.verticalGradient(Strand.EVEN to hue.line, 1 - Strand.EVEN to next.line, startY = from, endY = to)
     onDrawBehind {
         if (Looks.strung) alongside {
             if (top != null) drawLine(hue.line, Offset(Strand.X, -BEYOND), Offset(Strand.X, top), Strand.THICK)
@@ -64,11 +67,16 @@ internal fun Modifier.strand(
     }
 }
 
+/** The line at one spot: so far [aside], in dp, in that [colour]. */
+internal data class LineAt(val aside: Float, val colour: Color)
+
 /** The list knows how the line goes from when it's laid out: what's beside the list is drawn before it. */
-private fun Modifier.leans(below: Below?, tie: Tie, from: Float) = if (below == null) this else layout { row, room ->
+private fun Modifier.told(below: Below?, tie: Tie, hue: Hue, next: Hue, from: Float) = if (below == null) this else layout { row, room ->
     val all = row.measure(room)
     val high = all.height / density
-    below.lean = { up -> Strand.lean(tie, from, high, up) }
+    below.line = { up ->
+        LineAt(Strand.lean(tie, from, high, up / density), lerp(hue.line, next.line, Strand.turned(tie, from, high, up / density)))
+    }
     layout(all.width, all.height) { all.place(0, 0) }
 }
 
@@ -85,13 +93,16 @@ fun Modifier.hook(hue: Hue, right: Boolean): Modifier = drawWithCache {
     onDrawBehind { if (Looks.strung) alongside { drawPath(path, hue.line, 0.85f, style) } }
 }
 
-/** Your line, down to your own picture beside where you write, from where the chat's comes to it: that can be [lean] aside. */
-internal fun Modifier.strandEnd(hue: Hue, above: Float, lean: (density: Float) -> Float): Modifier = drawBehind {
+/** Your line, down to your own picture beside where you write, on [from] what the chat's is like where that's cut off. */
+internal fun Modifier.strandEnd(hue: Hue, above: Float, from: () -> LineAt?): Modifier = drawBehind {
     if (Looks.strung) alongside {
-        val x = Strand.X + lean(density)
+        val from = from()
         val end = size.height / density - above
-        if (x == Strand.X) drawLine(hue.line, Offset(x, 0f), Offset(x, end), Strand.THICK)
-        else drawPath(Path().apply { moveTo(x, 0f); cubicTo(x, end / 2, Strand.X, end / 2, Strand.X, end) }, hue.line, style = Stroke(Strand.THICK))
+        val x = Strand.X + (from?.aside ?: 0f)
+        val colour = from?.colour ?: hue.line
+        val brush = if (colour == hue.line) SolidColor(colour) else Brush.verticalGradient(0f to colour, 0.85f to hue.line, startY = 0f, endY = end)
+        if (abs(x - Strand.X) < 0.05f) drawLine(brush, Offset(Strand.X, 0f), Offset(Strand.X, end), Strand.THICK)
+        else drawPath(Path().apply { moveTo(x, 0f); cubicTo(x, end / 2, Strand.X, end / 2, Strand.X, end) }, brush, style = Stroke(Strand.THICK))
     }
 }
 
