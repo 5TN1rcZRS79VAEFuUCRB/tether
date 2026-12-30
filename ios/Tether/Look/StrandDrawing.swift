@@ -17,10 +17,14 @@ struct StrandPiece: View {
     /// The middle of what the row has on the line, and where that ends.
     var from = 0.0
     var start = 0.0
+    /// It has only just come. It's still straight then, as the line is along which it comes up.
+    var fresh = false
+    @State private var bent = false
     @Environment(\.strung) private var strung
 
     var body: some View {
-        let line = StrandCurve(tie: tie, from: from, start: start)
+        let bend = Bend(tie)
+        let line = StrandCurve(bend: fresh && !bent ? bend.straight : bend, from: from, start: start)
         let style = StrokeStyle(lineWidth: Strand.thick, lineCap: .round)
         Group {
             if !tie.last || next == hue {
@@ -37,18 +41,31 @@ struct StrandPiece: View {
             }
         }
         .opacity(strung ? 1 : 0)
+        // As the one over it does, which it goes on from.
+        .onAppear { if fresh { withAnimation(Pace.along.animation) { bent = true } } }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
 
+extension Bend: VectorArithmetic {
+    mutating func scale(by times: Double) { self = Bend(parts: parts * times) }
+
+    var magnitudeSquared: Double { (parts * parts).sum() }
+}
+
 /// A shape, as those know how high they are while that changes: the line stays whole while its row gets lower.
 private struct StrandCurve: Shape {
-    let tie: Tie
+    var bend: Bend
     let from: Double
     let start: Double
 
-    func path(in rect: CGRect) -> Path { Path(Strand.piece(tie, from: from, start: start, high: rect.height)) }
+    var animatableData: Bend {
+        get { bend }
+        set { bend = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path { Path(bend.piece(from: from, start: start, high: rect.height)) }
 }
 
 /// The line goes straight on, far beyond where a list ends: above its first message, and below while it's pulled up.
@@ -64,6 +81,19 @@ struct StrandBeyond: View {
             .padding(.leading, Strand.x - Strand.thick / 2)
             .opacity(strung ? 1 : 0)
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The line where there's going to be a picture on it.
+struct StrandBehind: View {
+    let hue: Hue
+    @Environment(\.strung) private var strung
+
+    var body: some View {
+        Rectangle().fill(hue.line)
+            .frame(width: Strand.thick, height: Strand.face + 2)
+            .opacity(strung ? 1 : 0)
             .accessibilityHidden(true)
     }
 }

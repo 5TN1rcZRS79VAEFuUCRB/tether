@@ -31,7 +31,7 @@ struct MessageList<Input: Equatable, Row: View>: UIViewRepresentable {
         place.list = list
         list.place = place
         list.make = { Host(input($0), row) }
-        list.renew = { ($0 as? Host<Input, Row>)?.take(input($1), eased: $2) ?? false }
+        list.renew = { ($0 as? Host<Input, Row>)?.take(input($1), $2) ?? false }
         list.take(RowsView.News(
             ids: ids, opensAt: opensAt, mine: mine, kept: kept, older: older,
             eased: change.animation != nil && !change.disablesAnimations
@@ -61,6 +61,8 @@ final class ListPlace {
     @ObservationIgnored fileprivate weak var list: RowsView?
     /// Where it's wanted, until it's on its way there.
     @ObservationIgnored fileprivate var wish: Scrolling.Spot?
+    /// The words of your own messages that are on their way there from where they've been written.
+    @ObservationIgnored let hops = Hops()
 
     func goToEnd() { go(to: .end) }
 
@@ -70,12 +72,34 @@ final class ListPlace {
     /// Your own message is on its way to its end.
     func expect() { list?.expect() }
 
+    /// It's at its very end, or on its way there and all but there.
+    var ends: Bool { list?.ends ?? false }
+
     /// How high the list will be once nothing around it moves any more.
     func willBe(_ high: CGFloat) { list?.soon = high }
 
     fileprivate func go(to spot: Scrolling.Spot) {
         wish = spot
         list?.setNeedsLayout()
+    }
+}
+
+/// How something goes over into what it's to be: where rows are, and what's in them.
+enum Pace {
+    /// A small change, wherever that is.
+    case short
+    /// With the chat, while that goes to its end.
+    case along
+
+    private var long: Double { self == .along ? Hops.long : 0.25 }
+    private var bounce: Double { self == .along ? 0 : 0.15 }
+
+    /// These two are the same: SwiftUI's own, and UIKit's.
+    var animation: Animation { .spring(duration: long, bounce: bounce) }
+
+    @MainActor
+    func animate(_ changes: @escaping () -> Void) {
+        UIView.animate(springDuration: long, bounce: bounce, options: .allowUserInteraction, animations: changes)
     }
 }
 
@@ -92,7 +116,7 @@ final class RowsView: UIScrollView {
 
     fileprivate var place: ListPlace?
     fileprivate var make: (ListPart) -> RowHost = { _ in RowHost(UIView()) }
-    fileprivate var renew: (RowHost, ListPart, Bool) -> Bool = { _, _, _ in false }
+    fileprivate var renew: (RowHost, ListPart, Pace?) -> Bool = { _, _, _ in false }
     private var scrolling = Scrolling()
     private var ids: [String] = []
     private var older: (() -> Void)?
@@ -122,6 +146,8 @@ final class RowsView: UIScrollView {
     private let touches = Touches()
     /// From when a finger begins to scroll until nothing runs on any more.
     private var grabbed = false
+    /// Until then the display takes it to where it's going, by itself.
+    private var glides: CFTimeInterval = 0
     /// When it last moved, and whether it's going to look again soon if it still does.
     private var movedAt: CFTimeInterval = 0
     private var looksAgain = false
@@ -162,6 +188,8 @@ final class RowsView: UIScrollView {
         setNeedsLayout()
     }
 
+    fileprivate var ends: Bool { scrolling.ends }
+
     /// Your own message is on its way.
     fileprivate func expect() {
         scrolling.expect()
@@ -179,6 +207,7 @@ final class RowsView: UIScrollView {
     /// A finger begins to scroll.
     fileprivate func grab() {
         place?.wish = nil
+        place?.hops.drop(into: content)
         grabbed = true
         scrolling.grabbed()
         run()
@@ -232,6 +261,7 @@ final class RowsView: UIScrollView {
             movedAt = CACurrentMediaTime()
             UIView.performWithoutAnimation { limit() }
             move()
+            place?.hops.follow()
         }
     }
 
@@ -280,12 +310,16 @@ final class RowsView: UIScrollView {
         // The rows, and what's in them.
         if let news {
             let opens = scrolling.rows.made.isEmpty
+            // What makes room for a new one at the end goes as that does.
+            let comes = news.ids.last.map { scrolling.rows.number(of: $0) == nil } ?? false
+            let along = scrolling.going == .end || comes && (news.mine || scrolling.following)
+            let pace: Pace? = eased ? along ? .along : .short : nil
             ids = news.ids
             older = news.older
             let numbers = Dictionary(ids.enumerated().map { ($1, $0) }) { $1 }
-            for (id, host) in hosts { if let number = numbers[id] { host.stale = renew(host, .row(number), eased) || host.stale } }
-            if let over { over.stale = renew(over, .top, eased) || over.stale }
-            if let under { under.stale = renew(under, .end, eased) || under.stale }
+            for (id, host) in hosts { if let number = numbers[id] { host.stale = renew(host, .row(number), pace) || host.stale } }
+            if let over { over.stale = renew(over, .top, pace) || over.stale }
+            if let under { under.stale = renew(under, .end, pace) || under.stale }
             if opens {
                 makeRoom()
                 var spot = news.opensAt
@@ -313,8 +347,8 @@ final class RowsView: UIScrollView {
 
         // On its way, if it is. It doesn't run on from a finger then.
         if scrolling.going != nil, isDecelerating { setContentOffset(contentOffset, animated: false) }
+        if passed > 0, !isTracking, now >= glides { scrolling.step(after: passed) }
         let shifted = scrolling.top != before
-        if passed > 0, !isTracking { scrolling.step(after: passed) }
         passed = 0
         let full = scrolling.fill(spare: spare(now), high)
         if !quiet || scrolling.top != was { movedAt = now }
@@ -325,9 +359,31 @@ final class RowsView: UIScrollView {
         }
 
         show(eased: eased && !shifted && scrolling.leaving.isEmpty)
+        glide(now)
         if moves || !full { run() } else { link?.isPaused = true }
         if !moves, isCrooked { lookAgain() }
         tell()
+    }
+
+    /// To its end, as something new is there. The display does that by itself, so that all of it shows however busy the app
+    /// is just then. The words of your own message go along.
+    private func glide(_ now: CFTimeInterval) {
+        guard let hops = place?.hops else { return }
+        for id in hops.waiting {
+            guard let host = hosts[id] else { continue }
+            UIView.performWithoutAnimation { host.layoutIfNeeded() }
+            hops.ready(id)
+        }
+        guard scrolling.land() else { return hops.follow() }
+        glides = now + Hops.long
+        movedAt = glides
+        Pace.along.animate { [self] in
+            move()
+            hops.follow()
+        }
+        // There's room for all of it already. If there was more, that's only taken away now: UIKit doesn't let a list be beyond
+        // its end, and it'd just be there.
+        UIView.performWithoutAnimation { limit() }
     }
 
     /// It doesn't begin where counting does: some rows were higher or lower than it took them for. That's no harm, but
@@ -421,7 +477,23 @@ final class RowsView: UIScrollView {
             order = content.subviews
         }
 
-        let easing = eased ? moves.filter { host, frame in host.placed && (shows(host.frame) || shows(frame)) } : []
+        var easing = eased ? moves.filter { host, frame in host.placed && (shows(host.frame) || shows(frame)) } : []
+        var starts: [(RowHost, CGRect)] = []
+        if eased, shown.contains(where: { !$0.placed }) {
+            // What's new comes along with the row over it, and what's under the last row with that one.
+            var behind: CGFloat = 0
+            let there = Dictionary(moves.map { (ObjectIdentifier($0.0), $0.1) }) { $1 }
+            for host in shown {
+                let frame = there[ObjectIdentifier(host)] ?? host.frame
+                if host.placed, host !== under {
+                    behind = shows(host.frame) || shows(frame) ? host.frame.maxY - frame.maxY : 0
+                } else {
+                    easing.removeAll { $0.0 === host }
+                    if abs(behind) > 0.1 { starts.append((host, frame.offsetBy(dx: 0, dy: behind))) }
+                }
+            }
+            for (host, _) in starts { easing.append((host, there[ObjectIdentifier(host)] ?? host.frame)) }
+        }
         UIView.performWithoutAnimation {
             if around != self.around {
                 // As large as what's in it, and places in there count as in the list. What lies outside of the view that
@@ -432,12 +504,12 @@ final class RowsView: UIScrollView {
             }
             let slow = Set(easing.map { ObjectIdentifier($0.0) })
             for (host, frame) in moves where !slow.contains(ObjectIdentifier(host)) { host.frame = frame }
+            for (host, frame) in starts { host.frame = frame }
         }
         if !easing.isEmpty {
-            // As SwiftUI's own of the same name, which moves what's in the rows.
-            UIView.animate(springDuration: 0.25, bounce: 0.15, options: .allowUserInteraction) {
-                for (host, frame) in easing { host.frame = frame }
-            }
+            // As what's in the rows does.
+            let pace = scrolling.going == .end ? Pace.along : .short
+            pace.animate { for (host, frame) in easing { host.frame = frame } }
         }
         for host in shown { host.placed = true }
         limit()
@@ -598,10 +670,10 @@ private final class Host<Input: Equatable, Row: View>: RowHost {
     }
 
     /// Whether that's something else than before.
-    func take(_ input: Input, eased: Bool) -> Bool {
+    func take(_ input: Input, _ pace: Pace?) -> Bool {
         guard input != held.input else { return false }
-        filled = (CACurrentMediaTime(), eased)
-        withAnimation(eased ? .snappy(duration: 0.25) : nil) { held.input = input }
+        filled = (CACurrentMediaTime(), pace != nil)
+        withAnimation(pace?.animation) { held.input = input }
         return true
     }
 }

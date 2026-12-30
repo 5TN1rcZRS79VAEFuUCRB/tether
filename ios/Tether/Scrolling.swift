@@ -267,6 +267,8 @@ struct Scrolling {
     /// On its way there.
     private(set) var going: Spot?
     private var glide = Glide()
+    /// Where it set out from, if the display does the gliding: that still shows for a moment, though it counts as there.
+    private var setOut: CGFloat?
     /// What showed before a jump to somewhere far: it slides out as the rest slides in, as if they lay side by side.
     private(set) var leaving: [RowPlaces.Place] = []
     /// It lies over the rest, not under it.
@@ -294,6 +296,9 @@ struct Scrolling {
     var atEnd: Bool { rows.made.isEmpty || rows.endKnown && short < Self.near }
     /// The end stays in view, whatever comes.
     var following: Bool { resting && atEnd || going == .end }
+    /// There's hardly any way to go to its end but for what's about to come. (Your own words fly there then: from further up,
+    /// the chat would run past under them.)
+    var ends: Bool { following && rows.endKnown && short < 30 }
     /// Well up from its end, and not on the way there.
     var away: Bool { !rows.made.isEmpty && going != .end && short > high / 2 }
     /// Soon there's nothing more over what shows.
@@ -353,7 +358,7 @@ struct Scrolling {
             arrive()
         }
         let follows = following
-        (own, rows.free) = (.none, 0)
+        (own, rows.free, setOut) = (.none, 0, nil)
         // All of them have to be made anew, so only those that show.
         rows.forget(above: top, below: top + high)
         high = tall
@@ -492,11 +497,22 @@ struct Scrolling {
         for number in leaving.indices { leaving[number].top += far }
     }
 
+    /// How high it is once your own message is where it'll be: that goes straight there while there's still room to come.
+    private var tall: CGFloat { own == .here ? max(high, soon) : high }
+
+    /// To the end at once: the display does the gliding then, whatever the app is busy with. True if there's any left to do.
+    /// It's still on its way, as long as it isn't asked for a `step`.
+    mutating func land() -> Bool {
+        guard !held, going == .end, let there = edge(for: .end, tall), abs(there - top) > 0.3 else { return false }
+        if setOut == nil { setOut = top }
+        (top, glide) = (there, Glide())
+        return true
+    }
+
     /// A bit further on its way. Not under a finger.
     mutating func step(after seconds: CGFloat) {
         guard !held, let spot = going else { return }
-        // Your own goes straight to where it'll be once there's no more room to come.
-        let tall = own == .here ? max(high, soon) : high
+        let tall = tall
         guard let there = edge(for: spot, tall) else { return arrive() }
         // A phone too busy to draw doesn't leave part of the way out.
         top = glide.step(from: top, to: there, after: min(seconds, 1 / 30))
@@ -506,7 +522,7 @@ struct Scrolling {
     }
 
     private mutating func arrive() {
-        (going, glide, leaving) = (nil, Glide(), [])
+        (going, glide, setOut, leaving) = (nil, Glide(), nil, [])
         if own == .here { own = .none }
     }
 
@@ -558,15 +574,16 @@ struct Scrolling {
             makeRoom()
         }
         guard leaving.isEmpty else { return true }
-        rows.fill(top, top + high, measure)
-        // How far the list goes may only be known now.
-        if resting, rows.within(top, high) != top {
+        let from = setOut ?? top
+        rows.fill(min(top, from), max(top, from) + high, measure)
+        // How far the list goes may only be known now, first its one end and then the other.
+        while resting, rows.within(top, high) != top {
             top = rows.within(top, high)
             rows.fill(top, top + high, measure)
         }
         rows.fill(top - high, top + 2 * high, while: spare, measure)
         let there = going.flatMap { edge(for: $0, high) } ?? top
-        rows.forget(above: min(top, there) - 2 * high, below: max(top, there) + 3 * high)
+        rows.forget(above: min(top, there, from) - 2 * high, below: max(top, there, from) + 3 * high)
         return (rows.topKnown || rows.made[0].top <= top - high)
             && (rows.endKnown || rows.made[rows.made.count - 1].end >= top + 2 * high)
     }

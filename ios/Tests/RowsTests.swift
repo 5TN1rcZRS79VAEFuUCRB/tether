@@ -28,6 +28,37 @@ final class RowsTests: XCTestCase {
         XCTAssertEqual(rowShowing("5", in: all, newFrom: "3"), "3")
     }
 
+    /// What you say is in the chat before it's stored: under the id it'll have, after everything else.
+    func testWhatYouSayIsThereAtOnce() throws {
+        let me = Account(userId: "me", username: "robin", deviceId: "phone", serverUrl: "https://example.org")
+        var last = message(1, .attachment(attachment: picture(0)))
+        // Its sender's clock is an hour ahead.
+        last.receivedAt = Int64(Date.now.timeIntervalSince1970 * 1000) + 3_600_000
+        let said = Message(saying: "hi", in: "chat", by: me, after: last, answering: last)
+        let another = Message(saying: "hi", in: "chat", by: me, after: said, answering: nil)
+        for message in [said, another] {
+            XCTAssertEqual(message.id.count, 32)
+            XCTAssert(message.id.allSatisfy { "0123456789abcdef".contains($0) }, message.id)
+            XCTAssertEqual(message.status, .sending)
+            XCTAssert(message.outgoing)
+        }
+        XCTAssertNotEqual(said.id, another.id)
+        XCTAssertGreaterThan(said.receivedAt, last.receivedAt)
+        XCTAssertGreaterThan(another.receivedAt, said.receivedAt)
+        XCTAssertEqual(said.body, .text(text: "hi", replyTo: "1"))
+        XCTAssertEqual(another.body, .text(text: "hi", replyTo: nil))
+        XCTAssertNil(another.reply)
+
+        let quote = try XCTUnwrap(said.reply)
+        XCTAssertEqual(quote.messageId, "1")
+        XCTAssertEqual(quote.senderUsername, "bob")
+        XCTAssertEqual(quote.picture, picture(0))
+        let own = try XCTUnwrap(Message(saying: "hi", in: "chat", by: me, after: said, answering: said).reply)
+        XCTAssertEqual(own.senderUsername, "You")
+        XCTAssertEqual(own.preview, "hi")
+        XCTAssertNil(own.picture)
+    }
+
     private func text(_ number: Int) -> Message { message(number, .text(text: "hi", replyTo: nil)) }
 
     private func message(_ number: Int, _ body: MessageBody) -> Message {

@@ -219,6 +219,26 @@ final class ScrollingTests: XCTestCase {
         XCTAssertTrue(list.scrolling.atEnd)
     }
 
+    /// That it's shorter than its window may only turn out once it's there.
+    func testAShortChatIsNeverBeyondItsEnd() {
+        let list = List(3, high: 100)
+        list.come(high: 100)
+        XCTAssertTrue(list.scrolling.land())
+        for (id, high) in [("one", CGFloat(60)), ("two", 100)] {
+            list.highs[id] = high
+            list.ids.insert(id, at: 3)
+        }
+        list.scrolling.take(list.ids, list.measure)
+        // There's no time for more than what shows.
+        for _ in 0..<2 {
+            _ = list.scrolling.fill(spare: { false }, list.measure)
+            list.scrolling.step(after: 1 / 60)
+        }
+        XCTAssertNil(list.scrolling.going)
+        XCTAssertEqual(list.short, 0, accuracy: 0.001)
+        XCTAssertNil(list.fault)
+    }
+
     func testNewOnesGlideIn() {
         let list = List(100)
         list.come(high: 90)
@@ -339,6 +359,124 @@ final class ScrollingTests: XCTestCase {
                 XCTAssertEqual(list.scrolling.top, last, accuracy: 0.01)
             }
         }
+    }
+
+    /// The display moves it there by itself: its goal is set at once, where a glide would have ended.
+    func testTheWayToTheEndIsTheDisplays() {
+        // Without room kept where it was written, with less of it than it needs, and with more.
+        for room: CGFloat in [0, 60, 110] {
+            let list = List(100)
+            let before = list.scrolling.top
+            if room > 0 {
+                list.scrolling.expect()
+                list.scrolling.soon = 600 + room
+            }
+            list.come(high: 90, mine: true)
+            XCTAssertEqual(list.scrolling.top, before, accuracy: 0.001, "\(room)")
+            XCTAssertTrue(list.scrolling.land())
+            XCTAssertEqual(list.scrolling.top, before + 90 - room, accuracy: 0.001, "\(room)")
+            // It's on its way still, but not twice.
+            XCTAssertEqual(list.scrolling.going, .end)
+            XCTAssertFalse(list.scrolling.land())
+            // The box gets lower meanwhile, which moves nothing any more.
+            for step in 0..<12 where room > 0 { list.window(600 + room * CGFloat(step + 1) / 12) }
+            XCTAssertEqual(list.scrolling.top, before + 90 - room, accuracy: 0.001, "\(room)")
+            list.glide()
+            XCTAssertNil(list.scrolling.going)
+            XCTAssertEqual(list.scrolling.top, before + 90 - room, accuracy: 0.001, "\(room)")
+            XCTAssertEqual(list.short, 0, accuracy: 0.001)
+            XCTAssertNil(list.fault)
+        }
+    }
+
+    /// It counts as there at once, but shows all that's on the way there first.
+    func testWhatsOnTheWayStays() {
+        for far: CGFloat in [300, 1300, 2000] {
+            let list = List(1000)
+            list.pull(far)
+            let from = list.scrolling.top
+            list.go(to: .end)
+            XCTAssertTrue(list.scrolling.leaving.isEmpty, "\(far)")
+            XCTAssertTrue(list.scrolling.land())
+            list.fill()
+            XCTAssertLessThanOrEqual(list.scrolling.rows.made[0].top, from, "\(far)")
+            // Another one comes meanwhile.
+            list.come(mine: true)
+            XCTAssertTrue(list.scrolling.land())
+            list.fill()
+            XCTAssertLessThanOrEqual(list.scrolling.rows.made[0].top, from, "\(far)")
+            // And many of those go, so that others have to be there.
+            if far == 2000 {
+                list.ids.removeAll { list.scrolling.rows.place(of: $0).map { $0.top > from - 1000 && $0.end < from + 1300 } ?? false }
+                list.scrolling.take(list.ids, list.measure)
+                _ = list.scrolling.fill(spare: { false }, list.measure)
+            }
+            XCTAssertLessThanOrEqual(list.scrolling.rows.made[0].top, from, "\(far)")
+            XCTAssertNil(list.fault)
+            // Then there's no need for them.
+            list.glide()
+            XCTAssertGreaterThan(list.scrolling.rows.made[0].top, list.scrolling.top - 1300, "\(far)")
+        }
+    }
+
+    /// When the phone is turned meanwhile, nothing is where it was, and all have to be made anew.
+    func testTurningThePhoneEndsTheWay() {
+        let list = List(1000)
+        list.pull(2000)
+        list.go(to: .end)
+        XCTAssertTrue(list.scrolling.land())
+        list.asked = 0
+        list.scrolling.turn(high: 300, head: 0, foot: 0, list.measure)
+        _ = list.scrolling.fill(spare: { false }, list.measure)
+        XCTAssertLessThan(list.asked, 20)
+        XCTAssertNil(list.fault)
+    }
+
+    /// Elsewhere it glides by itself, and under a finger it goes nowhere.
+    func testNoOtherWayIsTheDisplays() {
+        let list = List(1000)
+        XCTAssertFalse(list.scrolling.land(), "it's there")
+        // Not even where the end is close.
+        for there in ["985", "500"] {
+            list.go(to: .middle(there))
+            list.scrolling.step(after: 1 / 30)
+            let top = list.scrolling.top
+            XCTAssertFalse(list.scrolling.land(), there)
+            XCTAssertEqual(list.scrolling.top, top, there)
+            list.glide()
+        }
+        list.scrolling.grabbed()
+        list.come(mine: true)
+        XCTAssertEqual(list.scrolling.going, .end)
+        let top = list.scrolling.top
+        XCTAssertFalse(list.scrolling.land())
+        XCTAssertEqual(list.scrolling.top, top)
+    }
+
+    /// What you send flies to the end of the chat where hardly anything has to move for it, and only there.
+    func testWhereYourWordsFlyTo() {
+        let list = List(1000)
+        XCTAssertTrue(list.scrolling.ends)
+        list.pull(20)
+        XCTAssertTrue(list.scrolling.ends, "a bit doesn't matter")
+        list.pull(15)
+        XCTAssertFalse(list.scrolling.ends, "further up")
+        XCTAssertTrue(list.scrolling.atEnd)
+        list.go(to: .end)
+        list.glide()
+        XCTAssertTrue(list.scrolling.ends)
+        list.scrolling.grabbed()
+        XCTAssertFalse(list.scrolling.ends, "a finger is on it")
+        // On its way there, only once it's nearly there.
+        let far = List(1000)
+        far.pull(20_000)
+        XCTAssertFalse(far.scrolling.ends)
+        far.go(to: .end)
+        XCTAssertFalse(far.scrolling.ends)
+        far.glide()
+        XCTAssertTrue(far.scrolling.ends)
+        XCTAssertTrue(List(3).scrolling.ends, "a short one")
+        XCTAssertTrue(List(0).scrolling.ends, "the first one of all")
     }
 
     /// One that doesn't come leaves no hole, nor does one that joins the last row, or somebody else's.

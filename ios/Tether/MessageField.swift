@@ -14,6 +14,8 @@ final class Writing {
     /// Nothing but spaces so far.
     fileprivate(set) var blank = true
     fileprivate(set) var empty = true
+    /// It's empty as what was there is on its way to the chat.
+    private(set) var gone = false
     /// The box was tapped, and the keyboard is up for it.
     fileprivate(set) var writing = false
     /// The start of an @name being typed, without its @.
@@ -28,7 +30,7 @@ final class Writing {
 
     init(changing sent: String? = nil) { self.sent = sent }
 
-    var text: String { view.text ?? "" }
+    var text: String { view.written }
 
     /// What's written, with any pending correction applied.
     func finish() -> String {
@@ -42,20 +44,25 @@ final class Writing {
     /// The same, leaving the box empty.
     func take() -> String {
         let text = finish()
-        put("", eased: true)
+        gone = true
+        view.leave()
+        changed()
         return text
     }
 
-    func put(_ text: String, eased: Bool = false) {
-        view.text = text
+    func put(_ text: String) {
+        view.put(text)
         restored = !text.isEmpty
         cursorToEnd()
-        changed(eased: eased)
+        changed(eased: false)
     }
 
     private func cursorToEnd() {
         view.selectedRange = NSRange(location: ((view.text ?? "") as NSString).length, length: 0)
     }
+
+    /// Where what's written sets out from. `plain`: with nothing in it that looks different in the chat.
+    func start(plain: Bool, large: UIFont?) -> Hops.Start { view.start(plain: plain, large: large) }
 
     /// The box was tapped. To go on writing after what was put there, not
     /// before: the tap itself places the cursor too, a moment later.
@@ -112,12 +119,13 @@ final class Writing {
 
     fileprivate func changed(eased: Bool = true) {
         look()
-        let text = view.text ?? ""
+        let text = text
         let (empty, blank, turns) = (text.isEmpty, text.allSatisfy(\.isWhitespace), view.turns())
         // Nothing around the box has to know of every letter.
         guard empty != self.empty || blank != self.blank || turns else { return }
         withAnimation(eased ? .box : nil) {
             if empty != self.empty { self.empty = empty }
+            if !empty, gone { gone = false }
             if blank != self.blank { self.blank = blank }
             if turns { turn += 1 }
         }
@@ -284,6 +292,8 @@ final class GrowingTextView: UITextView {
     private let apart: CGFloat
     /// It still has to go to the end of what there is to change.
     private var starts = false
+    /// What's been sent, as long as it's still in here.
+    private var left: String?
     /// To be written in as soon as it's there.
     fileprivate var wanted = false
 
@@ -365,10 +375,56 @@ final class GrowingTextView: UITextView {
         let line = font?.lineHeight ?? 20
         if let known, known.wide == width, known.line == line { return known.high }
         let most = ((line + apart) * lines + textContainerInset.top + textContainerInset.bottom).rounded(.up)
-        let all = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up)
+        let all = left == nil
+            ? sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up)
+            : (line + textContainerInset.top + textContainerInset.bottom).rounded(.up)
         fits = all <= most
         known = (width, line, min(all, most))
         return min(all, most)
+    }
+
+    /// What's in here, but for what's been sent.
+    var written: String {
+        let all = text ?? ""
+        guard let left else { return all }
+        return all.hasPrefix(left) ? String(all.dropFirst(left.count)) : ""
+    }
+
+    /// Nothing that's in here shows any more. It's really taken out a moment later: the keyboard then gets ready for the
+    /// next message, and everything else waits for that, just as this one sets out for the chat.
+    func leave() {
+        left = text
+        alpha = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            guard let self, left != nil else { return }
+            put(written)
+            _ = turns()
+        }
+    }
+
+    func put(_ words: String) {
+        text = words
+        left = nil
+        alpha = 1
+    }
+
+    /// Where what's in here sets out from.
+    func start(plain: Bool, large: UIFont?) -> Hops.Start {
+        var corner = CGPoint(x: textContainerInset.left + textContainer.lineFragmentPadding, y: textContainerInset.top)
+        let shown = bounds.inset(by: textContainerInset)
+        var scale: CGFloat = 1
+        if let font, let large {
+            // Small emoji are larger than their font says.
+            func wide(_ font: UIFont) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+            scale = wide(font) / max(1, wide(large))
+            corner.y = shown.midY
+        }
+        var start = Hops.Start(at: convert(corner, to: nil), middle: large != nil, scale: scale)
+        if !fits { start.room = convert(shown, to: nil) }
+        start.before = snapshotView(afterScreenUpdates: false).map { ($0, convert(bounds.origin, to: nil)) }
+        // Lines aren't as far apart here as they are there, and may break elsewhere.
+        start.same = plain && shown.height < 1.5 * (font?.lineHeight ?? 20)
+        return start
     }
 
     /// Something else is written now: whether that needs another height.
