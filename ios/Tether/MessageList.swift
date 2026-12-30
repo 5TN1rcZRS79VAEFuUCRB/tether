@@ -198,6 +198,18 @@ final class RowsView: UIScrollView {
 
     // MARK: Layout
 
+    /// The keyboard comes or goes, and this gets lower or higher along with it. What's in it goes the same way at the same
+    /// time only if it's told so here, inside of that animation: by the next layout that's over, and it would just be there.
+    override var frame: CGRect {
+        didSet {
+            guard frame.height != oldValue.height, frame.width == wide, UIView.inheritedAnimationDuration > 0, !busy else { return }
+            scrolling.window(top: contentOffset.y, high: bounds.height, held: isDragging, coasting: isDecelerating)
+            movedAt = CACurrentMediaTime()
+            UIView.performWithoutAnimation { limit() }
+            move()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard !busy, bounds.width > 0, bounds.height > 0 else { return }
@@ -400,6 +412,7 @@ final class RowsView: UIScrollView {
             }
         }
         for host in shown { host.placed = true }
+        limit()
         move()
     }
 
@@ -407,8 +420,8 @@ final class RowsView: UIScrollView {
         frame.maxY > scrolling.top && frame.minY < scrolling.top + scrolling.high
     }
 
-    /// Where it is, and how far it can go.
-    private func move() {
+    /// How far it can go.
+    private func limit() {
         let (rows, limits) = (scrolling.rows, scrolling.limits)
         let end = limits.upperBound + bounds.height
         // While it moves a guess isn't worth a change, unless there's little room left.
@@ -424,6 +437,10 @@ final class RowsView: UIScrollView {
                 contentSize = CGSize(width: wide, height: max(0, end))
             }
         }
+    }
+
+    /// Where it is.
+    private func move() {
         let pixel = 1 / max(1, traitCollection.displayScale)
         if abs(contentOffset.y - scrolling.top) > 0.6 * pixel {
             contentOffset = CGPoint(x: 0, y: (scrolling.top / pixel).rounded() * pixel)
