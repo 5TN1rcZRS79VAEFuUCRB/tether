@@ -65,6 +65,19 @@ async fn reactions_replies_and_read_receipts() {
     let quote = ben_laptop.messages(&dm, None, 10).unwrap().pop().unwrap().reply.unwrap();
     assert_eq!(quote.sender_username, "ana");
 
+    // An app that shows what's sent before it's stored has said which message it'll be.
+    let id = "0123456789abcdef0123456789abcdef";
+    let named = ben.send_as(Some(id), &dm, "there already", None).await.unwrap();
+    assert_eq!(named.id, id);
+    sync_all(&[&ana, &ben, &ben_laptop]).await;
+    for client in [&ana, &ben, &ben_laptop] {
+        let last = client.messages(&dm, None, 10).unwrap().pop().unwrap();
+        assert_eq!((last.id.as_str(), last.preview().as_str()), (id, "there already"));
+    }
+    for taken in [id, "", "0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef0123456789abcde"] {
+        assert!(ben.send_as(Some(taken), &dm, "not this one", None).await.is_err(), "{taken}");
+    }
+
     // Read receipts: Ana's message shows as seen once Ben has read it, and
     // his laptop stops counting it as unread.
     let question = ana.send_text(&dm, "coffee?").await.unwrap();

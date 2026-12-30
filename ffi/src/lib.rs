@@ -637,14 +637,17 @@ impl TetherClient {
         Ok(call!(self, |client| client.send_text(&conversation_id, &text))?.into())
     }
 
-    /// Send text answering message `reply_to`.
+    /// Send text answering message `reply_to`. An app that shows the message
+    /// before it's stored says what its `id` is to be: 32 random hex digits.
+    #[uniffi::method(default(id = None))]
     pub async fn send_reply(
         &self,
         conversation_id: String,
         text: String,
         reply_to: Option<String>,
+        id: Option<String>,
     ) -> Result<Message, TetherError> {
-        Ok(call!(self, |client| client.send_reply(&conversation_id, &text, reply_to.as_deref()))?.into())
+        Ok(call!(self, |client| client.send_as(id.as_deref(), &conversation_id, &text, reply_to.as_deref()))?.into())
     }
 
     /// Try a message that wasn't sent once more.
