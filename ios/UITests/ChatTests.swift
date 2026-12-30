@@ -662,12 +662,7 @@ final class ChatTests: XCTestCase {
         app.launch()
         // The other test deletes its account in the end, if it gets that far.
         if app.buttons["Create an Account"].waitForExistence(timeout: 20) {
-            app.buttons["Create an Account"].tap()
-            let username = app.textFields["Username"]
-            wait(username)
-            username.tap()
-            username.type("carol")
-            app.buttons["Agree and Create Account"].tap()
+            signUp("carol")
             wait(app.buttons["New Chat"])
             tapTop(newChat)
             let them = app.textFields["Their Username"]
@@ -753,7 +748,10 @@ final class ChatTests: XCTestCase {
             watched.tap()
         }
         wait(app.buttons["Full Screen"], 10)
-        app.buttons["Leave"].tap()
+        // While the call's page comes in, the bar it comes out of still has such a button, too.
+        let leave = app.buttons.matching(identifier: "Leave")
+        wait(for: [expectation(for: NSPredicate(format: "count == 1"), evaluatedWith: leave)], timeout: 10)
+        leave.element.tap()
         wait(message, 10)
 
         videoCall(message)
@@ -811,9 +809,19 @@ final class ChatTests: XCTestCase {
         watched.tap()
         wait(bob, 10)
         XCTAssertLessThan(you.frame.midX, app.frame.midX, "you're still where you were")
-        if !leave.wait(for: \.isHittable, toEqual: true, timeout: 2) { middle.tap() }
-        leave.tap()
+        leaveVideoCall()
         wait(message, 10)
+    }
+
+    /// Its buttons come and go, and a tap in the moment they go only brings them back.
+    private func leaveVideoCall(line: UInt = #line) {
+        let leave = app.buttons["Leave"]
+        for _ in 1...4 {
+            if !leave.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap() }
+            leave.tap()
+            if app.buttons["Back to Chat"].waitForNonExistence(timeout: 5) { return }
+        }
+        XCTFail("the call goes on", line: line)
     }
 
     /// A chat opens with its newest message right over where you write, however you get there. Now and then it was a message too
@@ -822,14 +830,7 @@ final class ChatTests: XCTestCase {
         // Each time it's looked at says something.
         continueAfterFailure = true
         app.launch()
-        if app.buttons["Create an Account"].waitForExistence(timeout: 20) {
-            app.buttons["Create an Account"].tap()
-            let username = app.textFields["Username"]
-            wait(username)
-            username.tap()
-            username.type("dana")
-            app.buttons["Agree and Create Account"].tap()
-        }
+        if app.buttons["Create an Account"].waitForExistence(timeout: 20) { signUp("dana") }
         wait(app.buttons["New Chat"])
         tapTop(newChat)
         let them = app.textFields["Their Username"]
@@ -1004,17 +1005,23 @@ final class ChatTests: XCTestCase {
         shot("11-devices")
     }
 
+    /// From the first page. In a simulator that has only just been made, the first touch sometimes gets lost.
+    private func signUp(_ name: String) {
+        let create = app.buttons["Create an Account"], username = app.textFields["Username"]
+        create.tap()
+        if !username.waitForExistence(timeout: 10), create.exists { create.tap() }
+        wait(username)
+        username.tap()
+        username.type(name)
+        app.buttons["Agree and Create Account"].tap()
+    }
+
     /// A new account, and Bob's answers to its first message.
     private func signUpAndChat() {
         app.launch()
         wait(app.buttons["Create an Account"])
         shot("1-welcome")
-        app.buttons["Create an Account"].tap()
-        let username = app.textFields["Username"]
-        wait(username)
-        username.tap()
-        username.type("alice")
-        app.buttons["Agree and Create Account"].tap()
+        signUp("alice")
 
         wait(app.buttons["New Chat"])
         shot("2-empty")
@@ -1145,7 +1152,7 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(app.buttons["Full Screen"].exists, "nobody shares a screen")
         sleep(1)
         shot("3-call-of-two")
-        app.buttons["Leave"].tap()
+        leaveVideoCall()
         wait(message)
 
         // The account is still there after a restart.

@@ -199,6 +199,9 @@ fi
 # Fully started before the tests: on a busy machine the app wouldn't open.
 echo "$(date +%T) waiting for the simulator"
 wait "$booting"
+# Its push service wants a certificate from the Mac. Where it gets none, as in an account nobody is signed in to, it
+# asks again at once, for ever. Nothing here needs it.
+xcrun simctl spawn "$device" launchctl bootout user/foreground/com.apple.apsd 2> /dev/null || true
 echo "$(date +%T) testing"
 # Calls turn the microphone back on after Deafen; without the permission the
 # app (rightly) refuses and says to allow it in Settings.
