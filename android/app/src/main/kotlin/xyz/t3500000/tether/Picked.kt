@@ -87,6 +87,11 @@ class Picks(private val context: Context, private val scope: CoroutineScope) {
 
     fun add(uris: List<Uri>) = uris.forEach { uri -> prepare { item -> Picked.take(context, uri) { item.part = it } } }
 
+    /** A text that's too long for a message, as logs are. */
+    fun addText(text: String) = prepare {
+        withContext(Dispatchers.IO) { Picked.keep(context, "Pasted text.txt", "text/plain", text.toByteArray()) }
+    }
+
     /** The one just taken. */
     fun addPhoto() = prepare { withContext(Dispatchers.IO) { Picked.keep(context, "Photo.jpg", "image/jpeg", Photos.take(context)) } }
 

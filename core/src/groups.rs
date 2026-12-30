@@ -189,8 +189,17 @@ fn username(connection: &Connection, user_id: &str) -> String {
         .unwrap_or_else(|| "someone".into())
 }
 
-/// The longest text a message can have.
+/// The longest text a message can have. Anything longer goes as a file.
 pub const MAX_TEXT_SIZE: usize = 64 * 1024;
+/// What that's called then.
+const LONG_TEXT: &str = "Message.txt";
+
+/// Whether what's `pasted` into a box with `there` already in it goes as a file
+/// beside it: together they'd be too long for a message. A few words more
+/// aren't a file; then all of it is, once it's sent.
+pub fn pasted_as_file(there: &str, pasted: &str) -> bool {
+    pasted.len() > 1000 && there.len() + pasted.len() > MAX_TEXT_SIZE
+}
 
 /// A message's text as it's sent.
 fn checked_text(text: &str) -> Result<&str> {
@@ -1319,17 +1328,28 @@ impl Client {
         self.send_reply(conversation_id, text, None).await
     }
 
-    /// Send text, answering message `reply_to` when given.
+    /// Send text, answering message `reply_to` when given. What's too long for a
+    /// message, as logs are, goes as a text file.
     pub async fn send_reply(&self, conversation_id: &str, text: &str, reply_to: Option<&str>) -> Result<Message> {
-        let text = checked_text(text)?;
+        let text = text.trim_end();
+        let long = text.len() > MAX_TEXT_SIZE;
+        if !long {
+            checked_text(text)?;
+        }
         let reply_to = reply_to.map(str::to_owned);
-        let body = Body::Text { text: text.to_owned(), reply_to: reply_to.clone() };
-        let shown = MessageBody::Text { text: text.to_owned(), reply_to, link: None };
         // Not worth holding up the message for.
         let (client, id) = (self.clone(), conversation_id.to_owned());
         tokio::spawn(async move {
             let _ = client.set_typing(&id, false).await;
         });
+        if long {
+            self.check_joined(conversation_id)?;
+            let mut attachment = self.prepare_attachment(text.as_bytes(), "text/plain", LONG_TEXT).await?;
+            attachment.reply_to = reply_to;
+            return self.send_attached(conversation_id, attachment).await;
+        }
+        let body = Body::Text { text: text.to_owned(), reply_to: reply_to.clone() };
+        let shown = MessageBody::Text { text: text.to_owned(), reply_to, link: None };
         self.send_body(conversation_id, body, shown, false).await
     }
 
@@ -1431,6 +1451,7 @@ impl Client {
     /// They're all in the conversation before the first is uploaded, and go
     /// by themselves from there, even if the app is closed meanwhile. One
     /// that's too big is left out, and said so once the others have gone.
+    /// A caption that's too long for a message is one more file.
     pub async fn send_files(
         &self,
         conversation_id: &str,
@@ -1439,7 +1460,12 @@ impl Client {
         reply_to: Option<&str>,
     ) -> Result<()> {
         self.check_joined(conversation_id)?;
-        let (files, too_big): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| file.content.fits());
+        let (mut files, too_big): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| file.content.fits());
+        let mut caption = caption;
+        if let Some(long) = caption.take_if(|caption| caption.len() > MAX_TEXT_SIZE) {
+            let content = Content::Bytes(long.as_bytes().to_vec());
+            files.push(NewFile { name: LONG_TEXT.into(), mime: "text/plain".into(), content });
+        }
         let album = (files.len() > 1).then(|| uuid::Uuid::new_v4().simple().to_string());
         let count = files.len() as u32;
         let mut unsent = Vec::new();

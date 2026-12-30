@@ -169,7 +169,7 @@ struct MessageField: UIViewRepresentable {
     var onReturn: () -> Void = {}
     /// Escape, while there's something to call off.
     var onEscape: (() -> Void)?
-    /// Pictures pasted in, to be read.
+    /// Pictures pasted in, to be read, or a very long text.
     var onPasted: ([@Sendable () throws -> Outgoing]) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -206,6 +206,19 @@ struct MessageField: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ view: UITextView) { draft?.writing = false }
+
+        /// What's too long for a message goes as a file, wherever it's pasted
+        /// from, and one that's dropped here too.
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText pasted: String) -> Bool {
+            guard pasted.utf16.count > 1 else { return true }
+            let text = view.text as NSString
+            let replaced = NSIntersectionRange(range, NSRange(location: 0, length: text.length))
+            let there = text.replacingCharacters(in: replaced, with: "")
+            guard pastedAsFile(there: there, pasted: pasted) else { return true }
+            (view as? GrowingTextView)?.onPasted([{ try Outgoing(text: pasted) }])
+            if replaced.length > 0, let selected = view.selectedTextRange { view.replace(selected, withText: "") }
+            return false
+        }
 
         func textViewDidChange(_ view: UITextView) {
             draft?.changed()

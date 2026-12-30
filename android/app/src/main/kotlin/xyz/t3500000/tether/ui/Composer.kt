@@ -31,7 +31,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +69,7 @@ import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
 import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.core.pastedAsFile
 import xyz.t3500000.tether.look.About
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Bunch
@@ -182,7 +182,7 @@ internal fun Composer(
                     ) {
                         BasicTextField(
                             field,
-                            Modifier.weight(1f).contentReceiver(rememberPasted(picks)).focusRequester(focus)
+                            Modifier.weight(1f).contentReceiver(rememberPasted(picks, field)).focusRequester(focus)
                                 .semantics { contentDescription = to?.let { "Message $it" } ?: "Message" }
                                 .onPreviewKeyEvent { event ->
                                     val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp &&
@@ -225,18 +225,24 @@ internal fun Composer(
     }
 }
 
-/** What's pasted or dropped and isn't text is picked to send. */
+/** What's pasted or dropped is picked to send when it isn't text, or too long for a message. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun rememberPasted(picks: Picks): ReceiveContentListener {
-    val take by rememberUpdatedState(picks::add)
-    return remember {
-        ReceiveContentListener { content ->
-            val files = mutableListOf<Uri>()
-            val rest = content.consume { item -> item.uri?.takeIf { it.scheme == "content" }?.let(files::add) ?: false }
-            take(files)
-            rest
+private fun rememberPasted(picks: Picks, field: TextFieldState): ReceiveContentListener = remember(picks, field) {
+    ReceiveContentListener { content ->
+        val files = mutableListOf<Uri>()
+        val rest = content.consume { item ->
+            val text = item.text?.toString()
+            // It replaces what's selected.
+            val selected = field.selection
+            if (text != null && pastedAsFile(field.text.removeRange(selected.min, selected.max).toString(), text)) {
+                picks.addText(text)
+                field.edit { replace(selected.min, selected.max, "") }
+                true
+            } else item.uri?.takeIf { it.scheme == "content" }?.let(files::add) ?: false
         }
+        picks.add(files)
+        rest
     }
 }
 

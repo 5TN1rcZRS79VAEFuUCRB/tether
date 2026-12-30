@@ -4,7 +4,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use adw::prelude::*;
@@ -14,7 +14,7 @@ use gtk::{
 };
 use tether_core::{
     Attachment, Content, Conversation, ConversationKind, ConversationState, LinkPreview, MAX_FILE_SIZE, MAX_TEXT_SIZE,
-    Message, MessageBody, MessageStatus, NewFile, Person,
+    Message, MessageBody, MessageStatus, NewFile, Person, pasted_as_file,
 };
 
 use crate::{
@@ -459,7 +459,7 @@ struct Playing {
     /// Where to go once the player knows the length (it can't seek before).
     pending: Cell<Option<Duration>>,
     /// The slider was just moved: don't move it back to where the sound was.
-    moved_at: Cell<Option<std::time::Instant>>,
+    moved_at: Cell<Option<Instant>>,
 }
 
 impl Playing {
@@ -945,6 +945,23 @@ impl ConversationView {
             }
         ));
 
+        // What's too long for a message, as logs are, waits as a file above the
+        // box, wherever it's pasted from; one that's dropped here too.
+        view.input.buffer().connect_insert_text(clone!(
+            #[weak]
+            view,
+            move |buffer, _, pasted| {
+                let (start, end) = buffer.bounds();
+                if !pasted_as_file(&buffer.text(&start, &end, false), pasted) {
+                    return;
+                }
+                buffer.stop_signal_emission_by_name("insert-text");
+                let bytes = glib::Bytes::from(pasted.as_bytes());
+                let (name, mime) = ("Pasted text.txt".to_owned(), "text/plain".to_owned());
+                glib::idle_add_local_once(move || view.add_picked(Pending { name, mime, bytes, picture: None }));
+            }
+        ));
+
         // Flings on a touchpad: GTK carries them on after the fingers lift.
         let flings = gtk::EventControllerScroll::builder()
             .flags(gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::KINETIC)
@@ -1118,6 +1135,23 @@ impl ConversationView {
                     input.stop_signal_emission_by_name("paste-clipboard");
                     glib::spawn_future_local(view.paste(clipboard));
                 }
+            }
+        ));
+        // Where many lines end is only known once they've all been laid out, some
+        // frames later: GTK stopped at the first dozen, with the cursor far below.
+        view.input.buffer().connect_paste_done(clone!(
+            #[weak(rename_to = input)]
+            view.input,
+            move |buffer, _| {
+                let (until, length) = (Instant::now() + Duration::from_millis(500), buffer.char_count());
+                input.add_tick_callback(move |input, _| {
+                    let buffer = input.buffer();
+                    if Instant::now() > until || buffer.char_count() != length {
+                        return glib::ControlFlow::Break;
+                    }
+                    input.scroll_mark_onscreen(&buffer.get_insert());
+                    glib::ControlFlow::Continue
+                });
             }
         ));
         send.connect_clicked(clone!(
@@ -1323,7 +1357,7 @@ impl ConversationView {
                 let current = view.playing.borrow().clone();
                 match current.filter(|playing| playing.file_id == attachment.file_id()) {
                     Some(playing) => {
-                        playing.moved_at.set(Some(std::time::Instant::now()));
+                        playing.moved_at.set(Some(Instant::now()));
                         if playing.player.duration().is_some() {
                             playing.player.seek(to);
                         } else {
@@ -1401,7 +1435,7 @@ impl ConversationView {
                     controls: RefCell::new(controls),
                     total,
                     pending: Cell::new(from),
-                    moved_at: Cell::new(from.map(|_| std::time::Instant::now())),
+                    moved_at: Cell::new(from.map(|_| Instant::now())),
                 });
                 playing.show_speed();
                 *view.playing.borrow_mut() = Some(playing.clone());
@@ -4195,7 +4229,7 @@ impl ConversationView {
         });
         if save && length > MAX_TEXT_SIZE {
             if let Some(ui) = self.ui.upgrade() {
-                ui.toast(TOO_LONG);
+                ui.toast("That's too long for one message.");
             }
             return;
         }
@@ -4270,10 +4304,6 @@ impl ConversationView {
         let buffer = self.input.buffer();
         let (start, end) = buffer.bounds();
         let text = buffer.text(&start, &end, false).trim().to_owned();
-        if text.len() > MAX_TEXT_SIZE {
-            // It stays in the box.
-            return ui.toast(TOO_LONG);
-        }
         if !self.picked.borrow().is_empty() {
             // What's written goes with them, as their caption.
             buffer.set_text("");
@@ -4510,8 +4540,6 @@ impl ConversationView {
         }
     }
 }
-
-const TOO_LONG: &str = "That's too long for one message. Send it in parts, or as a file.";
 
 /// Come in with the style sheet's animation of that name, but only this once:
 /// when something is put in before a widget, GTK begins its animations again.

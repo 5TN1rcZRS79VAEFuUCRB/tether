@@ -49,6 +49,11 @@ struct Outgoing {
         try self.init(jpeg, mime: "image/jpeg", name: "Photo.jpg")
     }
 
+    /// A text that's too long for a message, as logs are.
+    init(text: String) throws {
+        try self.init(Data(text.utf8), mime: "text/plain", name: "Pasted text.txt")
+    }
+
     /// One that was copied.
     init(gif data: Data) throws {
         try self.init(data, mime: "image/gif", name: "Picture.gif")

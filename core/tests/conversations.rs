@@ -1,7 +1,10 @@
 mod common;
 
 use common::{BadConnection, fake_livekit, notices, server, sync_all, texts};
-use tether_core::{Client, ConversationKind, ConversationState, Error, Event, MessageBody, volume_of};
+use tether_core::{
+    Attachment, Client, Content, ConversationKind, ConversationState, Error, Event, MAX_TEXT_SIZE, Message,
+    MessageBody, NewFile, pasted_as_file, volume_of,
+};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn direct_messages_reach_offline_devices() {
@@ -882,6 +885,52 @@ async fn photos_go_without_the_place() {
     let taken = alice.send_attachment(&dm, &photo("52,31.2N"), "image/jpeg", "lake.jpg", None).await.unwrap();
     let MessageBody::Attachment(taken) = &taken.body else { panic!("not an attachment") };
     assert_eq!(bob.download_attachment(taken).await.unwrap(), photo("        "));
+}
+
+/// A log, say: nobody should have to cut it up, or save it somewhere first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_too_long_for_a_message_goes_as_a_file() {
+    fn file(message: &Message) -> &Attachment {
+        let MessageBody::Attachment(attachment) = &message.body else { panic!("{:?}", message.body.preview()) };
+        attachment
+    }
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    let question = alice.send_text(&dm, "what does it say?").await.unwrap();
+
+    // As much as fits is a message, whatever comes after it.
+    let most = "x".repeat(MAX_TEXT_SIZE);
+    let sent = alice.send_text(&dm, &format!("{most}\n \n")).await.unwrap();
+    assert!(matches!(&sent.body, MessageBody::Text { text, .. } if *text == most));
+    let log = format!("{}\nthe énd", "18:41:02 [main/INFO]: Loading 212 mods\n".repeat(2000));
+    let sent = alice.send_reply(&dm, &format!("{log}\n"), Some(&question.id)).await.unwrap();
+    assert_eq!(file(&sent).reply_to.as_ref(), Some(&question.id));
+    // A box that it's pasted into has it as a file right away.
+    assert!(pasted_as_file("", &log) && pasted_as_file(&most, &most[..1001]) && pasted_as_file("x", &most));
+    assert!(!pasted_as_file("", &most) && !pasted_as_file(&most, &most[..1000]));
+    // Nothing but spaces is still nothing.
+    assert!(matches!(alice.send_text(&dm, &" ".repeat(MAX_TEXT_SIZE + 1)).await, Err(Error::Invalid(_))));
+    // And a message can't become a file.
+    assert!(matches!(alice.edit_message(&dm, &question.id, &log).await, Err(Error::Invalid(_))));
+    // With other files it's one of them.
+    let picture = || NewFile { name: "a.bin".into(), mime: "a/b".into(), content: Content::Bytes(b"abc".to_vec()) };
+    alice.send_files(&dm, vec![picture()], Some(&log), None).await.unwrap();
+    alice.send_files(&dm, vec![picture()], Some(&most), None).await.unwrap();
+
+    bob.sync().await.unwrap();
+    let messages = bob.messages(&dm, None, 50).unwrap();
+    let there: Vec<&Attachment> = messages[2..].iter().map(file).collect();
+    let names: Vec<&str> = there.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["Message.txt", "a.bin", "Message.txt", "a.bin"]);
+    for long in [there[0], there[2]] {
+        assert_eq!((long.mime.as_str(), &long.caption), ("text/plain", &None));
+        assert_eq!(bob.download_attachment(long).await.unwrap(), log.as_bytes());
+    }
+    assert_eq!(there[1].caption, None);
+    assert_eq!(there[1].album.as_ref().map(|album| &album.id), there[2].album.as_ref().map(|album| &album.id));
+    assert_eq!(there[3].caption.as_deref(), Some(most.as_str()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

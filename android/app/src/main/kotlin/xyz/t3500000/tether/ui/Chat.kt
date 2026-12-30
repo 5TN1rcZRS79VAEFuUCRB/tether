@@ -108,6 +108,7 @@ import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.core.pastedAsFile
 import xyz.t3500000.tether.look.Ask
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.ChatDivider
@@ -192,7 +193,9 @@ fun Chat(
         val (chat, shared) = sharing ?: return@LaunchedEffect
         if (chat != conversationId) return@LaunchedEffect
         tether.sharing.value = null
-        if (shared.text.isNotBlank()) {
+        if (pastedAsFile(field.text.toString(), shared.text)) {
+            picks.addText(shared.text)
+        } else if (shared.text.isNotBlank()) {
             field.setTextAndPlaceCursorAtEnd(listOf(field.text, shared.text).filter { it.isNotBlank() }.joinToString("\n"))
         }
         picks.add(shared.files)

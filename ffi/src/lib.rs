@@ -128,6 +128,13 @@ pub fn swings(loudness: Vec<u8>, pieces: u32) -> Vec<f32> {
     tether_core::swings(&loudness, pieces as usize)
 }
 
+/// Whether what's pasted goes as a file beside what's `there` in the box, as
+/// all of it would be too long for a message.
+#[uniffi::export]
+pub fn pasted_as_file(there: String, pasted: String) -> bool {
+    tether_core::pasted_as_file(&there, &pasted)
+}
+
 /// A new account, with this device as its first.
 #[uniffi::export]
 pub async fn register(

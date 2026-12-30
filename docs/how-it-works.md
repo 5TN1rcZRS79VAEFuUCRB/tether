@@ -38,7 +38,8 @@
   broke off goes on from where it was. Photos and videos go without the place
   they were taken at, and otherwise as they are. A file can be 100 MB; phones
   make a longer video just small enough, in the ordinary colours if it was
-  filmed in HDR. What you picked stays with its chat until you send it.
+  filmed in HDR. A text longer than 64 KB, such as a log, goes as a text file.
+  What you picked stays with its chat until you send it.
 - **Calls** run through [LiveKit](https://livekit.io) with end-to-end
   encryption. The media key comes from the conversation's MLS state, and
   changes whenever members do. The server only hands call tokens to members,

@@ -45,7 +45,7 @@ pub use client::{Client, ClientConfig, PendingLink};
 pub use drafts::Draft;
 pub use error::{Error, Result};
 pub use face::{Face, face};
-pub use groups::{MAX_FILE_SIZE, MAX_TEXT_SIZE};
+pub use groups::{MAX_FILE_SIZE, MAX_TEXT_SIZE, pasted_as_file};
 pub use hue::{HUES, Hues, Tone, hue, hue_of_picture, tone};
 pub use link::links;
 pub use loudness::swings;
