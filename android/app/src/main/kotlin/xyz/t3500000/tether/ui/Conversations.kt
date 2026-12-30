@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +75,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -167,6 +170,8 @@ fun Conversations(
     val call by tether.calls.active.collectAsStateWithLifecycle()
     var search by rememberSaveable { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    /** How high the place with your name is, at the bottom. The keyboard comes up over it. */
+    var yours by remember { mutableIntStateOf(0) }
     val list = rememberLazyListState()
     /** The chat held down: what can be done with it. */
     var holding by remember { mutableStateOf<Conversation?>(null) }
@@ -256,7 +261,6 @@ fun Conversations(
         update?.takeIf { updateKnown }?.let { UpdateBanner(it, tether.updates) }
         NotificationsBanner()
         val all = chats
-        // While searching, the keyboard is there, and you aren't.
         val found = remember(all, search) { matching(all.orEmpty(), search) }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (all == null) {
@@ -277,7 +281,8 @@ fun Conversations(
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     state = list,
-                    contentPadding = (if (searching) safe.only(WindowInsetsSides.Bottom) else WindowInsets(0)).add(WindowInsets(bottom = 10.dp)).asPaddingValues(),
+                    contentPadding = (if (searching) safe.only(WindowInsetsSides.Bottom).exclude(WindowInsets(bottom = yours)) else WindowInsets(0))
+                        .add(WindowInsets(bottom = 10.dp)).asPaddingValues(),
                 ) {
                     if (search.isEmpty()) item(key = "people") {
                         val mates = mates(tether, all, typing)
@@ -339,7 +344,7 @@ fun Conversations(
                 }
             }
         }
-        if (!searching) You(tether, low, onAccount)
+        Box(Modifier.onSizeChanged { yours = it.height }) { You(tether, low, onAccount) }
     }
     muting?.let { chat ->
         MuteFor({ muting = null }) { until -> runCatching { client.setMuted(chat.id, true, until) } }
