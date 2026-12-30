@@ -1,0 +1,20 @@
+# What Android compiles before the app starts for the first time after it was
+# installed or updated, rather than only once the phone has been charging for a
+# night. Libraries have their own such lists, but those only name what most apps
+# use. Whatever isn't in the app gets no code, so whole packages can stand here.
+HSPLxyz/t3500000/tether/**->**(**)**
+Lxyz/t3500000/tether/**;
+HSPLandroidx/activity/**->**(**)**
+Landroidx/activity/**;
+HSPLandroidx/collection/**->**(**)**
+Landroidx/collection/**;
+HSPLandroidx/compose/**->**(**)**
+Landroidx/compose/**;
+HSPLandroidx/lifecycle/**->**(**)**
+Landroidx/lifecycle/**;
+HSPLkotlin/**->**(**)**
+Lkotlin/**;
+HSPLkotlinx/coroutines/**->**(**)**
+Lkotlinx/coroutines/**;
+HSPLcom/sun/jna/**->**(**)**
+Lcom/sun/jna/**;
