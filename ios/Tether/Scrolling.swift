@@ -30,12 +30,14 @@ struct RowPlaces {
         case middle(String)
         /// This row near its top, with the end of what's before it over it.
         case upper(String)
+        /// All of this row, no further than that takes.
+        case seen(String)
 
         /// The row it's at, if it isn't one of the list's ends.
         var row: String? {
             switch self {
             case .top, .end: nil
-            case .middle(let id), .upper(let id): id
+            case .middle(let id), .upper(let id), .seen(let id): id
             }
         }
     }
@@ -89,7 +91,7 @@ struct RowPlaces {
         switch spot {
         case .top: return topKnown && !made.isEmpty ? within(top, window) : nil
         case .end: return endKnown && !made.isEmpty ? end - window : nil
-        case .middle(let id):
+        case .middle(let id), .seen(let id):
             guard let row = place(of: id) else { return nil }
             // One that takes up all of it, from where it begins.
             let over = row.high > window * 0.8 ? window * 0.1 : (window - row.high) / 2
@@ -102,7 +104,7 @@ struct RowPlaces {
         switch spot {
         case .top: ids.isEmpty ? nil : 0
         case .end: ids.isEmpty ? nil : ids.count - 1
-        case .middle(let id), .upper(let id): numbers[id]
+        case .middle(let id), .upper(let id), .seen(let id): numbers[id]
         }
     }
 
@@ -209,7 +211,13 @@ struct RowPlaces {
         }
         let had = Set(before.map(\.id))
         let high = measure(number)
-        var rows = [Place(id: stays.id, top: hold == .end ? stays.end - high : stays.top, high: high)]
+        let place = switch hold {
+        case .end: stays.end - high
+        // None begins in it, so this one is what shows. When it gets a lot lower, it's not to be somewhere over the window.
+        case .window where stays.top < from - 0.5: max(stays.top, min(stays.end, to) - high)
+        case .window: stays.top
+        }
+        var rows = [Place(id: stays.id, top: place, high: high)]
         var next = number + 1
         while next < ids.count, had.contains(ids[next]) || rows[rows.count - 1].end < to {
             rows.append(Place(id: ids[next], top: rows[rows.count - 1].end, high: measure(next)))
@@ -273,6 +281,8 @@ struct Scrolling {
     private var coasting = false
     /// A row that stays in view while it's in there: the one that's being changed.
     private(set) var kept: String?
+    /// The list was at its end when that began, and no finger has moved it since.
+    private var returns = false
     /// Your own message is on its way, or it's here and glides in. Where you write gets lower meanwhile, as that's empty
     /// again. What it gives free is for the new one, so nothing drops there only to be pushed up again at once.
     private enum Own { case none, expected, here }
@@ -293,8 +303,16 @@ struct Scrolling {
     var limits: ClosedRange<CGFloat> {
         let all = rows.limits(high)
         guard let going else { return all }
-        let there = rows.edge(for: going, high) ?? top
+        let there = edge(for: going, high) ?? top
         return min(all.lowerBound, top, there)...max(all.upperBound, top, there)
+    }
+
+    /// Where the window is to be for that.
+    private func edge(for spot: Spot, _ tall: CGFloat) -> CGFloat? {
+        // From far away there's no telling what's the shortest way.
+        guard case .seen(let id) = spot, leaving.isEmpty, let row = rows.place(of: id) else { return rows.edge(for: spot, tall) }
+        // Its lower end is where the buttons are.
+        return rows.within(max(min(top, row.top - 8), row.end + 8 - tall), tall)
     }
 
     /// The window is here now, and this high. Nothing else moves it but `step`, and what's asked for.
@@ -331,7 +349,7 @@ struct Scrolling {
     /// be what's over the first one and under the last.
     mutating func turn(high tall: CGFloat, head: CGFloat, foot: CGFloat, _ measure: Measure) {
         if !leaving.isEmpty {
-            top = going.flatMap { rows.edge(for: $0, high) } ?? top
+            top = going.flatMap { edge(for: $0, high) } ?? top
             arrive()
         }
         let follows = following
@@ -426,7 +444,7 @@ struct Scrolling {
         if rows.gap(to: spot) <= 1.5 * high || !jump(to: spot, measure) {
             rows.reach(spot, measure)
             // And what's around it, once it's there.
-            for _ in 0..<3 { if let there = rows.edge(for: spot, high) { rows.fill(there, there + high, measure) } }
+            for _ in 0..<3 { if let there = edge(for: spot, high) { rows.fill(there, there + high, measure) } }
             makeRoom()
         }
         going = spot
@@ -459,6 +477,8 @@ struct Scrolling {
             other.move(by: top - from)
         }
         (rows, over) = (other, down)
+        // It doesn't run on the other way first: there's nothing more there.
+        if glide.speed > 0 ? !down : down { glide = Glide() }
         return true
     }
 
@@ -477,7 +497,7 @@ struct Scrolling {
         guard !held, let spot = going else { return }
         // Your own goes straight to where it'll be once there's no more room to come.
         let tall = own == .here ? max(high, soon) : high
-        guard let there = rows.edge(for: spot, tall) else { return arrive() }
+        guard let there = edge(for: spot, tall) else { return arrive() }
         // A phone too busy to draw doesn't leave part of the way out.
         top = glide.step(from: top, to: there, after: min(seconds, 1 / 30))
         guard abs(top - there) < 0.3, abs(glide.speed) < 30, tall == high else { return }
@@ -493,29 +513,46 @@ struct Scrolling {
     /// A finger begins to scroll.
     mutating func grabbed() {
         arrive()
-        held = true
+        (held, returns) = (true, false)
     }
 
     /// And it's done with that, and nothing runs on.
     mutating func rested() { (held, coasting) = (false, false) }
 
     /// The row that's being changed stays in view, over the keyboard too.
-    mutating func keep(_ id: String?) {
+    mutating func keep(_ id: String?, _ measure: Measure) {
+        guard id != kept else { return }
+        if kept == nil { returns = following }
         kept = id
-        if resting { showKept() }
+        if let id {
+            // From far away it first gets to where it's going.
+            if leaving.isEmpty { go(to: .seen(id), measure) }
+        } else if returns, short > 0.5 { go(to: .end, measure) }
     }
 
     private mutating func showKept() {
-        guard let kept, let row = rows.place(of: kept), row.end > top - high, row.top < top + 2 * high else { return }
-        // Its lower end is where the buttons are.
-        top = rows.within(max(min(top, row.top - 8), row.end + 8 - high), high)
+        guard let kept, let row = rows.place(of: kept), row.end > top - high, row.top < top + 2 * high,
+            let there = edge(for: .seen(kept), high)
+        else { return }
+        // One more line in its box eases in by itself, and this goes along with each step of that.
+        if abs(there - top) < 16 { top = there } else { going = .seen(kept) }
+    }
+
+    /// The keyboard comes, and with it everything moves. So does the row that's to be seen then, and not by itself.
+    mutating func hurry() {
+        // What's higher than that is about to get a box that's lower.
+        guard case .seen(let id) = going, leaving.isEmpty, let row = rows.place(of: id), row.high < high,
+            let there = edge(for: .seen(id), high)
+        else { return }
+        top = there
+        arrive()
     }
 
     /// Make what shows, and as long as there's time for it what's next to that. True once all of that is there.
     mutating func fill(spare: () -> Bool, _ measure: Measure) -> Bool {
         guard !rows.made.isEmpty else { return true }
         if !leaving.isEmpty {
-            let there = going.flatMap { rows.edge(for: $0, high) } ?? top
+            let there = going.flatMap { edge(for: $0, high) } ?? top
             // Away from what slides out.
             rows.fill(over ? there : min(top, there), (over ? max(top, there) : there) + high, measure)
             makeRoom()
@@ -528,7 +565,7 @@ struct Scrolling {
             rows.fill(top, top + high, measure)
         }
         rows.fill(top - high, top + 2 * high, while: spare, measure)
-        let there = going.flatMap { rows.edge(for: $0, high) } ?? top
+        let there = going.flatMap { edge(for: $0, high) } ?? top
         rows.forget(above: min(top, there) - 2 * high, below: max(top, there) + 3 * high)
         return (rows.topKnown || rows.made[0].top <= top - high)
             && (rows.endKnown || rows.made[rows.made.count - 1].end >= top + 2 * high)

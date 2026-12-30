@@ -225,7 +225,10 @@ final class RowsView: UIScrollView {
     override var frame: CGRect {
         didSet {
             guard frame.height != oldValue.height, frame.width == wide, UIView.inheritedAnimationDuration > 0, !busy else { return }
+            // The row that's to be changed goes along with it, too.
+            if let row = news?.kept { UIView.performWithoutAnimation { scrolling.keep(row) { [unowned self] in high(of: $0) } } }
             scrolling.window(top: contentOffset.y, high: bounds.height, held: isDragging, coasting: isDecelerating)
+            scrolling.hurry()
             movedAt = CACurrentMediaTime()
             UIView.performWithoutAnimation { limit() }
             move()
@@ -297,7 +300,7 @@ final class RowsView: UIScrollView {
                 scrolling.take(ids, mine: news.mine, high)
                 makeRoom()
             }
-            scrolling.keep(news.kept)
+            scrolling.keep(news.kept, high)
         } else if changed {
             scrolling.settle(high)
             makeRoom()
@@ -314,7 +317,7 @@ final class RowsView: UIScrollView {
         if passed > 0, !isTracking { scrolling.step(after: passed) }
         passed = 0
         let full = scrolling.fill(spare: spare(now), high)
-        if scrolling.top != was { movedAt = now }
+        if !quiet || scrolling.top != was { movedAt = now }
         let moves = scrolling.going != nil || grabbed || isTracking
         if quiet, !moves, now - movedAt > 0.5, isCrooked {
             scrolling.straighten()

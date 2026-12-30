@@ -390,12 +390,23 @@ final class ScrollingTests: XCTestCase {
     }
 
     func testAJumpShowsNothingEmpty() {
-        for (from, to) in [(100, "900"), (900, "100"), (500, "520"), (500, "480")] {
+        // The last two while it's well on its way the other way.
+        let all = [
+            (100, "900", nil), (900, "100", nil), (500, "520", nil), (500, "480", nil), (500, "100", "530"), (500, "900", "470"),
+        ]
+        for (from, to, on) in all {
             let list = List(1000, opensAt: .middle("\(from)"))
+            if let on {
+                list.go(to: .middle(on))
+                for _ in 0..<4 {
+                    list.scrolling.step(after: 1 / 60)
+                    list.fill()
+                }
+            }
             list.asked = 0
             func full(_ top: CGFloat) {
                 let there = (list.scrolling.leaving + list.scrolling.rows.made).sorted { $0.top < $1.top }
-                var covered = top
+                var covered = there[0].top <= top ? top : -.infinity
                 for row in there where row.top <= covered + 0.001 { covered = max(covered, row.end) }
                 XCTAssertGreaterThanOrEqual(covered, top + 660 - 0.001, "\(from) to \(to)")
             }
@@ -442,13 +453,117 @@ final class ScrollingTests: XCTestCase {
     }
 
     func testTheChangedOneStaysInView() {
+        // Nothing moves for one that's in view.
         let list = List(100, opensAt: .middle("50"))
-        list.scrolling.keep("50")
+        let at = list.at("50")!
+        list.scrolling.keep("50", list.measure)
+        list.glide()
+        XCTAssertEqual(list.at("50")!, at)
+        // The keyboard comes, and it goes along with that, as far as it has to.
         list.window(250)
-        XCTAssertLessThanOrEqual(list.at("50")! + 50, 242.001)
+        list.scrolling.hurry()
+        XCTAssertNil(list.scrolling.going)
+        XCTAssertEqual(list.at("50")!, 8, accuracy: 0.001)
         list.grow("50", to: 180)
-        XCTAssertLessThanOrEqual(list.at("50")! + 180, 242.001)
-        XCTAssertGreaterThanOrEqual(list.at("50")!, 8)
+        XCTAssertEqual(list.at("50")!, 8, accuracy: 0.001)
+        // Another line in its box: that one's end is what has to be seen.
+        list.grow("50", to: 240)
+        XCTAssertNil(list.scrolling.going)
+        XCTAssertEqual(list.at("50")! + 240, 242, accuracy: 0.001)
+    }
+
+    func testTheChangedOneIsGlidedToAsFarAsNeeded() {
+        let list = List(100, opensAt: .middle("50"))
+        let at = list.at("55")!
+        XCTAssertEqual(at, 525, accuracy: 0.001)
+        list.scrolling.keep("55", list.measure)
+        list.glide()
+        XCTAssertEqual(list.at("55")!, at)
+        // Its box would end under the window.
+        list.grow("55", to: 130)
+        XCTAssertEqual(list.at("55")!, at)
+        list.glide()
+        XCTAssertEqual(list.at("55")! + 130, 592, accuracy: 0.4)
+        // The next one's further up, and the way there isn't any longer than needed either.
+        list.scrolling.keep("44", list.measure)
+        list.glide()
+        XCTAssertEqual(list.at("44")!, 8, accuracy: 0.4)
+        // What's higher than the window isn't rushed through before it says how high its box is.
+        list.grow("44", to: 4000)
+        list.glide()
+        list.pull(1000)
+        let top = list.scrolling.top
+        list.scrolling.keep(nil, list.measure)
+        list.scrolling.keep("44", list.measure)
+        list.scrolling.hurry()
+        XCTAssertEqual(list.scrolling.top, top)
+        XCTAssertNotNil(list.scrolling.going)
+        // From far away, it's in the middle.
+        let far = List(1000, opensAt: .middle("500"))
+        far.scrolling.keep("100", far.measure)
+        far.glide()
+        XCTAssertEqual(far.at("100")!, 275, accuracy: 0.4)
+    }
+
+    func testBackToTheEndOnceItsChanged() {
+        func change(_ id: String, _ meanwhile: (List) -> Void = { _ in }) -> List {
+            let list = List(100)
+            list.scrolling.keep(id, list.measure)
+            list.window(300)
+            list.scrolling.hurry()
+            list.grow(id, to: 130)
+            list.glide()
+            XCTAssertNotNil(list.at(id))
+            meanwhile(list)
+            list.scrolling.keep(nil, list.measure)
+            list.grow(id, to: 50)
+            list.window(600)
+            list.glide()
+            return list
+        }
+        XCTAssertEqual(change("99").short, 0, accuracy: 0.4)
+        XCTAssertEqual(change("93").short, 0, accuracy: 0.4)
+        // Not if you've looked for something further up meanwhile.
+        XCTAssertGreaterThan(change("93") { $0.pull(1000) }.short, 500)
+        // Nor if it wasn't there before.
+        let up = List(100, opensAt: .middle("50"))
+        up.scrolling.keep("50", up.measure)
+        up.glide()
+        up.grow("50", to: 130)
+        up.scrolling.keep(nil, up.measure)
+        up.grow("50", to: 50)
+        XCTAssertNil(up.scrolling.going)
+        XCTAssertNotNil(up.at("50"))
+    }
+
+    func testWhatBeginsAtTheEdgeStaysThere() {
+        // Half a pixel over it is still there.
+        let list = List(100, opensAt: .middle("50"))
+        list.pull(-25.3)
+        XCTAssertEqual(list.at("45")!, -0.3, accuracy: 0.001)
+        list.grow("45", to: 20)
+        XCTAssertEqual(list.at("45")!, -0.3, accuracy: 0.001)
+    }
+
+    /// The box that a very long one is changed in is a lot lower, and it's to be there at once, not somewhere further up.
+    func testALongOneThatGetsLowStaysInView() {
+        // Its end was somewhere under the window.
+        let list = List(100)
+        list.grow("99", to: 4000)
+        list.pull(1000)
+        let top = list.scrolling.top
+        list.scrolling.keep("99", list.measure)
+        XCTAssertEqual(list.scrolling.top, top)
+        list.grow("99", to: 300)
+        XCTAssertEqual(list.at("99")!, 300, accuracy: 8.001)
+        // Its end was in view, and it was about to be shown from its beginning.
+        let other = List(100)
+        other.grow("99", to: 4000)
+        other.scrolling.go(to: .middle("99"), other.measure)
+        other.grow("99", to: 300)
+        XCTAssertEqual(other.at("99")!, 300, accuracy: 0.001)
+        other.glide()
+        XCTAssertEqual(other.at("99")!, 300, accuracy: 0.4)
     }
 
     func testOlderOnesComingInDontCarryItAlong() {
