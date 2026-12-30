@@ -51,12 +51,17 @@ import xyz.t3500000.tether.core.register as registerAccount
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.ui.Today
+import xyz.t3500000.tether.ui.keeping
+import xyz.t3500000.tether.ui.pictureId
 
 /** Older than this when it arrives, a message piled up while Tether was closed. */
 private const val PILED_UP_MS = 60_000L
 
 /** How long "Join" on a notification waits to hear whether the call still goes on. */
 private const val ASK_FIRST_MS = 3_000L
+
+/** So many people's pictures are read before anybody sees them. */
+private const val MOST_FACES = 60
 
 /** Bigger photos (in bytes) aren't fetched for a notification. */
 private val PHOTO_LIMIT = 12_000_000uL
@@ -142,9 +147,13 @@ class Tether(private val app: Application) {
     suspend fun readChats() {
         val client = clientState.value ?: return
         val read = read(client) ?: return
+        pictures.look(client, faces(read))
         // Not those of an account that was erased meanwhile.
-        if (clientState.value === client) chats.value = read
+        if (clientState.value === client) chats.value = read.keeping(chats.value.orEmpty()) { it.id }
     }
+
+    /** Whose pictures the list shows, and the line over it. */
+    private fun faces(chats: List<Conversation>) = chats.mapNotNull(::pictureId) + chats.flatMap { it.members }.take(MOST_FACES).map { it.userId }
 
     private suspend fun read(client: TetherClient): List<Conversation>? = withContext(Dispatchers.IO) {
         runCatching {
@@ -515,7 +524,9 @@ class Tether(private val app: Application) {
         signedOut.value = client.signedOut()
         me.value = client.account()
         // So the list is there at once, not a moment after its page.
-        chats.value = read(client)
+        val read = read(client)
+        pictures.look(client, faces(read.orEmpty()) + client.account().userId)
+        chats.value = read
         clientState.value = client
         if (foreground) {
             client.setInUse(true)

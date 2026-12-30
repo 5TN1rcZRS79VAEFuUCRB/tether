@@ -6,6 +6,7 @@ import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import xyz.t3500000.tether.core.Album
@@ -218,5 +219,32 @@ class ShownMessagesTest {
             listOf("ben"),
             onTheLine(listOf("mia", "ben"), listOf(chat("ben", "mia", blocked = setOf("mia")), chat("kai", state = ConversationState.REQUEST))),
         )
+    }
+
+    /** What's handed again isn't drawn again. Read twice, a message with a file in it isn't equal to itself. */
+    @Test
+    fun whatsTheSameStaysTheSame() {
+        fun read(caption: String? = null, seen: UInt = 0u) = listOf(
+            said("2", "me").copy(seenBy = seen),
+            said("1", "mia", body = file("album").let { body -> body.copy(attachment = body.attachment.copy(sha256 = byteArrayOf(1, 2), caption = caption)) }),
+        )
+        val before = read()
+        assertFalse(before[1] == read()[1])
+        assertSame(before, read().keeping(before) { it.id })
+        val edited = read(caption = "look").keeping(before) { it.id }
+        assertSame(before[0], edited[0])
+        assertEquals("look", (edited[1].body as MessageBody.Attachment).attachment.caption)
+        val more = (listOf(said("3", "mia")) + read(seen = 1u)).keeping(before) { it.id }
+        assertEquals(listOf("3", "2", "1"), more.map { it.id })
+        assertEquals(1u, more[1].seenBy)
+        assertSame(before[1], more[2])
+        val another = said("1", "mia", body = file("album").let { body -> body.copy(attachment = body.attachment.copy(sha256 = byteArrayOf(1, 3))) })
+        assertSame(another, listOf(another).keeping(before) { it.id }.single())
+    }
+
+    @Test
+    fun aFileIsNamedByWhatsInIt() {
+        val attachment = file(null).attachment.copy(sha256 = byteArrayOf(0, 15, 16, 127, -128, -1))
+        assertEquals("000f107f80ff", attachment.fileId)
     }
 }

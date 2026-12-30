@@ -3,8 +3,10 @@ package xyz.t3500000.tether
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.core.TetherClient
 
 /**
@@ -18,11 +20,21 @@ class Pictures(private val client: () -> TetherClient?) {
     /** Goes up whenever someone's picture changes, so what shows pictures redraws. */
     val version: StateFlow<Int> = versionState
 
-    fun get(userId: String): ImageBitmap? = cache.getOrPut(userId) {
-        runCatching {
-            val bytes = client()?.picture(userId) ?: return@runCatching null
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
+    fun get(userId: String): ImageBitmap? = cache.getOrPut(userId) { read(client(), userId) }
+
+    private fun read(client: TetherClient?, userId: String): ImageBitmap? = runCatching {
+        val bytes = client?.picture(userId) ?: return@runCatching null
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    }.getOrNull()
+
+    /** Read these before anybody asks for them: what's on its way onto the screen would have to wait for each. */
+    suspend fun look(client: TetherClient, userIds: Collection<String>) {
+        val new = userIds.filter { it !in cache }
+        if (new.isEmpty()) return
+        val version = versionState.value
+        val read = withContext(Dispatchers.IO) { new.associateWith { id -> read(client, id)?.also { it.prepareToDraw() } } }
+        // One of them may have changed meanwhile.
+        if (version == versionState.value) read.forEach { (id, picture) -> if (id !in cache) cache[id] = picture }
     }
 
     fun changed(userId: String) {

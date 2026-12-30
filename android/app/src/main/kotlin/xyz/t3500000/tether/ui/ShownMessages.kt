@@ -2,6 +2,7 @@ package xyz.t3500000.tether.ui
 
 import java.time.Instant
 import java.time.ZoneId
+import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.look.Strand
@@ -92,6 +93,37 @@ internal fun shownMessages(messages: List<Message>, newFrom: String?, all: Boole
     }
     return rows.asReversed()
 }
+
+/**
+ * What's the same as before is the very same thing, and the whole list if all
+ * of it is: whatever is handed that isn't drawn again.
+ */
+internal fun <T : Any> List<T>.keeping(before: List<T>, id: (T) -> Any): List<T> {
+    if (before.isEmpty()) return this
+    val known = before.associateBy(id)
+    val kept = map { now -> known[id(now)]?.takeIf { it same now } ?: now }
+    return if (kept.size == before.size && kept.indices.all { kept[it] === before[it] }) before else kept
+}
+
+private infix fun Any.same(other: Any) = this === other || this == other || this is Message && other is Message && sameFiles(other)
+
+/** One with a file in it is another each time it's read, as its bytes are. */
+private fun Message.sameFiles(other: Message): Boolean {
+    val (mine, theirs) = files to other.files
+    return mine.isNotEmpty() && mine.size == theirs.size && mine.zip(theirs).all { (one, two) ->
+        one.sha256.contentEquals(two.sha256) && one.key.contentEquals(two.key) && one.loudness.contentEquals(two.loudness)
+    } && bare() == other.bare()
+}
+
+private val Message.files get() = listOfNotNull((body as? MessageBody.Attachment)?.attachment, reply?.picture, link?.media)
+
+private fun Message.bare() = copy(
+    body = (body as? MessageBody.Attachment)?.let { MessageBody.Attachment(it.attachment.bare()) } ?: body,
+    reply = reply?.let { it.copy(picture = it.picture?.bare()) }, link = link?.let { it.copy(media = it.media?.bare()) },
+)
+
+private val nothing = ByteArray(0)
+private fun Attachment.bare() = copy(sha256 = nothing, key = nothing, loudness = nothing)
 
 /** The line beside them bends to the same sides as before, whatever came above them. */
 internal fun List<ShownMessage>.bendingLike(before: List<ShownMessage>): List<ShownMessage> {
