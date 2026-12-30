@@ -173,7 +173,7 @@ impl Client {
     pub(crate) async fn follow_calls(&self) {
         let mut in_use = self.inner.in_use.subscribe();
         loop {
-            let going_on = self.look_into_calls().await.unwrap_or_else(|error| {
+            let going_on = self.look_into_calls(Instant::now()).await.unwrap_or_else(|error| {
                 tracing::info!("couldn't ask who's in a call: {error}");
                 true
             });
@@ -188,7 +188,7 @@ impl Client {
 
     /// Ask who's in the calls of groups. `false`: there are none.
     #[doc(hidden)]
-    pub async fn look_into_calls(&self) -> Result<bool> {
+    pub async fn look_into_calls(&self, at: Instant) -> Result<bool> {
         let mut open = open_calls(&self.db(), &self.account().user_id)?;
         open.retain(|_, call| call.group);
         let before = self.inner.in_calls.lock().unwrap().clone();
@@ -213,8 +213,8 @@ impl Client {
                 now.insert(conversation_id.clone(), known);
             // Not there yet, otherwise.
             } else if let Some(mut known) = known {
-                let since = *known.empty.get_or_insert_with(Instant::now);
-                if since.elapsed() < OVER_AFTER {
+                let since = *known.empty.get_or_insert(at);
+                if at.saturating_duration_since(since) < OVER_AFTER {
                     now.insert(conversation_id.clone(), known);
                 } else {
                     self.over(conversation_id, &call.call_id)?;

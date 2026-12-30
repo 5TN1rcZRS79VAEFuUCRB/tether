@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use common::*;
 use tether_core::{Announcement, AnnouncementKind, Client, Event, MessageBody};
 
@@ -251,6 +253,35 @@ async fn whoever_was_rung_and_did_not_hear_has_missed_it() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_that_comes_too_late_is_told_of() {
+    let Group { alice, bob, id, server, .. } = group().await;
+    let joined = alice.start_call(&id, false).await.unwrap();
+    assert_eq!(catch_up(&bob).await.announced.len(), 1);
+    alice.ring(&id, &joined.call_id, &id_of(&bob)).await.unwrap();
+    // His phone was off meanwhile, for a minute and a half.
+    let late = "UPDATE inbox SET server_time = server_time - 90000 WHERE device_id = ?1";
+    assert_eq!(server.database().execute(late, [&bob.account().device_id]).unwrap(), 1);
+    let told = catch_up(&bob).await;
+    assert!(told.rings.is_empty(), "{told:?}");
+    let [one] = &told.announced[..] else { panic!("{told:?}") };
+    assert_eq!(one.kind, AnnouncementKind::CallStarted { video: false }, "he can still come");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_blocked_cant_ring() {
+    let Group { alice, bob, carol, id, .. } = group().await;
+    bob.block(&id_of(&alice)).await.unwrap();
+    let joined = alice.start_call(&id, false).await.unwrap();
+    for client in [&bob, &carol] {
+        alice.ring(&id, &joined.call_id, &id_of(client)).await.unwrap();
+    }
+    let told = catch_up(&bob).await;
+    assert!(told.rings.is_empty() && told.rung.is_empty() && told.announced.is_empty(), "{told:?}");
+    assert_eq!((in_it(&bob, &id), bob.conversation(&id).unwrap().unread), (None, 0));
+    assert_eq!(catch_up(&carol).await.rings, [id_of(&alice)]);
+}
+
 /// An iPhone that's woken to ring may find that its notification extension
 /// has been told of the call before.
 #[tokio::test(flavor = "multi_thread")]
@@ -289,15 +320,15 @@ async fn a_woken_phone_finds_out_what_rings() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_chat_says_who_is_in_the_call() {
     let Group { livekit, alice, bob, carol, id, server } = group().await;
-    assert!(!carol.look_into_calls().await.unwrap(), "nothing to ask about");
+    assert!(!carol.look_into_calls(Instant::now()).await.unwrap(), "nothing to ask about");
     let joined = alice.start_call(&id, false).await.unwrap();
     everyone(&[&bob, &carol]).await;
     let mut events = carol.events();
     let mut look = async |there: &[&Client], says: Option<&str>| {
         are_in(&livekit, there).await;
         // The server doesn't ask again right away.
-        tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
-        assert!(carol.look_into_calls().await.unwrap());
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        assert!(carol.look_into_calls(Instant::now()).await.unwrap());
         assert_eq!(in_it(&carol, &id).as_deref(), says);
         heard(&mut events).changed
     };
@@ -307,19 +338,37 @@ async fn the_chat_says_who_is_in_the_call() {
     // Twice in it counts once, and you come first.
     let laptop = server.link(&carol, "laptop").await;
     look(&[&bob, &bob, &laptop, &alice], Some("You, bob and alice are in a call")).await;
-    let call = &carol.ongoing_calls().unwrap()[&id];
-    assert_eq!((call.call_id.as_str(), call.people.len()), (joined.call_id.as_str(), 3));
+    let ongoing = &carol.ongoing_calls().unwrap()[&id];
+    assert_eq!((ongoing.call_id.as_str(), ongoing.people.len()), (joined.call_id.as_str(), 3));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-    assert!((now - call.since).abs() < 60_000);
+    assert!((now - ongoing.since).abs() < 60_000);
     // Having left it, this account isn't in it any more, whatever was last heard.
     carol.left_call(&id);
     assert_eq!(in_it(&carol, &id).as_deref(), Some("bob and alice are in a call"));
 
     // With nobody there it isn't over yet: the call server may be starting anew.
-    reqwest::get(format!("{livekit}/everyone-left")).await.unwrap();
-    assert!(carol.look_into_calls().await.unwrap());
-    assert_eq!(in_it(&carol, &id).as_deref(), Some("bob and alice are in a call"));
+    let everyone_leaves = async || drop(reqwest::get(format!("{livekit}/everyone-left")).await.unwrap());
+    let after = async |since: Instant, seconds: u64| {
+        carol.look_into_calls(since + Duration::from_secs(seconds)).await.unwrap();
+        in_it(&carol, &id)
+    };
+    everyone_leaves().await;
+    let left = Instant::now();
+    for seconds in [0, 24] {
+        assert_eq!(after(left, seconds).await.as_deref(), Some("bob and alice are in a call"));
+    }
     assert_eq!(carol.ongoing_calls().unwrap()[&id].call_id, joined.call_id);
+    // One of them comes back, and goes for good, without saying so.
+    bob.join_call(&id, &joined.call_id).await.unwrap();
+    are_in(&livekit, &[&bob]).await;
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    assert_eq!(after(left, 25).await.as_deref(), Some("bob's in a call"));
+    everyone_leaves().await;
+    for (seconds, says) in [(26, Some("bob's in a call")), (50, Some("bob's in a call")), (52, None)] {
+        assert_eq!(after(left, seconds).await.as_deref(), says, "{seconds}");
+    }
+    assert_eq!(call(&carol, &id), ("Call ended".into(), false));
+    assert!(!carol.look_into_calls(Instant::now()).await.unwrap(), "nothing to ask about any more");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -331,7 +380,7 @@ async fn a_chat_between_two_rings_as_ever() {
     are_in(&livekit, &[&alice]).await;
     let told = catch_up(&bob).await;
     assert_eq!((told.rings.len(), told.announced.len()), (1, 0));
-    assert!(!bob.look_into_calls().await.unwrap());
+    assert!(!bob.look_into_calls(Instant::now()).await.unwrap());
     assert_eq!(bob.ongoing_calls().unwrap()[&dm].summary(), None);
     alice.end_call(&dm, &joined.call_id, false).await.unwrap();
     bob.sync().await.unwrap();
