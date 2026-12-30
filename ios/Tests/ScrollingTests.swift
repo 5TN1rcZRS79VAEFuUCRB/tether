@@ -385,6 +385,20 @@ final class ScrollingTests: XCTestCase {
         XCTAssertEqual(list.scrolling.top, top)
     }
 
+    /// It runs on over its edge and comes back, by a part of what's left at each picture. Were the last steps taken back
+    /// for being so small, it would hang there and never rest.
+    func testWhatRunsOnComesToRest() {
+        let list = List(100)
+        let edge = list.scrolling.limits.upperBound
+        list.scrolling.grabbed()
+        list.scrolling.window(top: edge + 80, high: 600, held: true)
+        for _ in 0..<240 {
+            let top = list.scrolling.top
+            list.scrolling.window(top: top - 0.08 * (top - edge), high: 600, coasting: true)
+        }
+        XCTAssertEqual(list.scrolling.top, edge, accuracy: 0.01)
+    }
+
     func testTurningThePhoneKeepsThePlace() {
         let list = List(1000, opensAt: .middle("500"))
         let first = list.scrolling.rows.made.first { $0.top >= list.scrolling.top }!.id

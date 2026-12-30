@@ -302,8 +302,9 @@ struct Scrolling {
                 top = rows.within(top, high)
                 showKept()
             }
-        } else if abs(now - top) >= 0.5 {
-            // Not from here: a finger, or VoiceOver.
+        } else if held || coasting || abs(now - top) >= 0.5 {
+            // Not from here: a finger, or VoiceOver. Every step of what runs on from a finger counts, however small. Its last
+            // ones are, and if they were taken back, it would never come to rest.
             top = now
         }
     }
