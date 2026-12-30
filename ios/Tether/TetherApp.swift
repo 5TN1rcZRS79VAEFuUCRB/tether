@@ -55,6 +55,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    /// Whose bar is over the app. What's under the call's page stays as it is while that comes and goes: the bar is there
+    /// before the page has gone, and goes once the page is over it.
+    @State private var bar: Call?
+    /// How far down that page has to go until nothing of it shows.
+    @State private var high = 1000.0
 
     var body: some View {
         @Bindable var calls = model.calls
@@ -65,17 +70,18 @@ struct RootView: View {
             // Above the app, not over it: navigation bars ignore insets and
             // would end up, back button and all, behind the bar.
             VStack(spacing: 0) {
-                if let call, call.hidden { CallBar(call: call) }
+                if let bar { CallBar(call: bar) }
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             // While the call covers it, nobody has it read out.
             .accessibilityHidden(call?.hidden == false)
-            // Still there to watch, in a corner.
-            if let call, call.hidden { WatchedView(call: call).transition(.opacity) }
-            // It comes in as one, also what's on it a moment later: everybody's faces.
-            if let call, !call.hidden { CallView(call: call).geometryGroup().transition(.move(edge: .bottom)) }
+            // Still there to watch, in a corner. What's on its way out would lie under the rest without a place of its own.
+            if let call, call.hidden { WatchedView(call: call).transition(.opacity).zIndex(1) }
+            if let call, !call.hidden { CallView(call: call).transition(.fromBelow(high)).zIndex(2) }
         }
         .animation(.default, value: call?.hidden)
+        .onChange(of: call?.hidden, initial: true) { changeBar() }
+        .onGeometryChange(for: Double.self) { $0.size.height + $0.safeAreaInsets.top + $0.safeAreaInsets.bottom } action: { high = $0 }
         .saying($calls.said)
         .foregroundStyle(.ink)
         .font(.look(16))
@@ -89,6 +95,16 @@ struct RootView: View {
             isPresented: Binding { calls.notice != nil } set: { if !$0 { calls.notice = nil } }
         ) {
             Button("OK") {}
+        }
+    }
+
+    private func changeBar() {
+        guard let call = model.calls.active else { return withAnimation { bar = nil } }
+        if call.hidden { return withTransaction(.still) { bar = call } }
+        guard bar != nil else { return }
+        Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            if model.calls.active?.hidden != true { withTransaction(.still) { bar = nil } }
         }
     }
 
@@ -108,5 +124,25 @@ struct RootView: View {
         } else {
             OnboardingView()
         }
+    }
+}
+
+/// From under the display, and back down there. Everything on it has its place from the beginning, as if it had come
+/// already: only what's been drawn moves. Else it would all be laid out anew for each picture on the way, and with other
+/// room at its edges each time.
+private struct FromBelow: GeometryEffect {
+    let high: Double
+    var far: Double
+    var animatableData: Double {
+        get { far }
+        set { far = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform { ProjectionTransform(CGAffineTransform(translationX: 0, y: far * high)) }
+}
+
+extension AnyTransition {
+    fileprivate static func fromBelow(_ high: Double) -> AnyTransition {
+        .modifier(active: FromBelow(high: high, far: 1).ignoredByLayout(), identity: FromBelow(high: high, far: 0).ignoredByLayout())
     }
 }
