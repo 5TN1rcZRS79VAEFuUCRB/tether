@@ -170,6 +170,13 @@ fun Conversations(
     val call by tether.calls.activeOrJustLeft.collectAsStateWithLifecycle(remember { tether.calls.active.value })
     var search by rememberSaveable { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    // What's found is there at once, with every letter, and so are all the chats afterwards. They only move when something happens in them.
+    val looking = searching || search.isNotEmpty()
+    var looked by remember { mutableStateOf(looking) }
+    LaunchedEffect(looking) {
+        if (!looking) delay(100)
+        looked = looking
+    }
     /** How high the place with your name is, at the bottom. The keyboard comes up over it. */
     var yours by remember { mutableIntStateOf(0) }
     val list = rememberLazyListState()
@@ -272,11 +279,18 @@ fun Conversations(
             } else {
                 // Messages with those words, a moment after the chats by that name.
                 var hits by remember { mutableStateOf<List<Hit>>(emptyList()) }
+                /** What they were searched for. Until then nobody knows that there's nothing. */
+                var sought by remember { mutableStateOf("") }
                 LaunchedEffect(search, all) {
+                    val words = search
                     // One letter is in nearly every message.
-                    if (search.trim().length < 2) { hits = emptyList(); return@LaunchedEffect }
-                    delay(200)
-                    hits = withContext(Dispatchers.IO) { runCatching { client.search(search, null, HITS) }.getOrDefault(emptyList()) }
+                    if (words.trim().length < 2) {
+                        hits = emptyList()
+                    } else {
+                        delay(200)
+                        hits = withContext(Dispatchers.IO) { runCatching { client.search(words, null, HITS) }.getOrDefault(emptyList()) }
+                    }
+                    sought = words
                 }
                 LazyColumn(
                     Modifier.fillMaxSize(),
@@ -286,7 +300,8 @@ fun Conversations(
                 ) {
                     if (search.isEmpty()) item(key = "people") {
                         val mates = mates(tether, all, typing)
-                        if (mates.isNotEmpty()) PeopleLine(mates, Modifier.padding(bottom = 6.dp), { page?.rests == false || list.isScrollInProgress }, ::talk)
+                        val waits = { page?.rests == false || list.isScrollInProgress }
+                        if (mates.isNotEmpty()) PeopleLine(mates, Modifier.padding(bottom = 6.dp), there = looked, waits, ::talk)
                     }
                     items(found, key = { it.id }) { conversation ->
                         val picture = rememberPicture(tether, pictureId(conversation))
@@ -305,7 +320,7 @@ fun Conversations(
                                 conversation.muted -> Swipe("Unmute", Sign.Bell) { mute(conversation) }
                                 else -> Swipe("Mute", Sign.BellOff) { mute(conversation) }
                             },
-                            Modifier.animateItem(),
+                            if (looking || looked) Modifier.animateItem(null, null, null) else Modifier.animateItem(),
                         ) {
                             ConversationRow(
                                 conversation, picture,
@@ -325,7 +340,7 @@ fun Conversations(
                     val username = searchedUsername(search)
                     if (username != null && all.none { it.kind == ConversationKind.DM && it.title == username }) {
                         item(key = "start") { StartWith(client, username) { search = ""; onOpen(it, null) } }
-                    } else if (found.isEmpty() && hits.isEmpty()) {
+                    } else if (found.isEmpty() && hits.isEmpty() && sought == search) {
                         item(key = "nothing") { Nothing("No Results for “${search.trim()}”", Sign.Search, "Check the spelling or try something else.") }
                     }
                     if (hits.isNotEmpty()) {

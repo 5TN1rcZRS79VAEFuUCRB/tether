@@ -43,9 +43,12 @@ import kotlinx.coroutines.flow.collectLatest
 /** Somebody on the line over the chats. */
 data class Mate(val id: String, val name: String, val hue: Hue, val picture: ImageBitmap?, val typing: Boolean)
 
-/** Everybody you know on one line, over the chats: a tap opens the one with them. It holds still while `waits`, as something else moves then. */
+/**
+ * Everybody you know on one line, over the chats: a tap opens the one with them. It's drawn from its beginning unless it was `there`
+ * a moment ago, and holds still while `waits`, as something else moves then.
+ */
 @Composable
-fun PeopleLine(mates: List<Mate>, modifier: Modifier = Modifier, waits: () -> Boolean = { false }, onTap: (Mate) -> Unit) {
+fun PeopleLine(mates: List<Mate>, modifier: Modifier = Modifier, there: Boolean = false, waits: () -> Boolean = { false }, onTap: (Mate) -> Unit) {
     val motion = remember { Motion(Line(thick = 3.2f, slack = 1.2f, deepest = 18f), sways = 0.4f, lasts = 12f) }
     val line = motion.line
     val brush = remember { LineBrush(line) }
@@ -68,7 +71,7 @@ fun PeopleLine(mates: List<Mate>, modifier: Modifier = Modifier, waits: () -> Bo
                     seats.lastOrNull()?.let { Line.End(Offset(wide.value + 12, it.at.y), null) },
                     calm = still,
                     // They come with the page, if that's coming.
-                    there = waits(),
+                    there = there || waits(),
                 )
                 for (mate in mates) line.setLoud(mate.id, if (mate.typing) 0.5f else 0f)
                 motion.wake()
