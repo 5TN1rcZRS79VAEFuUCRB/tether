@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.ContentScale
@@ -90,6 +91,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import xyz.t3500000.tether.core.faceOf
+import xyz.t3500000.tether.look.AroundWords.Companion.ROUND
 
 // Signs.
 
@@ -369,6 +371,8 @@ fun Field(
     seen: VisualTransformation = VisualTransformation.None,
     before: (@Composable () -> Unit)? = null,
     after: (@Composable () -> Unit)? = null,
+    /** This comes around words that were there. */
+    around: AroundWords? = null,
 ) {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
@@ -389,16 +393,24 @@ fun Field(
             interactionSource = source,
             cursorBrush = SolidColor(LocalMine.current.line),
         ) { words ->
+            val (ground, edge) = LocalGround.current.row to LocalGround.current.edge
             Row(
-                Modifier.clip(fieldShape).background(LocalGround.current.row)
-                    .border(if (focused) 1.5.dp else 0.dp, if (focused) LocalGround.current.edge else Color.Transparent, fieldShape)
-                    .heightIn(min = 46.dp),
+                // Words that glide into it come from a bit over it.
+                (if (around == null) Modifier.clip(fieldShape) else Modifier).drawBehind {
+                    val shown = around?.shown?.coerceIn(0f, 1f) ?: 1f
+                    val (round, line) = ROUND.dp.toPx() to 1.5.dp.toPx()
+                    drawRoundRect(ground, cornerRadius = CornerRadius(round), alpha = shown)
+                    if (!focused) return@drawBehind
+                    val inside = Size(size.width - line, size.height - line)
+                    drawRoundRect(edge, Offset(line / 2, line / 2), inside, CornerRadius(round - line / 2), Stroke(line), shown)
+                }.heightIn(min = 46.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 before?.invoke()
                 Box(
-                    Modifier.weight(1f).padding(start = if (before == null) 14.dp else 0.dp, end = if (after == null) 14.dp else 4.dp)
-                        .padding(vertical = 10.dp),
+                    Modifier.weight(1f).then(if (lines > 1) Modifier.eased() else Modifier)
+                        .padding(start = if (before == null) 14.dp else 0.dp, end = if (after == null) 14.dp else 4.dp)
+                        .padding(vertical = 10.dp).then(around?.inTheBox() ?: Modifier),
                     contentAlignment = if (style.textAlign == TextAlign.Center) Alignment.Center else Alignment.CenterStart,
                 ) {
                     if (value.text.isEmpty()) {
@@ -415,7 +427,7 @@ fun Field(
     }
 }
 
-private val fieldShape = RoundedCornerShape(11.dp)
+private val fieldShape = RoundedCornerShape(ROUND.dp)
 
 /** Where a page is there to write something: the keyboard comes along with it. */
 @Composable

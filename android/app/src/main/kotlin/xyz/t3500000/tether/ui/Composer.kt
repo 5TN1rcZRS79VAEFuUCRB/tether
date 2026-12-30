@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,7 +34,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -41,6 +45,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -49,7 +54,9 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -73,6 +80,7 @@ import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.core.pastedAsFile
 import xyz.t3500000.tether.look.About
+import xyz.t3500000.tether.look.AroundWords
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Bunch
 import xyz.t3500000.tether.look.Field
@@ -125,8 +133,12 @@ internal fun Composer(
     /** Who can be mentioned. */
     people: List<Person>,
     replyingTo: Message?,
-    /** Goes up when Reply is chosen: the cursor comes here. */
+    /** Brings the cursor here. */
+    focus: FocusRequester,
+    /** Goes up when Reply is chosen: that does, too. */
     replies: Int,
+    /** Something else is in front, a message's menu, say: whether something was being written here with the keyboard up. */
+    onLeft: (Boolean) -> Unit,
     /** What was sent isn't among the messages yet: until it is, nothing here gets lower. */
     waits: () -> Boolean,
     onCancelReply: () -> Unit,
@@ -143,9 +155,15 @@ internal fun Composer(
     onSend: () -> Unit,
 ) {
     val mine = LocalMine.current
-    val focus = remember { FocusRequester() }
     val source = remember { MutableInteractionSource() }
     val writing by source.collectIsFocusedAsState()
+    val window = LocalWindowInfo.current
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val left by rememberUpdatedState(onLeft)
+    LaunchedEffect(window, ime, density) {
+        snapshotFlow { window.isWindowFocused }.collect { here -> if (!here) left(writing && ime.getBottom(density) > 0) }
+    }
     val draft = field.text.toString()
     /** The microphone button is held down. Let go early, or slid up, it records by itself. */
     var held by remember { mutableStateOf(false) }
@@ -188,7 +206,7 @@ internal fun Composer(
                     ) {
                         BasicTextField(
                             field,
-                            Modifier.weight(1f).eased(waits).contentReceiver(rememberPasted(picks, field)).focusRequester(focus)
+                            Modifier.weight(1f).eased(waits = waits).contentReceiver(rememberPasted(picks, field)).focusRequester(focus)
                                 .semantics { contentDescription = to?.let { "Message $it" } ?: "Message" }
                                 .onPreviewKeyEvent { event ->
                                     val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp &&
@@ -368,16 +386,22 @@ internal fun SendButton(ready: Boolean, onSend: () -> Unit) {
 internal fun editable(message: Message): Boolean =
     message.outgoing && message.body is MessageBody.Text && message.status != MessageStatus.FAILED
 
+/** How many lines of a message there's room for where it's changed, */
+internal const val EDITED = 10
+
+/** and how high each of them is. */
+internal val editedLine = writtenWords.lineHeight
+
 /**
  * Changing a message where it is. On a keyboard, Enter saves, Shift+Enter
  * starts a new line and Escape puts it back.
  */
 @Composable
-internal fun EditBox(original: String, onSave: (String) -> Unit, onCancel: () -> Unit) {
+internal fun EditBox(original: String, around: AroundWords?, onSave: (String) -> Unit, onCancel: () -> Unit) {
     var field by remember { mutableStateOf(TextFieldValue(original, TextRange(original.length))) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = AroundWords.OVER.dp), Arrangement.spacedBy(8.dp)) {
         Field(
             field, { field = it }, "Edit Message",
             Modifier.focusRequester(focus).onPreviewKeyEvent { event ->
@@ -388,9 +412,11 @@ internal fun EditBox(original: String, onSave: (String) -> Unit, onCancel: () ->
                     else -> false
                 }
             },
-            lines = 10,
+            lines = EDITED,
+            style = writtenWords,
+            around = around,
         )
-        Row(Modifier.align(Alignment.End), Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.align(Alignment.End).graphicsLayer { alpha = around?.shown?.coerceIn(0f, 1f) ?: 1f }, Arrangement.spacedBy(8.dp)) {
             QuietButton("Cancel", small = true, onClick = onCancel)
             MainButton("Save", small = true) { onSave(field.text) }
         }

@@ -6,12 +6,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.layout
@@ -75,6 +81,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
@@ -83,7 +90,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
@@ -117,6 +123,7 @@ import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Below
 import xyz.t3500000.tether.look.ChatDivider
 import xyz.t3500000.tether.look.Count
+import xyz.t3500000.tether.look.Glide
 import xyz.t3500000.tether.look.Ground
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
@@ -136,6 +143,7 @@ import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.liftedBy
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.same
+import xyz.t3500000.tether.look.staysPut
 import xyz.t3500000.tether.look.title
 import xyz.t3500000.tether.look.writtenInLine
 import xyz.t3500000.tether.toast
@@ -185,6 +193,9 @@ internal fun Chat(
     fun keepDraft() = tether.keepDraft(conversationId, field.text.toString(), replyingTo?.id ?: draftAnswers)
     /** The message being changed, where it is in the chat. */
     var editing by remember(conversationId) { mutableStateOf<Message?>(null) }
+    /** Where messages are written, and whether one was when that began: then it goes on there. */
+    val writer = remember(conversationId) { FocusRequester() }
+    var wrote by remember(conversationId) { mutableStateOf(false) }
     /** To delete for everyone, once that's been confirmed: a message, or all of an album. */
     var deleting by remember(conversationId) { mutableStateOf<List<Message>>(emptyList()) }
     /** The picture or video on the whole screen, and those to swipe to. */
@@ -465,10 +476,45 @@ internal fun Chat(
         }
     }
     LaunchedEffect(away, messages.firstOrNull()?.id) { if (!away) lastSeen = messages.firstOrNull()?.id }
-    // The message being changed comes into view, so its box can take the cursor.
+    /** A message is being changed, or was until a moment ago: it gets higher and lower by itself, and those over it just go along. */
+    var changing by remember(conversationId) { mutableStateOf(false) }
+    /** Its box is only just coming, and gets its place below. */
+    var opens by remember(conversationId) { mutableStateOf(false) }
+    /** The chat was at its end when that began, and no finger has moved it since. */
+    var returns by remember(conversationId) { mutableStateOf(false) }
+    fun edit(message: Message) {
+        if (editing == null) returns = !list.canScrollBackward
+        replyingTo = null
+        opens = true
+        editing = message
+        // Where that's lower than what's there now, no more of it may be under the edge than there is: otherwise the list
+        // would go on to older messages.
+        val row = list.layoutInfo.visibleItemsInfo.find { it.key == message.id } ?: return
+        val least = with(density) { if (message.link == null) editedLine.roundToPx() * EDITED else BOX.roundToPx() }
+        if (-row.offset > least) list.requestScrollToItem(row.index, least)
+    }
+    // It comes into view, so its box can take the cursor, and stays there as the keyboard comes up.
     LaunchedEffect(editing?.id) {
         val index = editing?.let { rowsOf(messages).showing(it.id, messages) } ?: -1
-        if (index >= 0) list.animateScrollToItem(index)
+        if (index < 0) {
+            if (returns) launch { list.glideDown() }
+            returns = false
+            opens = false
+            delay(PATIENCE)
+            changing = false
+            return@LaunchedEffect
+        }
+        changing = true
+        val key = rowsOf(messages)[index].id
+        try {
+            if (list.layoutInfo.visibleItemsInfo.none { it.key == key }) list.animateScrollToItem(index)
+            list.keepInView(key, with(density) { HIDDEN.roundToPx() })
+        } finally {
+            opens = false
+        }
+    }
+    LaunchedEffect(editing != null) {
+        if (editing != null) list.interactionSource.interactions.collect { if (it is DragInteraction.Start) returns = false }
     }
     // Any of its messages, however far back: what's between is loaded.
     val inCall = tether.calls.activeOrJustLeft.collectAsStateWithLifecycle(remember { tether.calls.active.value }).value?.callId
@@ -506,14 +552,26 @@ internal fun Chat(
         scope.launch { runCatching { Files.share(context, client, attachments) }.onFailure { toast(context, "Couldn't share it.") } }
     }
     fun stopEditing() {
+        // First of all this: with its box the keyboard goes.
+        if (editing != null && wrote) runCatching { writer.requestFocus() }
+        wrote = false
         editing = null
     }
     fun saveEdit(message: Message, text: String) {
-        stopEditing()
         val changed = text.trim()
-        if (changed.isEmpty() || changed == (message.body as? MessageBody.Text)?.text) return
+        if (changed.isEmpty() || changed == (message.body as? MessageBody.Text)?.text) return stopEditing()
         scope.launch {
-            runCatching { client.editMessage(conversationId, message.id, changed) }.onFailure { error = it.message }
+            // Its box goes once the message says what's new: before, its old words would come up for a moment. What can't be saved stays in it.
+            val said = launch {
+                withTimeoutOrNull(PATIENCE) {
+                    snapshotFlow { messages }.first { all -> all.any { it.id == message.id && (it.body as? MessageBody.Text)?.text == changed } }
+                }
+                if (editing?.id == message.id) stopEditing()
+            }
+            runCatching { client.editMessage(conversationId, message.id, changed) }.onFailure {
+                said.cancel()
+                error = it.message
+            }
         }
     }
     val call by rememberUpdatedState(onCall)
@@ -536,10 +594,7 @@ internal fun Chat(
                 replies++
             },
             forward = { forward(it) },
-            edit = { message ->
-                replyingTo = null
-                editing = message
-            },
+            edit = ::edit,
             saveEdit = ::saveEdit,
             cancelEdit = ::stopEditing,
             delete = { deleting = it },
@@ -634,7 +689,8 @@ internal fun Chat(
                 val oldest = index == rows.lastIndex
                 // A picture covers the end of the line that comes down to it.
                 val below = remember { Below() }
-                Column(Modifier.zIndex(-index.toFloat()).animateItem(fadeInSpec = null).liftedBy(below)) {
+                val places = if (changing || editing != null) null else placing
+                Column(Modifier.zIndex(-index.toFloat()).animateItem(fadeInSpec = null, placementSpec = places).liftedBy(below).staysPut { opens }) {
                     if (row.marked) {
                         ChatDivider(
                             if (row.day) dayName(context, message.sentAt) else null, row.new,
@@ -665,7 +721,8 @@ internal fun Chat(
         }
         ScrolledDay(list, away, Modifier.align(Alignment.TopCenter)) { index -> rows.getOrNull(index)?.message?.sentAt }
         val missed = if (away) messages.takeWhile { it.id != lastSeen }.count { !it.outgoing } else 0
-        Down(away, missed, Modifier.align(Alignment.BottomEnd)) {
+        // Not over the button that saves what's changed.
+        Down(away && editing == null, missed, Modifier.align(Alignment.BottomEnd)) {
             scope.launch {
                 // From far up, most of the way at once.
                 if (list.firstVisibleItemIndex > 30) list.scrollToItem(15)
@@ -691,11 +748,13 @@ internal fun Chat(
                 to = current?.title,
                 people = if (group) current!!.members else emptyList(),
                 replyingTo = replyingTo,
+                focus = writer,
                 replies = replies,
+                onLeft = { if (editing == null) wrote = it },
                 waits = { onItsWay },
                 onCancelReply = { replyingTo = null },
                 onEditLast = {
-                    messages.firstOrNull { editable(it) }?.let { editing = it; replyingTo = null }
+                    messages.firstOrNull { editable(it) }?.let { wrote = true; edit(it) }
                 },
                 recorder = recorder,
                 onRecord = {
@@ -857,6 +916,9 @@ private fun Warning(text: String) {
 /** How far the list goes on, unseen, beyond its upper edge: a row that's just out of sight has a piece of line that isn't. */
 private val HIDDEN = 40.dp
 
+/** As low as the box can be that a message is changed in, with its buttons. */
+private val BOX = 88.dp
+
 /** `before`: what's to be done just before the list is laid out, which is that high. */
 private fun Modifier.higher(by: Dp, before: (Int) -> Unit) = layout { measurable, constraints ->
     before(constraints.maxHeight)
@@ -871,22 +933,54 @@ private suspend fun LazyListState.glideDown() {
     if (Looks.still) return scrollToItem(0)
     if (firstVisibleItemIndex > 4) return animateScrollToItem(0)
     scroll {
+        val glide = Glide(0f)
         var before = withFrameNanos { it }
         while (canScrollBackward) {
             val now = withFrameNanos { it }
-            val time = min((now - before) / 1e9f, 1 / 30f)
+            val time = (now - before) / 1e9f
             before = now
             // How high the next row is, it's only known once a little of it shows.
             val shown = firstVisibleItemScrollOffset
             val rows = layoutInfo.visibleItemsInfo
             val left = if (shown == 0) 0f else shown + firstVisibleItemIndex * rows.sumOf { it.size }.toFloat() / rows.size
-            if (scrollBy(-max(left * (1 - exp(-GLIDE * time)), 1f)) == 0f) break
+            glide.away = left
+            glide.step(PULL, time)
+            if (scrollBy(-max(left - glide.away, 1f)) == 0f) break
         }
     }
 }
 
-/** After a second, e to the power of minus this is left of the way. */
-private const val GLIDE = 14f
+/**
+ * That row's lower edge comes into view. While the room for it gets lower, its
+ * upper one doesn't leave it, nor for that the lower one of a very high row.
+ */
+private suspend fun LazyListState.keepInView(key: Any, hidden: Int) {
+    var before = withFrameNanos { it }
+    val end = before + 1_000_000_000
+    val glide = Glide(0f)
+    while (before < end) {
+        val now = withFrameNanos { it }
+        val time = (now - before) / 1e9f
+        before = now
+        val row = layoutInfo.visibleItemsInfo.find { it.key == key } ?: continue
+        if (isScrollInProgress) continue
+        val under = -row.offset.toFloat()
+        if (under > 0) {
+            glide.away = under
+            glide.step(PULL, time)
+            scrollBy(-max(under - glide.away, 1f))
+        } else {
+            val over = min(row.offset + row.size - (layoutInfo.viewportEndOffset - hidden), row.offset)
+            if (over > 0) scrollBy(over.toFloat())
+        }
+    }
+}
+
+/** How rows go to their new places. */
+private val placing = spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold)
+
+/** As quickly as where you write gets lower meanwhile, and as rows go to their new places. */
+private const val PULL = 20f
 
 /** Under the newest message, where there's always room: whoever is writing just now is on the line. */
 @Composable

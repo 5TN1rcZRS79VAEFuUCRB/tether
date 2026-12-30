@@ -96,6 +96,7 @@ import xyz.t3500000.tether.look.Bunch
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.LocalGround
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.LocalSpeaker
 import xyz.t3500000.tether.look.MainButton
@@ -108,8 +109,10 @@ import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.below
+import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.hook
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.rememberAroundWords
 import xyz.t3500000.tether.look.signOf
 import xyz.t3500000.tether.look.strand
 import xyz.t3500000.tether.look.written
@@ -362,11 +365,18 @@ private fun Said(
                 message.reply?.let { quote -> Box(held) { Quoted(tether, client, quote, now) { actions.quote(quote.messageId) } } }
                 CompositionLocalProvider(LocalSpeaker provides hue) {
                     when (body) {
-                        is MessageBody.Text if editing ->
-                            EditBox(body.text, { actions.saveEdit(message, it) }, actions.cancelEdit)
-                        is MessageBody.Text -> Column(held, Arrangement.spacedBy(2.dp)) {
-                            FormattedText(body.text)
-                            message.link?.let { LinkCard(client, it) }
+                        is MessageBody.Text -> {
+                            // A very high one gets its box, and gets rid of it, at once: all its lines would only rush past.
+                            val high = remember(body.text) { body.text.lineSequence().sumOf { 1 + it.length / 45 } > 30 }
+                            val around = if (high) null else rememberAroundWords(editing)
+                            // The box to change it in is higher.
+                            Box(Modifier.eased(by = editing)) {
+                                if (editing) EditBox(body.text, around, { actions.saveEdit(message, it) }, actions.cancelEdit)
+                                else Column(held.then(around?.inTheChat(LocalGround.current.row) ?: Modifier), Arrangement.spacedBy(2.dp)) {
+                                    FormattedText(body.text)
+                                    message.link?.let { LinkCard(client, it) }
+                                }
+                            }
                         }
                         is MessageBody.Attachment if shown.album != null -> AlbumView(client, shown.album, actions.save, ::openMenu)
                         is MessageBody.Attachment ->
