@@ -271,8 +271,9 @@ internal fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable
         {
             for (place in turn.there) key(place.key) {
                 val now = remember { PageNow(turn, place, around) }
+                val origins = remember { Origins() }
                 Box((if (place == turn.top) Modifier else passed).layoutId(place)) {
-                    CompositionLocalProvider(LocalPageNow provides now) {
+                    CompositionLocalProvider(LocalPageNow provides now, LocalOrigins provides origins) {
                         places.SaveableStateProvider(place.key) { content(place.page) }
                     }
                 }

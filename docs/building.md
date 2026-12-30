@@ -200,7 +200,9 @@ version of LiveKit does it another way, the build stops and says so.
 Pages slide over one another (`look/Turn.kt`): the new one is drawn once, with
 everything on it, and then only moved, as a layer. A chat is read for that
 before its page comes (`ui/Opening.kt`). While something moves, nothing else is
-done: what's on a page asks `LocalPageNow` when it may go on.
+done: what's on a page asks `LocalPageNow` when it may go on. A picture that's
+opened grows out of its place on the page and goes back into it
+(`look/Flight.kt`): whatever shows one marks that place with `Modifier.origin`.
 
 Android compiles an app's code by and by, most of it only in a night on the
 charger, and until then everything moves in jerks. What's compiled from the

@@ -112,6 +112,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.TickRow
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.origin
 import xyz.t3500000.tether.look.writtenInLine
 import xyz.t3500000.tether.toast
 import xyz.t3500000.tether.writeTo
@@ -380,11 +381,12 @@ private fun Photos(
             items(those, key = { it.id }) { message ->
                 LaunchedEffect(Unit) { paged.showing(messages.indexOf(message)) }
                 val attachment = (message.body as MessageBody.Attachment).attachment
+                val sight = Sight(attachment, message)
                 Box(
-                    Modifier.aspectRatio(1f).clip(RoundedCornerShape(5.dp)).background(Shade.higher)
+                    Modifier.aspectRatio(1f).origin(sight.id, 5.dp).clip(RoundedCornerShape(5.dp)).background(Shade.higher)
                         .combinedClickable(onLongClickLabel = "open its menu", onLongClick = { onHold(message) }) {
                             // Too big to look at here: what can be done with it instead.
-                            if (attachment.viewable) onOpen(sightsIn(messages), Sight(attachment, message)) else onHold(message)
+                            if (attachment.viewable) onOpen(sightsIn(messages), sight) else onHold(message)
                         },
                     contentAlignment = Alignment.Center,
                 ) { SmallPicture(client, attachment, "${attachment.spoken}, ${from(message)}") }
@@ -399,7 +401,7 @@ internal fun SmallPicture(client: TetherClient, attachment: Attachment, said: St
     val picture = if (attachment.viewable) rememberSmall(client, attachment) else null
     Box(Modifier.fillMaxSize().semantics { contentDescription = said }, Alignment.Center) {
         picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        if (attachment.mime.startsWith("video/")) PlayMark(32.dp)
+        if (attachment.mime.startsWith("video/")) PlayMark(size = 32.dp)
     }
 }
 

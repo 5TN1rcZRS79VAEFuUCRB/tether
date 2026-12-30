@@ -58,12 +58,12 @@ internal fun AlbumView(client: TetherClient, members: List<Message>, onSave: (Li
             Box(Modifier.clip(RoundedCornerShape(13.dp)).background(Shade.up)) {
                 HorizontalPager(pager, Modifier.size(room), pageSpacing = 8.dp) { page ->
                     val (message, shown) = pictures[page]
-                    val look = { open(Sight(shown, message)) }
+                    val sight = remember(shown, message) { Sight(shown, message) }
                     val place = "${page + 1} of ${pictures.size}".takeIf { pictures.size > 1 }
                     if (shown.mime.startsWith("video/")) {
-                        VideoMessage(client, shown, look, onMenu, room, place)
+                        VideoMessage(client, sight, open, onMenu, room, place)
                     } else {
-                        Picture(client, shown, look, onMenu, room, place)
+                        Picture(client, sight, open, onMenu, room, place)
                     }
                 }
                 if (pictures.size > 1) OnPicture("${pager.currentPage + 1}/${pictures.size}", Modifier.align(Alignment.TopEnd).clearAndSetSemantics {})
@@ -88,6 +88,7 @@ internal fun AttachmentView(client: TetherClient, message: Message, attachment: 
     val open = LocalViewer.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val sight = remember(attachment, message) { Sight(attachment, message) }
     var opening by remember { mutableStateOf(false) }
     val card = @Composable {
         FileCard(
@@ -106,9 +107,9 @@ internal fun AttachmentView(client: TetherClient, message: Message, attachment: 
     }
     Column(Modifier.padding(vertical = 2.dp), Arrangement.spacedBy(6.dp)) {
         if (attachment.viewable && attachment.mime.startsWith("video/")) {
-            VideoMessage(client, attachment, { open(Sight(attachment, message)) }, onMenu)
+            VideoMessage(client, sight, open, onMenu)
         } else if (attachment.viewable) {
-            Picture(client, attachment, { open(Sight(attachment, message)) }, onMenu) { card() }
+            Picture(client, sight, open, onMenu) { card() }
         } else if (attachment.mime.startsWith("audio/")) {
             Column {
                 Text(attachment.name, color = Shade.dim, style = sizeWords)

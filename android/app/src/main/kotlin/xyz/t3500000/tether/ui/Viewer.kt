@@ -5,17 +5,14 @@ import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -43,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,20 +50,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -73,18 +78,20 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import xyz.t3500000.tether.CoreSource
 import xyz.t3500000.tether.Files
 import xyz.t3500000.tether.Outgoing
@@ -92,20 +99,30 @@ import xyz.t3500000.tether.StoredSource
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Flight
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.Inked
+import xyz.t3500000.tether.look.LocalOrigins
+import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Slide
+import xyz.t3500000.tether.look.drawn
+import xyz.t3500000.tether.look.goesAway
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.pulls
 import xyz.t3500000.tether.look.saysWhere
+import xyz.t3500000.tether.look.shown
 import xyz.t3500000.tether.look.written
 import xyz.t3500000.tether.toast
 
 /** A picture or video, and the message it came in (none for a link's). */
-class Sight(val attachment: Attachment, val message: Message? = null)
+class Sight(val attachment: Attachment, val message: Message? = null) {
+    /** The same for its place in a chat as on the whole screen. */
+    internal val id = "${message?.id} ${attachment.fileId}"
+}
 
 /** Shows one on the whole screen, from anywhere in a chat. */
 val LocalViewer = staticCompositionLocalOf<(Sight) -> Unit> { {} }
@@ -125,7 +142,8 @@ internal fun sightsIn(messages: List<Message>): List<Sight> = messages.mapNotNul
 
 /**
  * Pictures and videos on the whole screen: swipe sideways for the others,
- * pull one up or down to close it, and tap to hide everything else.
+ * pull one up or down to close it, and tap to hide everything else. One grows
+ * out of its place on the page it's opened from, and goes back into it.
  */
 @Composable
 fun Viewer(
@@ -142,59 +160,103 @@ fun Viewer(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sharing by remember { mutableStateOf(false) }
-    WholeScreen(onClose) {
+    val under = LocalView.current
+    val origins = LocalOrigins.current
+    val density = LocalDensity.current
+    val zooms = remember { mutableMapOf<Int, Zoom>() }
+    /** Between the whole screen and this one's place, if both are to be seen. */
+    fun Flight.aim(sight: Sight) {
+        val picture = atHand(sight.attachment)
+        origin = if (picture != null) origins.find(sight.id) else null
+        wide = if (picture != null) picture.width / picture.height.toFloat() else 1f
+    }
+    val flight = remember { Flight(Looks.still, density.density).apply { aim(sights[first]) } }
+    DisposableEffect(Unit) { onDispose { origins.away = null } }
+    fun close(thrown: Velocity = Velocity.Zero) {
+        if (flight.leaving) return
+        if (Looks.still) return onClose()
+        flight.aim(sights[pager.currentPage])
+        val zoom = zooms[pager.currentPage]
+        scope.launch {
+            val from = zoom?.scale ?: 1f
+            val at = zoom?.offset ?: Offset.Zero
+            zoom?.reset()
+            flight.leave(thrown, from, at)
+            // It's to be seen in its place again before this goes.
+            origins.away = null
+            under.shown()
+            onClose()
+        }
+    }
+    WholeScreen(::close) {
         var bars by remember { mutableStateOf(true) }
         var zoomed by remember { mutableStateOf(false) }
-        /** How far it's been pulled up or down, on its way out. */
-        var pull by remember { mutableFloatStateOf(0f) }
-        val far = with(LocalDensity.current) { PULL_TO_CLOSE.toPx() }
+        var at by remember { mutableStateOf(Offset.Zero) }
+        val far = with(density) { PULL_TO_CLOSE.toPx() }
+        /** Nothing has it out of the middle. */
+        val rests by remember { derivedStateOf { flight.pulled == Offset.Zero && !flight.leaving } }
         SystemBars(bars)
+        OverPage(flight)
+        val window = LocalWindowInfo.current
+        LaunchedEffect(Unit) {
+            if (flight.arrived) return@LaunchedEffect
+            // Its window gets the focus once that's on the screen. Until then only its place shows it.
+            withTimeoutOrNull(300) { snapshotFlow { window.isWindowFocused }.first { it } }
+            drawn()
+            origins.away = sights[first].id
+            flight.arrive()
+        }
+        // With another one, another place is empty.
+        LaunchedEffect(pager.currentPage) { if (flight.arrived && !Looks.still) origins.away = sights[pager.currentPage].id }
         Box(
-            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 1f - (abs(pull) / (far * 3)).coerceIn(0f, 0.7f)))
-                .draggable(
-                    rememberDraggableState { pull += it },
-                    Orientation.Vertical,
-                    enabled = !zoomed,
-                    onDragStopped = {
-                        if (abs(pull) > far) onClose() else animate(pull, 0f) { at, _ -> pull = at }
-                    },
-                ),
+            Modifier.fillMaxSize().onPlaced { at = it.positionOnScreen() }.drawBehind { drawRect(Color.Black, alpha = flight.dark) }
+                .pulls(!zoomed, flight::pull) { thrown ->
+                    if (goesAway(flight.pulled.y, thrown.y, far)) close(thrown) else scope.launch { flight.letGo(thrown) }
+                },
         ) {
             HorizontalPager(
                 pager,
-                Modifier.fillMaxSize().graphicsLayer { translationY = pull },
+                Modifier.fillMaxSize().graphicsLayer { with(flight) { fly(at) } },
                 pageSpacing = 16.dp,
                 userScrollEnabled = !zoomed,
             ) { page ->
                 val attachment = sights[page].attachment
                 if (attachment.mime.startsWith("video/")) {
-                    VideoPage(client, attachment, page == pager.settledPage, atOnce = page == first, bars && pull == 0f) { bars = it }
+                    VideoPage(client, attachment, page == pager.settledPage, atOnce = page == first, flight, bars && rests) { bars = it }
                 } else {
-                    PicturePage(client, attachment, page == pager.settledPage, onZoomed = { zoomed = it }) { bars = !bars }
+                    val zoom = remember { Zoom() }
+                    DisposableEffect(zoom) {
+                        zooms[page] = zoom
+                        onDispose { zooms -= page }
+                    }
+                    PicturePage(client, attachment, page == pager.settledPage, zoom, flight, onZoomed = { zoomed = it }) { bars = !bars }
                 }
             }
             val sight = sights.getOrNull(pager.currentPage) ?: return@Box
             val message = sight.message
-            Over(
-                bars && pull == 0f,
-                message?.let { if (it.outgoing) "You" else it.senderUsername },
-                message?.let { "${dayName(context, it.sentAt)}, ${clockTime(it.sentAt)}" },
-                onClose,
-            ) {
-                SignButton("Save", Sign.Download) { onSave(listOf(sight.attachment)) }
-                SignButton("Share", Sign.Share2, enabled = !sharing) {
-                    scope.launch {
-                        sharing = true
-                        runCatching { Files.share(context, client, listOf(sight.attachment)) }.onFailure { toast(context, "Couldn't share it.") }
-                        sharing = false
+            // They come with the dark.
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = flight.out; compositingStrategy = CompositingStrategy.ModulateAlpha }) {
+                Over(
+                    bars && rests,
+                    message?.let { if (it.outgoing) "You" else it.senderUsername },
+                    message?.let { "${dayName(context, it.sentAt)}, ${clockTime(it.sentAt)}" },
+                    ::close,
+                ) {
+                    SignButton("Save", Sign.Download) { onSave(listOf(sight.attachment)) }
+                    SignButton("Share", Sign.Share2, enabled = !sharing) {
+                        scope.launch {
+                            sharing = true
+                            runCatching { Files.share(context, client, listOf(sight.attachment)) }.onFailure { toast(context, "Couldn't share it.") }
+                            sharing = false
+                        }
                     }
+                    if (onForward != null && message != null) SignButton("Forward", Sign.Forward) { onForward(message) }
                 }
-                if (onForward != null && message != null) SignButton("Forward", Sign.Forward) { onForward(message) }
-            }
-            val caption = sight.attachment.caption
-            // A video has its own things down there.
-            Under(bars && pull == 0f && caption != null && !sight.attachment.mime.startsWith("video/")) {
-                Text(caption.orEmpty(), Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()), Shade.ink, style = captionWords)
+                val caption = sight.attachment.caption
+                // A video has its own things down there.
+                Under(bars && rests && caption != null && !sight.attachment.mime.startsWith("video/")) {
+                    Text(caption.orEmpty(), Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()), Shade.ink, style = captionWords)
+                }
             }
         }
     }
@@ -202,6 +264,21 @@ fun Viewer(
 
 /** Pulled this far and let go, it closes. */
 private val PULL_TO_CLOSE = 96.dp
+
+/** This window neither comes nor goes in a way of its own while a picture does, and what's under it is to be seen meanwhile. */
+@Composable
+private fun OverPage(flight: Flight) {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    val usual = remember { window.attributes.windowAnimations }
+    val flies = !flight.arrived
+    DisposableEffect(flies) {
+        if (!Looks.still) window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setWindowAnimations(if (flies) 0 else usual)
+        // On its way back, a finger already reaches the page.
+        if (flight.leaving) window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        onDispose {}
+    }
+}
 
 private val nameWords = look(16.0, FontWeight.Bold)
 private val dateWords = look(12.5)
@@ -262,19 +339,21 @@ private fun SystemBars(shown: Boolean) {
     }
 }
 
-/** One picture. Starts with the chat's copy, then a sharper one. */
+/** One picture. Starts with the chat's copy, then a sharper one, once nothing moves. */
 @Composable
-private fun PicturePage(client: TetherClient, attachment: Attachment, current: Boolean, onZoomed: (Boolean) -> Unit, onTap: () -> Unit) {
-    val small = rememberSmall(client, attachment)
+private fun PicturePage(
+    client: TetherClient, attachment: Attachment, current: Boolean, zoom: Zoom, flight: Flight, onZoomed: (Boolean) -> Unit, onTap: () -> Unit,
+) {
+    val small = remember(attachment.fileId) { atHand(attachment) } ?: rememberSmall(client, attachment)
     var failed by remember(attachment.fileId) { mutableStateOf(false) }
-    val large by produceState<ImageBitmap?>(null, attachment.fileId) {
+    val large by produceState<ImageBitmap?>(null, attachment.fileId, flight.arrived) {
+        if (!flight.arrived || value != null) return@produceState
         value = keepTrying {
             val bytes = Fetched.get(client, attachment)
-            withContext(Dispatchers.Default) { decode(bytes, 4096)?.asImageBitmap() }
+            withContext(Dispatchers.Default) { decode(bytes, 4096)?.asImageBitmap()?.also { it.prepareToDraw() } }
         }
         failed = value == null
     }
-    val zoom = remember { Zoom() }
     // Swiped away from: back to its whole size.
     LaunchedEffect(current) { if (!current) zoom.reset() }
     LaunchedEffect(zoom.zoomed, current) { if (current) onZoomed(zoom.zoomed) }
@@ -286,7 +365,9 @@ private fun PicturePage(client: TetherClient, attachment: Attachment, current: B
         }
         return
     }
-    val moving = if (current) rememberMoving(client, attachment, 4096) else null
+    var arrived by remember { mutableStateOf(flight.arrived) }
+    if (flight.arrived) arrived = true
+    val moving = if (current && arrived) rememberMoving(client, attachment, 4096) else null
     Image(
         moving ?: remember(picture) { BitmapPainter(picture) }, attachment.spoken, Modifier.fillMaxSize().zooms(zoom, picture.width / picture.height.toFloat(), onTap),
         contentScale = ContentScale.Fit,
@@ -296,13 +377,14 @@ private fun PicturePage(client: TetherClient, attachment: Attachment, current: B
 /** One video: its first frame until it plays, which the one that was tapped does at once. */
 @Composable
 private fun VideoPage(
-    client: TetherClient, attachment: Attachment, current: Boolean, atOnce: Boolean, bars: Boolean, onBars: (Boolean) -> Unit,
+    client: TetherClient, attachment: Attachment, current: Boolean, atOnce: Boolean, flight: Flight, bars: Boolean, onBars: (Boolean) -> Unit,
 ) {
     var wanted by remember { mutableStateOf(atOnce) }
     var failed by remember { mutableStateOf(false) }
     var film by remember { mutableStateOf<MediaDataSource?>(null) }
     val poster = rememberPoster(client, attachment)
-    LaunchedEffect(current, wanted) {
+    LaunchedEffect(current, wanted, flight.arrived) {
+        if (!flight.arrived) return@LaunchedEffect
         if (!current) {
             film = null
             if (!atOnce) wanted = false
@@ -321,28 +403,38 @@ private fun VideoPage(
     }
     // Come back to later, it waits for a tap.
     DisposableEffect(current) { onDispose { if (current) wanted = false } }
+    /** The film shows something itself, so its first picture isn't needed under it any more. */
+    var rolling by remember { mutableStateOf(false) }
     val ready = film
-    if (ready != null) {
-        VideoPlayer(ready, bars, attachment.caption, onBars) { film = null; wanted = false; failed = true }
-        return
-    }
-    val watched = Modifier.semantics { onClick("play") { wanted = true; true } }
-    Box(
-        Modifier.fillMaxSize().then(watched).clickable(interactionSource = null, indication = null) { onBars(!bars) },
-        contentAlignment = Alignment.Center,
-    ) {
-        poster?.let { Image(it, attachment.caption ?: "Video", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-        when {
-            failed -> Column(
-                Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(14.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
-                Arrangement.spacedBy(10.dp),
-                Alignment.CenterHorizontally,
-            ) {
-                Text("Couldn't play this video.", color = Shade.ink, style = problemWords)
-                QuietButton("Try Again", small = true) { wanted = true }
+    if (ready == null) rolling = false
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val still = @Composable { modifier: Modifier -> poster?.let { Image(it, null, modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
+        if (!rolling) still(Modifier)
+        if (ready != null) {
+            VideoPlayer(ready, bars, attachment.caption, onBars, { rolling = true }) { film = null; wanted = false; failed = true }
+            // That's what it is in its place, too.
+            if (flight.leaving) still(Modifier.graphicsLayer { alpha = 1 - flight.out })
+            return@Box
+        }
+        val watched = Modifier.semantics { contentDescription = attachment.spoken; onClick("play") { wanted = true; true } }
+        Box(
+            Modifier.fillMaxSize().then(watched).clickable(interactionSource = null, indication = null) { onBars(!bars) },
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                failed -> Column(
+                    Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(14.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
+                    Arrangement.spacedBy(10.dp),
+                    Alignment.CenterHorizontally,
+                ) {
+                    Text("Couldn't play this video.", color = Shade.ink, style = problemWords)
+                    QuietButton("Try Again", small = true) { wanted = true }
+                }
+                // The sign on it goes while it grows.
+                !flight.arrived -> Box(Modifier.fillMaxSize().graphicsLayer { with(flight) { goes() } }, Alignment.Center) { PlayMark() }
+                wanted -> FetchRing(rememberFetched(client, attachment), color = Shade.ink)
+                else -> PlayButton(false) { wanted = true }
             }
-            wanted -> FetchRing(rememberFetched(client, attachment), color = Shade.ink)
-            else -> PlayButton(false) { wanted = true }
         }
     }
 }
@@ -385,7 +477,9 @@ fun PickedPreview(item: Outgoing, onDone: () -> Unit) {
 
 /** Plays [film] and closes it after, with what it needs over it. */
 @Composable
-private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, onBars: (Boolean) -> Unit, onError: () -> Unit) {
+private fun VideoPlayer(
+    film: MediaDataSource, bars: Boolean, caption: String?, onBars: (Boolean) -> Unit, onRolling: () -> Unit = {}, onError: () -> Unit,
+) {
     val player = remember { MediaPlayer() }
     var ready by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
@@ -393,6 +487,7 @@ private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, 
     var position by remember { mutableIntStateOf(0) }
     var view by remember { mutableStateOf<TextureView?>(null) }
     val failed by rememberUpdatedState(onError)
+    val rolls by rememberUpdatedState(onRolling)
     val setBars by rememberUpdatedState(onBars)
     val context = LocalContext.current
     fun setPlaying(on: Boolean) {
@@ -422,6 +517,7 @@ private fun VideoPlayer(film: MediaDataSource, bars: Boolean, caption: String?, 
             // To watch it again, or go.
             setBars(true)
         }
+        player.setOnInfoListener { _, what, _ -> (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START).also { if (it) rolls() } }
         player.setOnErrorListener { _, _, _ -> failed(); true }
         runCatching { player.setDataSource(film); player.prepareAsync() }.onFailure { failed() }
         onDispose {

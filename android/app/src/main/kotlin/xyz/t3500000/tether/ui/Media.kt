@@ -10,6 +10,7 @@ import android.media.ExifInterface
 import android.os.Build
 import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,6 +42,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -97,9 +100,11 @@ import xyz.t3500000.tether.core.formatText
 import xyz.t3500000.tether.firstFrame
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
+import xyz.t3500000.tether.look.LocalOrigins
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.origin
 import xyz.t3500000.tether.look.written
 import xyz.t3500000.tether.look.writtenInLine
 
@@ -162,6 +167,9 @@ internal object Fetched {
 private val shown = object : LruCache<String, ImageBitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) {
     override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
 }
+
+/** The sharpest copy of a picture, or of a video's first frame, that's at hand. */
+internal fun atHand(attachment: Attachment): ImageBitmap? = shown.get(attachment.fileId) ?: small.get(attachment.fileId)
 
 /** What's being made ready to be shown, before anything asks for it. */
 private val coming = HashMap<String, Deferred<ImageBitmap?>>()
@@ -264,19 +272,20 @@ fun decode(bytes: ByteArray, longest: Int = 1600): Bitmap? {
 /**
  * A picture in the chat (or with [page], in the middle of that much room, as
  * in an album, where [place] says which it is of how many). A tap shows it on
- * the whole screen; a long press does [onLongPress].
+ * the whole screen, as which it's the same [sight]; a long press does [onLongPress].
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Picture(
     client: TetherClient,
-    attachment: Attachment,
-    onOpen: () -> Unit,
+    sight: Sight,
+    onOpen: (Sight) -> Unit,
     onLongPress: (() -> Unit)? = null,
     page: DpSize? = null,
     place: String? = null,
     otherwise: @Composable () -> Unit = {},
 ) {
+    val attachment = sight.attachment
     var failed by remember(attachment.fileId) { mutableStateOf(false) }
     val image by produceState(shown.get(attachment.fileId), attachment.fileId) {
         value = keepTrying { getShown(client, attachment) }
@@ -285,12 +294,14 @@ fun Picture(
     val room = (if (page != null) Modifier.size(page) else Modifier.chatSize(attachment, image))
         ?.clip(RoundedCornerShape(13.dp))
     val loaded = image
+    val scale = attachment.scaleIn(page)
     if (loaded != null && room != null) {
         Image(
             rememberMoving(client, attachment) ?: remember(loaded) { BitmapPainter(loaded) },
             listOfNotNull(attachment.spoken, place).joinToString(),
-            room.combinedClickable(onClickLabel = "show it larger", onLongClickLabel = "open its menu", onLongClick = onLongPress, onClick = onOpen),
-            contentScale = attachment.scaleIn(page),
+            Modifier.origin(sight.id, 13.dp, page == null || scale == ContentScale.Crop).then(room)
+                .combinedClickable(onClickLabel = "show it larger", onLongClickLabel = "open its menu", onLongClick = onLongPress) { onOpen(sight) },
+            contentScale = scale,
         )
     } else if (room != null && !failed) {
         // Its room until it's here, so nothing moves when it comes.
@@ -344,29 +355,37 @@ internal fun rememberPoster(client: TetherClient, attachment: Attachment): Image
 @Composable
 fun VideoMessage(
     client: TetherClient,
-    attachment: Attachment,
-    onOpen: () -> Unit,
+    sight: Sight,
+    onOpen: (Sight) -> Unit,
     onLongPress: (() -> Unit)? = null,
     page: DpSize? = null,
     place: String? = null,
 ) {
+    val attachment = sight.attachment
     val poster = rememberPoster(client, attachment)
     // One that waits for a tap says how much there is to fetch.
     val note = attachment.durationMs?.let { formatDuration(it.toLong()) }
         ?: if (attachment.size >= INLINE_LIMIT && poster == null) size(attachment.size) else null
     val room = if (page != null) Modifier.size(page) else Modifier.chatSize(attachment, poster) ?: Modifier.size(240.dp, 135.dp)
+    val scale = attachment.scaleIn(page)
     Box(
         Modifier
+            .origin(sight.id, 13.dp, page == null || scale == ContentScale.Crop)
             .clip(RoundedCornerShape(13.dp))
             .background(Shade.up)
-            .combinedClickable(onClickLabel = "play it", onLongClickLabel = "open its menu", onLongClick = onLongPress, onClick = onOpen)
+            .combinedClickable(onClickLabel = "play it", onLongClickLabel = "open its menu", onLongClick = onLongPress) { onOpen(sight) }
             .semantics { contentDescription = listOfNotNull(attachment.spoken, note, place).joinToString() },
         contentAlignment = Alignment.Center,
     ) {
-        poster?.let { Image(it, null, room, contentScale = attachment.scaleIn(page)) } ?: Box(room)
-        PlayMark()
+        poster?.let { Image(it, null, room, contentScale = scale) } ?: Box(room)
+        // Once it's back in its place, what's on it comes again.
+        val origins = LocalOrigins.current
+        val away by remember(origins, sight.id) { derivedStateOf { origins.away == sight.id } }
+        val here by animateFloatAsState(if (away) 0f else 1f, tween(150))
+        val on = Modifier.graphicsLayer { alpha = here }
+        PlayMark(on)
         if (poster == null) rememberFetched(client, attachment)?.let { FetchRing(it, Modifier.size(54.dp)) }
-        note?.let { OnPicture(it, Modifier.align(Alignment.BottomStart)) }
+        note?.let { OnPicture(it, on.align(Alignment.BottomStart)) }
     }
 }
 
@@ -383,8 +402,8 @@ private val onPictureWords = look(12.0, FontWeight.SemiBold).copy(fontFeatureSet
 
 /** What says a picture is a video. */
 @Composable
-internal fun PlayMark(size: Dp = 54.dp) {
-    Box(Modifier.size(size).background(Color.Black.copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) {
+internal fun PlayMark(modifier: Modifier = Modifier, size: Dp = 54.dp) {
+    Box(modifier.size(size).background(Color.Black.copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) {
         // Its middle isn't where it looks to be.
         Icon(Sign.Play, null, Modifier.offset(x = size * 0.03f), Color.White, size * 0.44f)
     }
@@ -482,7 +501,10 @@ fun LinkCard(client: TetherClient, link: LinkPreview) {
     val open = LocalViewer.current
     val media = link.media?.takeIf { it.size < INLINE_LIMIT }
     val picture = @Composable {
-        media?.let { if (it.mime.startsWith("video/")) VideoMessage(client, it, { open(Sight(it)) }) else Picture(client, it, { open(Sight(it)) }) }
+        media?.let {
+            val sight = remember(it) { Sight(it) }
+            if (it.mime.startsWith("video/")) VideoMessage(client, sight, open) else Picture(client, sight, open)
+        }
     }
     val title = link.title
     if (title == null) {

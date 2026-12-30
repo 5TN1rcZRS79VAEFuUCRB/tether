@@ -85,6 +85,7 @@ import xyz.t3500000.tether.look.among
 import xyz.t3500000.tether.look.focusedAtOnce
 import xyz.t3500000.tether.look.heading
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.origin
 import xyz.t3500000.tether.look.row
 import xyz.t3500000.tether.look.title
 import xyz.t3500000.tether.look.written
@@ -341,10 +342,11 @@ private fun AllShared(client: TetherClient, photos: List<Message>, onAll: () -> 
         if (photos.isNotEmpty()) Row(Modifier.padding(top = 8.dp, bottom = 6.dp), Arrangement.spacedBy(4.dp)) {
             photos.take(4).forEach { message ->
                 val attachment = (message.body as MessageBody.Attachment).attachment
+                val sight = Sight(attachment, message)
                 Box(
-                    Modifier.weight(1f, fill = false).widthIn(max = 84.dp).aspectRatio(1f).clip(RoundedCornerShape(9.dp))
+                    Modifier.weight(1f, fill = false).widthIn(max = 84.dp).aspectRatio(1f).origin(sight.id, 9.dp).clip(RoundedCornerShape(9.dp))
                         .background(LocalGround.current.button)
-                        .clickable { if (attachment.viewable) onOne(Sight(attachment, message)) else onAll() },
+                        .clickable { if (attachment.viewable) onOne(sight) else onAll() },
                     Alignment.Center,
                 ) { SmallPicture(client, attachment) }
             }
