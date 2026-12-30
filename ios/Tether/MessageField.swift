@@ -1,6 +1,11 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension Animation {
+    /// Where you write gets higher or lower.
+    static let box = Animation.smooth(duration: 0.2)
+}
+
 /// The message being written. The text view holds the text itself: with
 /// SwiftUI's own field, a pending autocorrection could put a message back in
 /// the box just after it was sent.
@@ -13,6 +18,8 @@ final class Writing {
     fileprivate(set) var writing = false
     /// The start of an @name being typed, without its @.
     fileprivate(set) var mention: String?
+    /// Every time the box has to get higher or lower for what's written, this is another.
+    private(set) var turn = 0
     @ObservationIgnored fileprivate lazy var view = GrowingTextView()
     /// Put there, and not written in since.
     @ObservationIgnored private var restored = false
@@ -26,15 +33,15 @@ final class Writing {
         view.inputDelegate?.selectionDidChange(view)
         view.unmarkText()
         let text = view.text ?? ""
-        put("")
+        put("", eased: true)
         return text
     }
 
-    func put(_ text: String) {
+    func put(_ text: String, eased: Bool = false) {
         view.text = text
         restored = !text.isEmpty
         cursorToEnd()
-        changed()
+        changed(eased: eased)
     }
 
     private func cursorToEnd() {
@@ -88,13 +95,17 @@ final class Writing {
         return name.lowercased()
     }
 
-    fileprivate func changed() {
+    fileprivate func changed(eased: Bool = true) {
         look()
         let text = view.text ?? ""
-        if empty != text.isEmpty { empty = text.isEmpty }
-        let blank = text.allSatisfy(\.isWhitespace)
-        if self.blank != blank { self.blank = blank }
-        view.invalidateIntrinsicContentSize()
+        let (empty, blank, turns) = (text.isEmpty, text.allSatisfy(\.isWhitespace), view.turns())
+        // Nothing around the box has to know of every letter.
+        guard empty != self.empty || blank != self.blank || turns else { return }
+        withAnimation(eased ? .box : nil) {
+            if empty != self.empty { self.empty = empty }
+            if blank != self.blank { self.blank = blank }
+            if turns { turn += 1 }
+        }
     }
 }
 
@@ -162,6 +173,8 @@ enum Drafts {
 /// Where a message is written: grows up to six lines, then scrolls.
 struct MessageField: UIViewRepresentable {
     let draft: Writing
+    /// The draft's own: when it's another, the box asks for its height anew.
+    let turn: Int
     let onEdit: () -> Void
     /// Up arrow on a keyboard while the box is empty.
     var onUp: () -> Void = {}
@@ -230,6 +243,14 @@ struct MessageField: UIViewRepresentable {
 }
 
 final class GrowingTextView: UITextView {
+    /// How high it is for a width and a size of letters.
+    private var known: (wide: CGFloat, line: CGFloat, high: CGFloat)?
+    /// How high it was to be last, and for which width.
+    private var given: (wide: CGFloat, high: CGFloat) = (0, 0)
+    /// All that's written shows, or will once the box is high enough. It stays where it is until then, rather than being
+    /// scrolled to the cursor and back.
+    private var fits = true
+
     var onUp: () -> Void = {}
     var onReturn: () -> Void = {}
     var onEscape: (() -> Void)?
@@ -297,7 +318,33 @@ final class GrowingTextView: UITextView {
 
     func height(for width: CGFloat) -> CGFloat {
         let line = font?.lineHeight ?? 20
+        if let known, known.wide == width, known.line == line { return known.high }
         let most = (line * 6 + textContainerInset.top + textContainerInset.bottom).rounded(.up)
-        return min(sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up), most)
+        let all = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up)
+        fits = all <= most
+        known = (width, line, min(all, most))
+        return min(all, most)
     }
+
+    /// Something else is written now: whether that needs another height.
+    func turns() -> Bool {
+        known = nil
+        let high = height(for: bounds.width)
+        defer { given = (bounds.width, high) }
+        return high != given.high
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.width != given.wide { given = (bounds.width, height(for: bounds.width)) }
+    }
+
+    override var contentOffset: CGPoint {
+        get { super.contentOffset }
+        set { super.contentOffset = held(newValue) }
+    }
+
+    override func setContentOffset(_ offset: CGPoint, animated: Bool) { super.setContentOffset(held(offset), animated: animated) }
+
+    private func held(_ offset: CGPoint) -> CGPoint { fits ? CGPoint(x: offset.x, y: 0) : offset }
 }

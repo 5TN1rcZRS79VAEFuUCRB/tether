@@ -67,6 +67,12 @@ final class ListPlace {
     /// One that isn't there yet is gone to when it comes.
     func show(_ row: String) { go(to: .middle(row)) }
 
+    /// Your own message is on its way to its end.
+    func expect() { list?.expect() }
+
+    /// How high the list will be once nothing around it moves any more.
+    func willBe(_ high: CGFloat) { list?.soon = high }
+
     fileprivate func go(to spot: Scrolling.Spot) {
         wish = spot
         list?.setNeedsLayout()
@@ -106,6 +112,10 @@ final class RowsView: UIScrollView {
     private var changed = false
     private var easesChange = false
     private var passed: CFTimeInterval = 0
+    fileprivate var soon: CGFloat = 0
+    /// How often your own message was waited for, and whether that has been long enough.
+    private var waits = 0
+    private var waited = false
 
     private var link: CADisplayLink?
     private var ticked: CFTimeInterval?
@@ -150,6 +160,18 @@ final class RowsView: UIScrollView {
         easesChange = changed ? easesChange && eased : eased
         changed = true
         setNeedsLayout()
+    }
+
+    /// Your own message is on its way.
+    fileprivate func expect() {
+        scrolling.expect()
+        waits += 1
+        let this = waits
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            guard let self, waits == this else { return }
+            waited = true
+            setNeedsLayout()
+        }
     }
 
     // MARK: Moving
@@ -242,6 +264,7 @@ final class RowsView: UIScrollView {
         var eased = news?.eased ?? true
 
         // The window, as it is by now.
+        scrolling.soon = soon
         if bounds.width == wide {
             scrolling.window(top: contentOffset.y, high: bounds.height, held: isDragging, coasting: isDecelerating)
         } else {
@@ -282,6 +305,8 @@ final class RowsView: UIScrollView {
         if changed { eased = eased && easesChange }
         changed = false
         if let wish = place?.wish, scrolling.go(to: wish, high) { place?.wish = nil }
+        if waited { scrolling.expectNoMore(high) }
+        waited = false
 
         // On its way, if it is. It doesn't run on from a finger then.
         if scrolling.going != nil, isDecelerating { setContentOffset(contentOffset, animated: false) }

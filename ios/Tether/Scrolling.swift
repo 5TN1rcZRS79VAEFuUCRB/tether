@@ -52,6 +52,8 @@ struct RowPlaces {
     /// Room over the first of all rows, and under the last.
     var head: CGFloat = 0
     var foot: CGFloat = 0
+    /// And what's left free under that, for one that's about to come.
+    var free: CGFloat = 0
     /// How high those were that were made once, and what the others are taken for.
     private var highs: [String: CGFloat] = [:]
     private var usual: CGFloat = 60
@@ -63,7 +65,7 @@ struct RowPlaces {
     var endKnown: Bool { first + made.count == ids.count }
     /// The list's edges. A guess, as long as they aren't known.
     var top: CGFloat { (made.first?.top ?? 0) - above - head }
-    var end: CGFloat { (made.last?.end ?? 0) + below + foot }
+    var end: CGFloat { (made.last?.end ?? 0) + below + foot + free }
 
     func number(of id: String) -> Int? { numbers[id] }
 
@@ -264,11 +266,17 @@ struct Scrolling {
     /// The window's upper edge, and how high it is.
     private(set) var top: CGFloat = 0
     private(set) var high: CGFloat = 0
+    /// How high it'll be in a moment, if it's just getting higher or lower.
+    var soon: CGFloat = 0
     /// A finger moves it, or it still runs on from that.
     private var held = false
     private var coasting = false
     /// A row that stays in view while it's in there: the one that's being changed.
     private(set) var kept: String?
+    /// Your own message is on its way, or it's here and glides in. Where you write gets lower meanwhile, as that's empty
+    /// again. What it gives free is for the new one, so nothing drops there only to be pushed up again at once.
+    private enum Own { case none, expected, here }
+    private var own = Own.none
 
     private var resting: Bool { going == nil && !held && !coasting }
     /// How far it is from what shows to the list's end.
@@ -295,7 +303,9 @@ struct Scrolling {
         let more = tall - high
         high = tall
         guard !rows.made.isEmpty else { return top = now }
-        if more != 0, !held {
+        if more > 0, !held, own != .none {
+            if own == .expected { rows.free += more }
+        } else if more != 0, !held {
             // What's at its lower edge stays there, over the keyboard as over where you write.
             top -= more
             if resting {
@@ -325,6 +335,7 @@ struct Scrolling {
             arrive()
         }
         let follows = following
+        (own, rows.free) = (.none, 0)
         // All of them have to be made anew, so only those that show.
         rows.forget(above: top, below: top + high)
         high = tall
@@ -342,6 +353,7 @@ struct Scrolling {
             let (head, foot) = (rows.head, rows.foot)
             rows = RowPlaces()
             (rows.head, rows.foot) = (head, foot)
+            own = .none
             return arrive()
         }
         guard !rows.made.isEmpty else {
@@ -356,22 +368,36 @@ struct Scrolling {
             going = .upper(first)
         }
         rows.take(ids)
+        if arrived, mine, own == .expected { (own, rows.free) = (.here, 0) }
         settle(follows: follows, new: arrived && (follows || mine), measure)
+    }
+
+    /// Your own message is on its way to where it'll show.
+    mutating func expect() { if following { own = .expected } }
+
+    /// It's long here, or it takes too long.
+    mutating func expectNoMore(_ measure: Measure) {
+        (own, rows.free) = (.none, 0)
+        comeBack(measure)
     }
 
     /// Some are higher or lower than before.
     mutating func settle(_ measure: Measure) { settle(follows: following, new: false, measure) }
 
     private mutating func settle(follows: Bool, new: Bool, _ measure: Measure) {
+        let room = rows.free > 0 && going == nil
         if !leaving.isEmpty, let begins = rows.made.first, let ends = rows.made.last {
             rows.settle(over ? .window : .end, begins.top, ends.end, measure)
             makeRoom()
         } else {
-            rows.settle(follows && going == nil && !new ? .end : .window, top, top + high, measure)
+            rows.settle(follows && going == nil && !new && !room ? .end : .window, top, top + high, measure)
         }
         guard !rows.made.isEmpty else { return open(at: .end, measure) }
         if let going, !rows.has(going) { arrive() }
-        if new { go(to: .end, measure) } else { comeBack(measure) }
+        // What grows at the end takes up the room that's free there. When that's not enough, it's what was expected.
+        let left = rows.free - short
+        if room { (own, rows.free) = left < 0 ? (.here, 0) : (own, left) }
+        if new || room && left < 0 { go(to: .end, measure) } else { comeBack(measure) }
         if resting { showKept() }
     }
 
@@ -388,6 +414,7 @@ struct Scrolling {
     }
 
     private mutating func open(at spot: Spot, _ measure: Measure) {
+        (own, rows.free) = (.none, 0)
         top = rows.begin(at: spot, high, measure)
         arrive()
     }
@@ -448,15 +475,20 @@ struct Scrolling {
     /// A bit further on its way. Not under a finger.
     mutating func step(after seconds: CGFloat) {
         guard !held, let spot = going else { return }
-        guard let there = rows.edge(for: spot, high) else { return arrive() }
+        // Your own goes straight to where it'll be once there's no more room to come.
+        let tall = own == .here ? max(high, soon) : high
+        guard let there = rows.edge(for: spot, tall) else { return arrive() }
         // A phone too busy to draw doesn't leave part of the way out.
         top = glide.step(from: top, to: there, after: min(seconds, 1 / 30))
-        guard abs(top - there) < 0.3, abs(glide.speed) < 30 else { return }
+        guard abs(top - there) < 0.3, abs(glide.speed) < 30, tall == high else { return }
         top = there
         arrive()
     }
 
-    private mutating func arrive() { (going, glide, leaving) = (nil, Glide(), []) }
+    private mutating func arrive() {
+        (going, glide, leaving) = (nil, Glide(), [])
+        if own == .here { own = .none }
+    }
 
     /// A finger begins to scroll.
     mutating func grabbed() {

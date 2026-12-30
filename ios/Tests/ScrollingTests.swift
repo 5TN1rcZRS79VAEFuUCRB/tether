@@ -140,10 +140,13 @@ final class ScrollingTests: XCTestCase {
                 let at = still.map { $0.top - before.top }
                 let one = before.rows.made.randomElement(using: &dice)!.id
                 var stays = false
+                if roll(0...5) == 0 { list.scrolling.expect() }
+                if roll(0...5) == 0 { list.scrolling.expectNoMore(list.measure) }
                 switch roll(0...8) {
                 case 0...2:
-                    list.come(roll(1...4), high: CGFloat(roll(20...300)))
-                    stays = true
+                    let mine = roll(0...3) == 0
+                    list.come(roll(1...4), high: CGFloat(roll(20...300)), mine: mine)
+                    stays = !mine
                 case 3:
                     list.older(roll(1...60), high: CGFloat(roll(20...300)))
                     stays = true
@@ -154,7 +157,9 @@ final class ScrollingTests: XCTestCase {
                 case 5:
                     list.grow(one, to: CGFloat(roll(10...900)))
                     stays = true
-                case 6: list.window(CGFloat(roll(200...900)))
+                case 6:
+                    list.scrolling.soon = CGFloat(roll(200...900))
+                    if roll(0...3) > 0 { list.window(list.scrolling.soon) } else { list.window(CGFloat(roll(200...900))) }
                 case 7: list.pull(CGFloat(roll(-2000...2000)))
                 default:
                     let all = list.ids.randomElement(using: &dice)!
@@ -171,6 +176,7 @@ final class ScrollingTests: XCTestCase {
                     XCTAssertNil(list.fault, "\(seed), \(round), on the way")
                 }
                 if roll(0...2) == 0 {
+                    list.scrolling.expectNoMore(list.measure)
                     XCTAssertLessThan(list.glide(), 1.5, "\(seed), \(round)")
                     let limits = list.scrolling.rows.limits(list.scrolling.high)
                     XCTAssertGreaterThan(list.scrolling.top, limits.lowerBound - 0.6, "\(seed), \(round)")
@@ -300,6 +306,87 @@ final class ScrollingTests: XCTestCase {
         list.glide()
         XCTAssertEqual(list.at("1000")!, 550, accuracy: 0.01)
         XCTAssertTrue(list.scrolling.following)
+    }
+
+    /// What you've written goes from one place to the other: the room it gives free where you write is for the new message.
+    /// Nothing drops there, only to be pushed up again.
+    func testYourOwnTakesTheRoomWhereItWasWritten() {
+        // As it comes before that room is all there, just then, or later.
+        for comes in [0, 1, 4, 11, 12, 20] {
+            for before in [false, true] {
+                let list = List(100)
+                // Maybe right after another one.
+                if before { list.come(high: 50, mine: true) }
+                list.scrolling.expect()
+                list.scrolling.soon = 660
+                var last = list.scrolling.top
+                let began = last
+                for step in 0..<60 {
+                    if step == comes { list.come(high: 90, mine: true) }
+                    if step < 12 { list.window(list.scrolling.high + 5) }
+                    list.scrolling.step(after: 1 / 60)
+                    list.fill()
+                    XCTAssertGreaterThanOrEqual(list.scrolling.top, last - 0.001, "\(comes), \(step)")
+                    XCTAssertNil(list.fault, "\(comes), \(step)")
+                    last = list.scrolling.top
+                }
+                XCTAssertNil(list.scrolling.going)
+                XCTAssertEqual(last, began + (before ? 80 : 30), accuracy: 0.01)
+                XCTAssertEqual(list.short, 0, accuracy: 0.01)
+                // From then on it's as ever.
+                list.window(600)
+                list.window(660)
+                XCTAssertEqual(list.scrolling.top, last, accuracy: 0.01)
+            }
+        }
+    }
+
+    /// One that doesn't come leaves no hole, nor does one that joins the last row, or somebody else's.
+    func testARoomNobodyTakesCloses() {
+        func waiting() -> List {
+            let list = List(100)
+            list.scrolling.expect()
+            list.scrolling.soon = 660
+            list.window(660)
+            XCTAssertEqual(list.at("99")!, 550, accuracy: 0.001, "it stays")
+            XCTAssertNil(list.scrolling.going)
+            return list
+        }
+        let none = waiting()
+        none.scrolling.expectNoMore(none.measure)
+        XCTAssertEqual(none.at("99")!, 550, accuracy: 0.001, "not at once")
+        none.glide()
+        XCTAssertEqual(none.at("99")!, 610, accuracy: 0.4)
+
+        let joined = waiting()
+        joined.grow("99", to: 200)
+        XCTAssertEqual(joined.at("99")!, 550, accuracy: 0.001)
+        joined.glide()
+        XCTAssertEqual(joined.at("99")!, 460, accuracy: 0.4)
+
+        let little = waiting()
+        little.grow("99", to: 70)
+        XCTAssertNil(little.scrolling.going, "there's room for it")
+        XCTAssertEqual(little.at("99")!, 550, accuracy: 0.001)
+        little.come(high: 90, mine: true)
+        little.glide()
+        XCTAssertEqual(little.at("100")!, 570, accuracy: 0.4)
+
+        let other = waiting()
+        other.come(high: 90)
+        other.glide()
+        XCTAssertEqual(other.at("100")!, 570, accuracy: 0.4)
+        other.come(high: 40, mine: true)
+        other.glide()
+        XCTAssertEqual(other.at("101")!, 620, accuracy: 0.4)
+
+        // Further up nothing is waited for.
+        let up = List(100)
+        up.pull(1000)
+        let low = up.shown.last!, at = up.at(low)!
+        up.scrolling.expect()
+        up.window(660)
+        XCTAssertEqual(up.at(low)!, at + 60, accuracy: 0.001)
     }
 
     func testAJumpShowsNothingEmpty() {

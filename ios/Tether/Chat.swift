@@ -91,6 +91,7 @@ struct ChatView: View {
             // What's said for a moment comes out from under it.
             .zIndex(1)
             list
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { place.willBe($0) }
                 .overlay(alignment: .bottomTrailing) { DownButton(messages: messages, place: place) }
                 .overlay { if messages.isEmpty, conversation?.state == .active { hello } }
                 .saying($said)
@@ -371,7 +372,11 @@ struct ChatView: View {
         case .left:
             if let conversation { LeftBar(client: client, conversation: conversation, onDeleted: onClose) }
         default:
-            Composer(client: client, id: id, to: conversation?.title, people: conversation?.kind == .group ? conversation?.members ?? [] : [], begun: !messages.isEmpty, replyingTo: $replyingTo, error: $error) {
+            Composer(
+                client: client, id: id, to: conversation?.title,
+                people: conversation?.kind == .group ? conversation?.members ?? [] : [], begun: !messages.isEmpty,
+                replyingTo: $replyingTo, error: $error, onSend: place.expect
+            ) {
                 if let last = messages.last(where: \.editable) {
                     replyingTo = nil
                     editing = last
@@ -1621,6 +1626,8 @@ private struct Composer: View {
     let begun: Bool
     @Binding var replyingTo: Message?
     @Binding var error: String?
+    /// Something's about to go: where it's written gets lower.
+    let onSend: () -> Void
     /// Up on a keyboard, in an empty box: change your last message.
     let onEditLast: () -> Void
     @Environment(AppModel.self) private var model
@@ -1642,17 +1649,40 @@ private struct Composer: View {
     private var picks: Picks { model.picks(id) }
     /// Shown big, from the row of picked ones.
     @State private var looking: Picks.Ready?
+    /// What shows over the box.
+    @State private var over = Over()
+
+    /// There may be something over the box.
+    private struct Over: Equatable {
+        /// What's being answered.
+        var answered: Message?
+        var error: String?
+        var picked = false
+        /// Who the @name being typed could be.
+        var meant: [Person] = []
+    }
+
+    /// What's to show there. That follows at once but eases in and out, whatever it is that has changed.
+    private var wanted: Over {
+        let writes = recorder == nil
+        return Over(answered: replyingTo, error: picks.error ?? error, picked: writes && picks.any, meant: writes ? meant : [])
+    }
 
     var body: some View {
         let account = client.account()
-        VStack(alignment: .leading, spacing: 6) {
-            Group {
-                if let message = replyingTo { answering(message) }
-                if let error = picks.error ?? error { ErrorText(error).font(.look(13, like: .caption)) }
-                if recorder == nil, picks.any { pickedRow }
-                if recorder == nil, !meant.isEmpty { mentions }
+        VStack(alignment: .leading, spacing: 0) {
+            // It comes out from behind the box, and goes back there.
+            VStack(alignment: .leading, spacing: 6) {
+                if let message = over.answered { answering(message) }
+                if let error = over.error { ErrorText(error).font(.look(13, like: .caption)) }
+                if over.picked { pickedRow }
+                if !over.meant.isEmpty { mentions }
             }
             .padding(.leading, Strand.words)
+            .padding(.bottom, over == Over() ? 0 : 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
+            .geometryGroup()
             HStack(alignment: .bottom, spacing: 0) {
                 // You, at the end of the line.
                 Avatar(name: account.username, size: Self.you, picture: model.picture(account.userId))
@@ -1674,6 +1704,8 @@ private struct Composer: View {
                     .padding(.bottom, 13 + Self.you / 2)
             }
         }
+        .geometryGroup()
+        .onChange(of: wanted, initial: true) { was, now in withAnimation(was == now ? nil : .box) { over = now } }
         .onChange(of: replyingTo?.id) {
             keepDraft()
             if replyingTo != nil, answered == nil { draft.focus() }
@@ -1749,7 +1781,7 @@ private struct Composer: View {
 
     private var mentions: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(meant, id: \.userId) { person in
+            ForEach(over.meant, id: \.userId) { person in
                 Button { draft.finishMention(person.username) } label: {
                     HStack(spacing: 10) {
                         Avatar(name: person.username, size: 28, picture: model.picture(person.userId))
@@ -1762,10 +1794,11 @@ private struct Composer: View {
                 }
                 .buttonStyle(.dims)
                 .accessibilityLabel("Mention \(person.username)")
+                // Those that go aren't in the way of those that stay.
+                .transition(.identity)
             }
         }
         .background(.higher, in: .rect(cornerRadius: 14))
-        .transition(.opacity)
     }
 
     private var entry: some View {
@@ -1779,10 +1812,19 @@ private struct Composer: View {
                     Image(sign: .plus).across(22).foregroundStyle(.dim).frame(width: 40, height: 38).contentShape(.rect)
                 }
                 .accessibilityLabel("Send a File")
+                let filming = CameraView.available && draft.empty
                 box
-                if CameraView.available, draft.empty {
-                    SignButton("Take Photo or Video", .camera, across: 21, room: 38) { takingPhoto = true }.foregroundStyle(.dim)
-                }
+                    .padding(.trailing, filming ? 38 : 0)
+                    .overlay(alignment: .bottomTrailing) {
+                        ZStack {
+                            if filming {
+                                SignButton("Take Photo or Video", .camera, across: 21, room: 38) { takingPhoto = true }
+                                    .foregroundStyle(.dim)
+                            }
+                        }
+                        .frame(width: 38, height: 38)
+                        .geometryGroup()
+                    }
             }
             // Under the recording rather than gone, or the keyboard would go
             // and the microphone move away from the finger.
@@ -1790,28 +1832,32 @@ private struct Composer: View {
             .allowsHitTesting(recorder == nil)
             .accessibilityHidden(recorder != nil)
             .overlay { if let recorder { recording(recorder) } }
-            if holding || recorder == nil && draft.blank && !picks.any {
-                RecordButton(holding: $holding, slid: $slid, onStart: record) {
-                    if let recorder { sendRecording(recorder) }
-                } onThrowAway: {
-                    throwAway()
+            // Each comes where the other one was, and stands still there while the box gets higher or lower.
+            ZStack {
+                if holding || recorder == nil && draft.blank && !picks.any {
+                    RecordButton(holding: $holding, slid: $slid, onStart: record) {
+                        if let recorder { sendRecording(recorder) }
+                    } onThrowAway: {
+                        throwAway()
+                    }
+                } else {
+                    Button {
+                        if let recorder { sendRecording(recorder) } else { sendText() }
+                    } label: {
+                        Image(sign: .arrowUp)
+                            .across(21, .medium)
+                            .foregroundStyle(mine.on)
+                            .frame(width: 38, height: 38)
+                            .background(mine.line, in: .rect(cornerRadius: 10))
+                            .contentShape(Rectangle().inset(by: -5))
+                    }
+                    .buttonStyle(.dims)
+                    .accessibilityLabel("Send")
+                    // Once everything that's meant to go is ready.
+                    .disabled(recorder == nil && !picks.preparing.isEmpty)
                 }
-            } else {
-                Button {
-                    if let recorder { sendRecording(recorder) } else { sendText() }
-                } label: {
-                    Image(sign: .arrowUp)
-                        .across(21, .medium)
-                        .foregroundStyle(mine.on)
-                        .frame(width: 38, height: 38)
-                        .background(mine.line, in: .rect(cornerRadius: 10))
-                        .contentShape(Rectangle().inset(by: -5))
-                }
-                .buttonStyle(.dims)
-                .accessibilityLabel("Send")
-                // Once everything that's meant to go is ready.
-                .disabled(recorder == nil && !picks.preparing.isEmpty)
             }
+            .geometryGroup()
         }
         .padding(5)
         .background(.up, in: .rect(cornerRadius: 14))
@@ -1829,19 +1875,25 @@ private struct Composer: View {
     }
 
     private var box: some View {
-        MessageField(draft: draft, onEdit: edited, onUp: onEditLast, onReturn: returned, onEscape: callOff) { picks.add(made: $0) }
-            .overlay(alignment: .leading) {
-                if draft.empty {
-                    Text(to.map { "Message \($0)" } ?? "Message")
-                        .font(.look(16))
-                        .foregroundStyle(.dim)
-                        .lineLimit(1)
-                        .padding(.horizontal, 4)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+        MessageField(draft: draft, turn: draft.turn, onEdit: edited, onUp: onEditLast, onReturn: returned, onEscape: callOff) {
+            picks.add(made: $0)
+        }
+        // At the lower end, which stays where it is when a longer text has gone.
+        .overlay(alignment: .bottomLeading) {
+            if draft.empty {
+                Text(to.map { "Message \($0)" } ?? "Message")
+                    .font(.look(16))
+                    .foregroundStyle(.dim)
+                    .lineLimit(1)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 9)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    // Not still fading over what's written there.
+                    .transition(.identity)
             }
-            .frame(minHeight: 38)
+        }
+        .frame(minHeight: 38)
     }
 
     /// What's picked to send: tap one to see it, or take it out.
@@ -1937,7 +1989,7 @@ private struct Composer: View {
     }
 
     private func edited() {
-        if !draft.empty { (error, picks.error) = (nil, nil) }
+        if !draft.empty, over.error != nil { (error, picks.error) = (nil, nil) }
         keepDraft()
         let typing = !draft.empty
         Task { try? await client.setTyping(conversationId: id, typing: typing) }
@@ -1977,6 +2029,7 @@ private struct Composer: View {
     }
 
     private func sendText() {
+        onSend()
         let text = draft.take().trimmingCharacters(in: .whitespacesAndNewlines)
         defer {
             keepDraft()
@@ -2052,6 +2105,7 @@ private struct Composer: View {
                     error = "Too short to send."
                     return
                 }
+                onSend()
                 let reply = answeredNow()
                 keepDraft()
                 _ = try await client.sendVoice(
