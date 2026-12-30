@@ -54,6 +54,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -83,6 +84,7 @@ import xyz.t3500000.tether.look.About
 import xyz.t3500000.tether.look.AroundWords
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Bunch
+import xyz.t3500000.tether.look.Climb
 import xyz.t3500000.tether.look.Field
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
@@ -97,6 +99,7 @@ import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Strand
+import xyz.t3500000.tether.look.Written
 import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.saysButton
@@ -141,6 +144,9 @@ internal fun Composer(
     onLeft: (Boolean) -> Unit,
     /** What was sent isn't among the messages yet: until it is, nothing here gets lower. */
     waits: () -> Boolean,
+    /** What it was a moment ago goes to the chat. */
+    written: Written,
+    climb: Climb,
     onCancelReply: () -> Unit,
     /** Up on a keyboard, in an empty box: change your last message. */
     onEditLast: () -> Unit,
@@ -181,9 +187,11 @@ internal fun Composer(
             .padding(end = 10.dp, top = 4.dp, bottom = 8.dp),
     ) {
         val beside = Modifier.padding(start = Strand.WORDS.dp, bottom = 6.dp)
-        OutFromBehind(replyingTo, waits()) { Answering(client, it, beside, onCancelReply) }
+        OutFromBehind(replyingTo, waits(), climb.goes) { Answering(client, it, written, beside, onCancelReply) }
         OutFromBehind(error) { Text(it, beside.semantics { liveRegion = LiveRegionMode.Polite }, Shade.bad, style = errorWords) }
-        OutFromBehind(picks.takeIf { recorder == null && it.any }, waits()) { Box(beside.height(PICKED.dp)) { PickedRow(it, onLook) } }
+        OutFromBehind(picks.takeIf { recorder == null && it.any }, waits(), climb.goes) {
+            Box(beside.height(PICKED.dp)) { PickedRow(it, onLook) }
+        }
         Mentions(tether, field, if (recorder == null) people else emptyList(), beside)
         Row(verticalAlignment = Alignment.Bottom) {
             Avatar(
@@ -206,7 +214,8 @@ internal fun Composer(
                     ) {
                         BasicTextField(
                             field,
-                            Modifier.weight(1f).eased(waits = waits).contentReceiver(rememberPasted(picks, field)).focusRequester(focus)
+                            Modifier.weight(1f).eased(waits = waits, quick = climb::quick)
+                                .contentReceiver(rememberPasted(picks, field)).focusRequester(focus)
                                 .semantics { contentDescription = to?.let { "Message $it" } ?: "Message" }
                                 .onPreviewKeyEvent { event ->
                                     val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp &&
@@ -218,19 +227,22 @@ internal fun Composer(
                             textStyle = writtenWords.written.copy(Shade.ink),
                             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
+                            onTextLayout = { written.looks = it },
                             interactionSource = source,
                             cursorBrush = SolidColor(mine.line),
                             decorator = { words ->
                                 Box(Modifier.heightIn(min = 38.dp).padding(horizontal = 4.dp, vertical = 8.dp), Alignment.CenterStart) {
                                     if (draft.isEmpty()) {
                                         Text(
-                                            to?.let { "Message $it" } ?: "Message", Modifier.clearAndSetSemantics {}, Shade.dim,
+                                            to?.let { "Message $it" } ?: "Message",
+                                            Modifier.clearAndSetSemantics {}.graphicsLayer { alpha = climb.hops.clear }, Shade.dim,
                                             style = writtenWords, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    words()
+                                    Box(Modifier.onPlaced { written.place = it }) { words() }
                                 }
                             },
+                            scrollState = written.scroll,
                         )
                         if (draft.isEmpty()) {
                             SignButton("Take Photo", Sign.Camera, room = 38.dp, tint = Shade.dim, enabled = enabled, onClick = onCamera)
@@ -272,11 +284,11 @@ private fun rememberPasted(picks: Picks, field: TextFieldState): ReceiveContentL
 
 /** What the next message answers. */
 @Composable
-private fun Answering(client: TetherClient, message: Message, modifier: Modifier, onCancel: () -> Unit) {
+private fun Answering(client: TetherClient, message: Message, written: Written, modifier: Modifier, onCancel: () -> Unit) {
     val hue = if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername)
     Row(modifier.fillMaxWidth().heightIn(min = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Row(
-            Modifier.weight(1f).clearAndSetSemantics {
+            Modifier.weight(1f).onPlaced { written.answered = it }.clearAndSetSemantics {
                 val words = signOf(message.preview)?.second ?: message.preview
                 contentDescription = "Replying to ${if (message.outgoing) "yourself" else message.senderUsername}: $words"
             },

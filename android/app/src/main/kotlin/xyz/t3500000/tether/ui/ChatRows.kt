@@ -10,6 +10,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -93,6 +95,7 @@ import xyz.t3500000.tether.look.About
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Below
 import xyz.t3500000.tether.look.Bunch
+import xyz.t3500000.tether.look.Hops
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
@@ -111,7 +114,9 @@ import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.below
 import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.hook
+import xyz.t3500000.tether.look.landing
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.over
 import xyz.t3500000.tether.look.rememberAroundWords
 import xyz.t3500000.tether.look.signOf
 import xyz.t3500000.tether.look.strand
@@ -179,13 +184,16 @@ internal fun MessageRow(
     /** There's nothing over it in the list. */
     oldest: Boolean,
     below: Below,
+    /** Its words are still on their way here, from where they were written. */
+    hop: Hops.Hop?,
     actions: RowActions,
 ) {
     val mine = LocalMine.current
     val message = shown.message
     val hue = if (message.outgoing) mine else Hues.of(message.senderUsername)
     val line = Modifier.strand(
-        shown.tie, hue, shown.tie.next?.let(Hues::of) ?: mine, shown.beadAt, shown.beadHalf,
+        // Behind what fades in on it there's no hole.
+        shown.tie, hue, shown.tie.next?.let(Hues::of) ?: mine, shown.beadAt, if (fresh) 0f else shown.beadHalf,
         (shown.beadAt - shown.beadHalf).takeIf { oldest && !shown.marked },
     )
     when (val body = message.body) {
@@ -193,7 +201,7 @@ internal fun MessageRow(
             Text(body.text, color = Shade.dim, style = happenedWords)
         }
         is MessageBody.Call -> Happened(line, fresh, { CallSign(body, hue) }) { Called(message, body, hue, now, actions) }
-        else -> Said(tether, client, shown, now, hue, line, showSeen, highlighted, editing, fresh, below, actions)
+        else -> Said(tether, client, shown, now, hue, line, showSeen, highlighted, editing, fresh, below, hop, actions)
     }
 }
 
@@ -294,6 +302,7 @@ private fun Said(
     editing: Boolean,
     fresh: Boolean,
     below: Below,
+    hop: Hops.Hop?,
     actions: RowActions,
 ) {
     val message = shown.message
@@ -353,7 +362,7 @@ private fun Said(
                 Arrangement.spacedBy(2.dp),
             ) {
                 if (heading) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.over(below, more = (Strand.FACE_AT - 21).dp), Arrangement.spacedBy(8.dp)) {
                         Text(
                             name, Modifier.alignByBaseline().weight(1f, fill = false), hue.line, style = nameWords,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -362,17 +371,21 @@ private fun Said(
                     }
                 }
                 val held = Modifier.heldToo(::openMenu)
-                message.reply?.let { quote -> Box(held) { Quoted(tether, client, quote, now) { actions.quote(quote.messageId) } } }
+                message.reply?.let { quote ->
+                    Box(held.landing(hop?.answered)) { Quoted(tether, client, quote, now) { actions.quote(quote.messageId) } }
+                }
                 CompositionLocalProvider(LocalSpeaker provides hue) {
                     when (body) {
                         is MessageBody.Text -> {
                             // A very high one gets its box, and gets rid of it, at once: all its lines would only rush past.
-                            val high = remember(body.text) { body.text.lineSequence().sumOf { 1 + it.length / 45 } > 30 }
+                            val high = remember(body.text) { isHigh(body.text) }
                             val around = if (high) null else rememberAroundWords(editing)
                             // The box to change it in is higher.
                             Box(Modifier.eased(by = editing)) {
                                 if (editing) EditBox(body.text, around, { actions.saveEdit(message, it) }, actions.cancelEdit)
-                                else Column(held.then(around?.inTheChat(LocalGround.current.row) ?: Modifier), Arrangement.spacedBy(2.dp)) {
+                                else Column(
+                                    held.then(around?.inTheChat(LocalGround.current.row) ?: Modifier).landing(hop?.words), Arrangement.spacedBy(2.dp),
+                                ) {
                                     FormattedText(body.text)
                                     message.link?.let { LinkCard(client, it) }
                                 }
@@ -437,13 +450,13 @@ private fun Said(
                         }
                     }
                 }
-                // Room for their pictures on the line.
-                AnimatedVisibility(seen.isNotEmpty(), enter = expandVertically(), exit = shrinkVertically()) {
-                    Spacer(Modifier.height(18.dp).fillMaxWidth())
+                // Room for their pictures on the line. It's gone as soon as there's a newer one of yours: that moves all of them.
+                if (showSeen) AnimatedVisibility(seen.isNotEmpty(), enter = expandVertically(), exit = shrinkVertically()) {
+                    Spacer(Modifier.height(SEEN.dp).fillMaxWidth())
                 }
             }
         }
-        SeenBy(tether, seen.map { it.userId to it.username }, Modifier.align(Alignment.BottomStart))
+        SeenBy(tether, seen.map { it.userId to it.username }, Modifier.align(Alignment.BottomStart).offset(y = if (showSeen) 0.dp else SEEN.dp))
         if (pull.any) PullSign(pull, turn, Modifier.align(Alignment.CenterStart))
     }
     MessageSheets(client, shown, now, answerable, unsent, menu, { menu = it }, actions)
@@ -530,7 +543,7 @@ private fun SeenBy(tether: Tether, readers: List<Pair<String, String>>, modifier
     // Still there to fade out.
     var kept by remember { mutableStateOf(readers) }
     if (readers.isNotEmpty()) kept = readers
-    AnimatedVisibility(readers.isNotEmpty(), modifier, enter = fadeIn(), exit = fadeOut()) {
+    AnimatedVisibility(readers.isNotEmpty(), modifier, enter = fadeIn(), exit = fadeOut(tween(150))) {
         Row(
             Modifier.padding(start = (Strand.X - 10).dp, bottom = 1.dp)
                 .clearAndSetSemantics { contentDescription = "Seen by ${kept.joinToString(", ") { it.second }}" },
@@ -549,8 +562,11 @@ private fun SeenBy(tether: Tether, readers: List<Pair<String, String>>, modifier
     }
 }
 
-/** How many of the pictures of who's seen a message, before the rest are just counted. */
+/** How many of the pictures of who's seen a message, before the rest are just counted, */
 private const val SEEN_SHOWN = 8
+
+/** and how much room they take up. */
+private const val SEEN = 18
 
 /** Sent longer ago than that, in milliseconds, it takes its time. */
 private const val SLOW = 1500L

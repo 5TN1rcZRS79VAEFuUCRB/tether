@@ -3,7 +3,7 @@ package xyz.t3500000.tether.look
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -80,22 +80,28 @@ internal class Height {
     }
 }
 
+/** How quickly heights and the places in a list change. */
+internal const val QUICK = 20f
+
 /**
  * This gets as high as what's in it little by little. What's in it hangs at the
  * upper edge, so another line comes out at the lower one. While [waits] says so
  * it doesn't get lower: what's over it is about to go the other way. With [by]
  * it's only so when that's another than before: what's in it moves by itself.
+ * It's as [quick] as what moves with it.
  */
-internal fun Modifier.eased(by: Any? = null, waits: () -> Boolean = { false }): Modifier = this then EasedHeight(by, waits)
+internal fun Modifier.eased(by: Any? = null, waits: () -> Boolean = { false }, quick: () -> Float = { QUICK }): Modifier =
+    this then EasedHeight(by, waits, quick)
 
-private data class EasedHeight(val by: Any?, val waits: () -> Boolean) : ModifierNodeElement<EasedHeight.Node>() {
-    override fun create() = Node(by, waits)
+private data class EasedHeight(val by: Any?, val waits: () -> Boolean, val quick: () -> Float) : ModifierNodeElement<EasedHeight.Node>() {
+    override fun create() = Node(by, waits, quick)
     override fun update(node: Node) {
         node.by = by
         node.waits = waits
+        node.quick = quick
     }
 
-    class Node(var by: Any?, var waits: () -> Boolean) :
+    class Node(var by: Any?, var waits: () -> Boolean, var quick: () -> Float) :
         Modifier.Node(), LayoutModifierNode, DrawModifierNode, CompositionLocalConsumerModifierNode {
         private val height = Height()
         private var was = by
@@ -126,17 +132,16 @@ private data class EasedHeight(val by: Any?, val waits: () -> Boolean) : Modifie
 
         private fun go() {
             going?.cancel()
+            val pull = quick()
             going = coroutineScope.launch {
                 val goal = height.goal ?: return@launch
-                // As a list moves what's in it.
-                animate(height.high, goal.toFloat(), height.speed, spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = 1f)) { high, speed ->
-                    height.high = high
-                    height.speed = speed
+                val glide = Glide(height.high - goal, height.speed)
+                glide.home(pull) { away ->
+                    height.high = goal + away
+                    height.speed = glide.speed
                     invalidateMeasurement()
                     invalidateDraw()
                 }
-                height.at(goal)
-                invalidateDraw()
             }
         }
     }
@@ -165,17 +170,18 @@ private data class StaysPut(val still: () -> Boolean) : ModifierNodeElement<Stay
 /**
  * [what] there is to show over something comes out from behind that, and goes
  * back there, and the messages move along. While it goes it's still what it was.
+ * What has been [sent] goes on in the chat: here it's gone in no time.
  */
 @Composable
-internal fun <T : Any> OutFromBehind(what: T?, waits: Boolean = false, content: @Composable (T) -> Unit) {
+internal fun <T : Any> OutFromBehind(what: T?, waits: Boolean = false, sent: Boolean = false, content: @Composable (T) -> Unit) {
     var kept by remember { mutableStateOf(what) }
     if (what != null) kept = what
     val there = remember { booleanArrayOf(false) }
     there[0] = what != null || waits && there[0]
-    val gently = spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntSize.VisibilityThreshold)
+    fun gently(quick: Float) = spring(stiffness = quick * quick, visibilityThreshold = IntSize.VisibilityThreshold)
     AnimatedVisibility(
         there[0],
-        enter = expandVertically(gently, Alignment.Top) + fadeIn(),
-        exit = shrinkVertically(gently, Alignment.Top) + fadeOut(),
+        enter = expandVertically(gently(QUICK), Alignment.Top) + fadeIn(),
+        exit = shrinkVertically(gently(if (sent) Climb.QUICK else QUICK), Alignment.Top) + if (sent) fadeOut(tween(100)) else fadeOut(),
     ) { kept?.let { content(it) } }
 }

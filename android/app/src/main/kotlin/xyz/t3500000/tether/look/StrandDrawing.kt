@@ -107,11 +107,12 @@ fun ChatDivider(
     below: Float,
     /** There's nothing above it. */
     oldest: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     val mine = LocalMine.current
     val here = if (new) mine else hue
     Row(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .strand(Tie(below = below), here, hue, Strand.DAY_AT, 9.5f, if (oldest) Strand.DAY_AT - 9 else null)
             .padding(top = (Strand.DAY_AT - 10).dp, end = 14.dp).semantics(mergeDescendants = true) { heading() },
     ) {

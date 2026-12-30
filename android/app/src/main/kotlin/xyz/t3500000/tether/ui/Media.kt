@@ -411,7 +411,7 @@ internal fun PlayMark(modifier: Modifier = Modifier, size: Dp = 54.dp) {
 }
 
 /** Nothing but one to three emoji, which are shown big. */
-private fun fewEmoji(text: String): Boolean {
+internal fun fewEmoji(text: String): Boolean {
     val said = text.trim()
     // Android knows which characters are emoji from version 9 on.
     if (Build.VERSION.SDK_INT < 28 || said.isEmpty() || said.length > 48) return false
@@ -436,6 +436,12 @@ private fun fewEmoji(text: String): Boolean {
 class Names(val people: List<String>, val me: String)
 
 val LocalNames = compositionLocalOf { Names(emptyList(), "") }
+
+/** Nothing in this one is formatted: it looks as it was written. */
+internal fun plain(text: String, people: List<String>): Boolean {
+    val said = (formatText(text, people).singleOrNull() as? TextBlock.Paragraph)?.spans?.singleOrNull() ?: return false
+    return said == TextSpan(text, bold = false, italic = false, strike = false, code = false, link = null, mention = false)
+}
 
 /** A message's text, formatted (see `formatText`), with its links tappable and mentions marked. */
 @Composable

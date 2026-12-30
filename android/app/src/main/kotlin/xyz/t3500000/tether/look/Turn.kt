@@ -61,9 +61,26 @@ internal class Glide(
         speed = (speed - quick * pulled * time) * left
     }
 
+    /** For each picture until it's there, once what set it in motion has been laid out: how far it still is. */
+    suspend fun home(quick: Float, each: (Float) -> Unit) = eachPicture { passed ->
+        step(quick, passed)
+        if (abs(away) < 0.5f && abs(speed) < 15) {
+            away = 0f
+            speed = 0f
+        }
+        each(away)
+        away != 0f || speed != 0f
+    }
+
     companion object {
         const val LATE = 0.025f
     }
+}
+
+/** What's to be done for each picture, as long as it says so: so many seconds after the one before. */
+internal suspend fun eachPicture(step: (Float) -> Boolean) {
+    var before = withFrameNanos { it }
+    while (withFrameNanos { now -> step((now - before) / 1e9f).also { before = now } }) Unit
 }
 
 /** What's new on the screen has been drawn, as pictures come in time again. When the last one did. */

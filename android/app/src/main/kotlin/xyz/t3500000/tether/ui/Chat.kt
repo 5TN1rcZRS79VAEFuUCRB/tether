@@ -69,9 +69,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.keepScreenOn
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
@@ -80,7 +80,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -95,11 +94,13 @@ import kotlin.math.min
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -122,9 +123,12 @@ import xyz.t3500000.tether.look.Ask
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Below
 import xyz.t3500000.tether.look.ChatDivider
+import xyz.t3500000.tether.look.Climb
 import xyz.t3500000.tether.look.Count
 import xyz.t3500000.tether.look.Glide
 import xyz.t3500000.tether.look.Ground
+import xyz.t3500000.tether.look.Hops
+import xyz.t3500000.tether.look.HopsAir
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
@@ -134,14 +138,18 @@ import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.LocalPageNow
 import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.MainButton
+import xyz.t3500000.tether.look.QUICK
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Ringed
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Strand
+import xyz.t3500000.tether.look.Written
+import xyz.t3500000.tether.look.climbs
 import xyz.t3500000.tether.look.liftedBy
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.over
 import xyz.t3500000.tether.look.same
 import xyz.t3500000.tether.look.staysPut
 import xyz.t3500000.tether.look.title
@@ -288,6 +296,12 @@ internal fun Chat(
         }
     }
     val list = rememberLazyListState()
+    val climb = remember(conversationId) { Climb(list, scope) }
+    val written = remember(conversationId) { Written() }
+    /** What you've said here, but isn't stored yet. */
+    var coming by remember(conversationId) { mutableStateOf(emptyList<Message>()) }
+    /** Something couldn't be sent: is it in the chat all the same? */
+    val again = remember(conversationId) { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     /** The message just jumped to from a reply, outlined for a moment. */
     var highlighted by remember { mutableStateOf<String?>(null) }
 
@@ -400,12 +414,14 @@ internal fun Chat(
             val many = limit
             val shown = messages
             val new = newFrom
-            val (loaded, newest) = withContext(Dispatchers.IO) {
+            val said = coming
+            val (loaded, stored, all) = withContext(Dispatchers.IO) {
                 runCatching {
                     client.conversation(conversationId).let { conversation ->
-                        val newest = client.messages(conversation.id, null, many).asReversed().keeping(shown) { it.id }
-                        made.next(newest, new, many)
-                        conversation to newest
+                        val stored = client.messages(conversation.id, null, many).asReversed().keeping(shown) { it.id }
+                        val all = stored.under(said)
+                        made.next(all, new, many)
+                        Triple(conversation, stored, all)
                     }
                 }.getOrNull()
             } ?: return
@@ -415,8 +431,14 @@ internal fun Chat(
                 return tether.goOnIn(loaded.id, conversationId)
             }
             page?.rest()
+            // More may have been said meanwhile.
+            val newest = if (coming === said) all else stored.under(coming)
+            coming = coming.filter { one -> stored.none { it.id == one.id } }
             // Before they're in the list: several at once push it well up.
-            if (opened && !away && newest.isNotEmpty() && newest.first().id != messages.firstOrNull()?.id) following = true
+            if (opened && newest.isNotEmpty() && newest.first().id != messages.firstOrNull()?.id) {
+                if (newest.first().outgoing) onItsWay = false
+                if (!away && !climb.begin()) following = true
+            }
             conversation = loaded
             messages = newest
             asked = many
@@ -428,7 +450,7 @@ internal fun Chat(
             tether.events.collect { if (it is Event.Typing && it.conversationId == conversationId) typing = client.typing(conversationId) }
         }
         // Once for all that came in meanwhile, and first for what did before anybody listened.
-        tether.events.onSubscription { emit(Event.ConversationsChanged) }.filter { event ->
+        val news = tether.events.onSubscription { emit(Event.ConversationsChanged) }.filter { event ->
             when (event) {
                 is Event.Message -> event.message.conversationId == conversationId
                 is Event.MessageChanged -> event.conversationId == conversationId
@@ -436,7 +458,8 @@ internal fun Chat(
                 is Event.ConversationsChanged -> true
                 else -> false
             }
-        }.conflate().collect { reload() }
+        }
+        merge(news, again).conflate().collect { reload() }
     }
     // The rest once the page has come in, so that nothing gets in its way.
     LaunchedEffect(conversationId) {
@@ -515,6 +538,35 @@ internal fun Chat(
     }
     LaunchedEffect(editing != null) {
         if (editing != null) list.interactionSource.interactions.collect { if (it is DragInteraction.Start) returns = false }
+    }
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) climb.grabbed() }
+    }
+    /** Your own message is there at once, and its words fly there from where you've written them. It has yet to be stored. */
+    fun say(text: String, answered: Message?, words: Hops.Start?, quote: Hops.Start?) {
+        val message = saying(text, conversationId, client.account(), messages.firstOrNull(), answered)
+        val ends = climb.ends(with(density) { 30.dp.toPx() })
+        val climbs = climb.begin()
+        if (climbs && ends && words != null && !isHigh(text)) {
+            climb.hops.start(message.id, words, (quote ?: words).takeIf { answered != null })
+        } else if (!Looks.still) {
+            words?.before?.let(climb::fade)
+        }
+        coming = listOf(message) + coming
+        newFrom = null
+        messages = listOf(message) + messages
+        scope.launch {
+            try {
+                client.sendReply(conversationId, text, answered?.id, message.id)
+            } catch (stopped: CancellationException) {
+                throw stopped
+            } catch (failure: Exception) {
+                // If it has been stored all the same it's in the chat as "Not sent", to try again there.
+                coming = coming.filter { it.id != message.id }
+                again.tryEmit(Unit)
+                error = failure.message
+            }
+        }
     }
     // Any of its messages, however far back: what's between is loaded.
     val inCall = tether.calls.activeOrJustLeft.collectAsStateWithLifecycle(remember { tether.calls.active.value }).value?.callId
@@ -663,6 +715,7 @@ internal fun Chat(
                 SignButton("Video Call", Sign.Video, room = 44.dp, tint = hue.soft) { onCall(true) }
             }
         }
+        Box(Modifier.fillMaxSize()) {
         // The line and what's beside it, and you at its end, are as far from a camera at the side.
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         OfflineBar(tether)
@@ -676,7 +729,7 @@ internal fun Chat(
         val now = same(RowsNow(group, me, ids, active, inCall))
         val placed = remember(conversationId) { arrayOf(opening == null) }
         LazyColumn(
-            Modifier.fillMaxWidth().higher(HIDDEN) { high ->
+            Modifier.fillMaxWidth().climbs(climb, rows, HIDDEN) { high ->
                 if (!placed[0]) opening?.let { openAt(it, high) }
                 placed[0] = true
             },
@@ -688,13 +741,13 @@ internal fun Chat(
                 val message = row.message
                 val oldest = index == rows.lastIndex
                 // A picture covers the end of the line that comes down to it.
-                val below = remember { Below() }
-                val places = if (changing || editing != null) null else placing
+                val below = remember { Below { climb.about }.also { climb.rows[row.id] = it } }
+                val places = if (changing || editing != null || climb.goes) null else placing
                 Column(Modifier.zIndex(-index.toFloat()).animateItem(fadeInSpec = null, placementSpec = places).liftedBy(below).staysPut { opens }) {
                     if (row.marked) {
                         ChatDivider(
                             if (row.day) dayName(context, message.sentAt) else null, row.new,
-                            if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername), row.beadAt, oldest,
+                            if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername), row.beadAt, oldest, Modifier.over(below),
                         )
                     }
                     MessageRow(
@@ -706,9 +759,11 @@ internal fun Chat(
                         fresh = remember { message.sentAt > cameIn && came.add(row.id) },
                         oldest = oldest,
                         below = below,
+                        hop = climb.hops[row.id],
                         actions = actions,
                     )
-                    if (index == 0) WhoTypes(tether, typing, ids)
+                    // They stay where they are while the chat goes up.
+                    if (index == 0) WhoTypes(tether, typing, ids, Modifier.graphicsLayer { translationY = -climb.under })
                 }
             }
         }
@@ -723,11 +778,7 @@ internal fun Chat(
         val missed = if (away) messages.takeWhile { it.id != lastSeen }.count { !it.outgoing } else 0
         // Not over the button that saves what's changed.
         Down(away && editing == null, missed, Modifier.align(Alignment.BottomEnd)) {
-            scope.launch {
-                // From far up, most of the way at once.
-                if (list.firstVisibleItemIndex > 30) list.scrollToItem(15)
-                list.animateScrollToItem(0)
-            }
+            scope.launch { list.glideDown() }
         }
         }
         when (current?.state) {
@@ -752,6 +803,8 @@ internal fun Chat(
                 replies = replies,
                 onLeft = { if (editing == null) wrote = it },
                 waits = { onItsWay },
+                written = written,
+                climb = climb,
                 onCancelReply = { replyingTo = null },
                 onEditLast = {
                     messages.firstOrNull { editable(it) }?.let { wrote = true; edit(it) }
@@ -793,7 +846,9 @@ internal fun Chat(
                 onFile = { pickFile.launch("*/*") },
                 onSend = {
                     val text = field.text.trim().toString()
-                    onItsWay = text.isNotEmpty() || picks.ready.isNotEmpty()
+                    // As a file it takes a little longer, and looks another way.
+                    val long = text.toByteArray().size > MOST
+                    onItsWay = long || picks.ready.isNotEmpty()
                     if (picks.ready.isNotEmpty()) {
                         // What's written goes with them, as their caption.
                         val picked = picks.take()
@@ -801,7 +856,16 @@ internal fun Chat(
                         val reply = answered()
                         keepDraft()
                         sendOutgoing(picked, text, reply)
-                    } else if (text.isNotEmpty()) {
+                    } else if (text.isNotEmpty() && !long) {
+                        val answering = replyingTo
+                        val large = fewEmoji(text)
+                        val words = written.words(climb.hops.air, plain = !large && plain(text, names.people), large = large)
+                        val quote = answering?.let { written.answered(climb.hops.air) }
+                        field.clearText()
+                        replyingTo = null
+                        keepDraft()
+                        say(text, answering, words, quote)
+                    } else if (long) {
                         field.clearText()
                         val reply = answered()
                         keepDraft()
@@ -817,6 +881,8 @@ internal fun Chat(
                 },
             )
         }
+        }
+        HopsAir(climb.hops, Modifier.matchParentSize())
         }
     }
     }
@@ -919,35 +985,38 @@ private val HIDDEN = 40.dp
 /** As low as the box can be that a message is changed in, with its buttons. */
 private val BOX = 88.dp
 
-/** `before`: what's to be done just before the list is laid out, which is that high. */
-private fun Modifier.higher(by: Dp, before: (Int) -> Unit) = layout { measurable, constraints ->
-    before(constraints.maxHeight)
-    val more = by.roundToPx()
-    val high = constraints.maxHeight + more
-    val placeable = measurable.measure(constraints.copy(minHeight = high, maxHeight = high))
-    layout(placeable.width, constraints.maxHeight) { placeable.place(0, -more) }
-}
-
-/** Down to what just came in, gently, and from where the list stands however long it took to lay that out. */
+/**
+ * Down to the newest message, gently, from where the list stands. How far that is, it learns on the way there. From
+ * far up it leaves most of it out just when it's fastest, which nobody sees.
+ */
 private suspend fun LazyListState.glideDown() {
+    if (!canScrollBackward) return
     if (Looks.still) return scrollToItem(0)
-    if (firstVisibleItemIndex > 4) return animateScrollToItem(0)
-    scroll {
-        val glide = Glide(0f)
-        var before = withFrameNanos { it }
-        while (canScrollBackward) {
+    val high = layoutInfo.viewportSize.height
+    val most = high * 2.5f
+    val glide = Glide(0f)
+    var before = withFrameNanos { it }
+    fun row() = layoutInfo.visibleItemsInfo.let { shown -> shown.sumOf { it.size }.toFloat() / max(shown.size, 1) }
+    suspend fun go(far: Float) = scroll {
+        var gone = 0f
+        while (canScrollBackward && gone < far) {
             val now = withFrameNanos { it }
-            val time = (now - before) / 1e9f
-            before = now
-            // How high the next row is, it's only known once a little of it shows.
-            val shown = firstVisibleItemScrollOffset
-            val rows = layoutInfo.visibleItemsInfo
-            val left = if (shown == 0) 0f else shown + firstVisibleItemIndex * rows.sumOf { it.size }.toFloat() / rows.size
+            val left = min(firstVisibleItemScrollOffset + firstVisibleItemIndex * row(), most)
             glide.away = left
-            glide.step(PULL, time)
-            if (scrollBy(-max(left - glide.away, 1f)) == 0f) break
+            // Not past it, when that's nearer than it seemed.
+            glide.speed = max(glide.speed, -Climb.QUICK * left)
+            glide.step(Climb.QUICK, (now - before) / 1e9f)
+            before = now
+            val step = max(left - glide.away, 1f)
+            gone += step
+            if (scrollBy(-step) == 0f) break
         }
     }
+    if (firstVisibleItemIndex * row() > most * 2) {
+        go(most / 4)
+        scrollToItem((glide.away / min(row(), high / 8f)).toInt())
+    }
+    go(Float.MAX_VALUE)
 }
 
 /**
@@ -967,7 +1036,7 @@ private suspend fun LazyListState.keepInView(key: Any, hidden: Int) {
         val under = -row.offset.toFloat()
         if (under > 0) {
             glide.away = under
-            glide.step(PULL, time)
+            glide.step(QUICK, time)
             scrollBy(-max(under - glide.away, 1f))
         } else {
             val over = min(row.offset + row.size - (layoutInfo.viewportEndOffset - hidden), row.offset)
@@ -979,17 +1048,14 @@ private suspend fun LazyListState.keepInView(key: Any, hidden: Int) {
 /** How rows go to their new places. */
 private val placing = spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold)
 
-/** As quickly as where you write gets lower meanwhile, and as rows go to their new places. */
-private const val PULL = 20f
-
 /** Under the newest message, where there's always room: whoever is writing just now is on the line. */
 @Composable
-private fun WhoTypes(tether: Tether, typing: List<String>, ids: Map<String, String>) {
+private fun WhoTypes(tether: Tether, typing: List<String>, ids: Map<String, String>, modifier: Modifier) {
     // Still there to fade out.
     var kept by remember { mutableStateOf(typing) }
     if (typing.isNotEmpty()) kept = typing
     // Under the name it says so too, also for screen readers.
-    Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true).clearAndSetSemantics {}) {
+    Box(modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true).clearAndSetSemantics {}) {
         androidx.compose.animation.AnimatedVisibility(typing.isNotEmpty(), enter = fadeIn(), exit = fadeOut()) {
             val first = kept.firstOrNull() ?: return@AnimatedVisibility
             Row(Modifier.height(Strand.END.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1060,6 +1126,9 @@ private const val PAGE = 300u
 
 /** How long after a chat has come in everything else is done, in milliseconds. */
 private const val AFTER = 250L
+
+/** So many bytes fit into one message, or nearly. */
+private const val MOST = 60_000
 
 /** How long to wait for a message that was sent to be in the chat. It usually takes a twentieth of a second. */
 private const val PATIENCE = 500L

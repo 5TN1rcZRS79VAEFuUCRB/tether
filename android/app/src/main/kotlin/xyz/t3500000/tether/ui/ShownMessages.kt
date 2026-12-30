@@ -2,9 +2,13 @@ package xyz.t3500000.tether.ui
 
 import java.time.Instant
 import java.time.ZoneId
+import java.util.UUID
+import xyz.t3500000.tether.core.Account
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
+import xyz.t3500000.tether.core.MessageStatus
+import xyz.t3500000.tether.core.Quote
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.Tie
 
@@ -55,6 +59,27 @@ internal data class ShownMessage(
 
 /** Nobody said it. */
 internal val Message.happened get() = body is MessageBody.Notice || body is MessageBody.Call
+
+/** Your own, as it'll be there once it's stored. */
+internal fun saying(text: String, chat: String, you: Account, last: Message?, answered: Message?, now: Long = System.currentTimeMillis()) = Message(
+    id = UUID.randomUUID().toString().replace("-", ""), conversationId = chat, senderUserId = you.userId, senderUsername = you.username,
+    outgoing = true, sentAt = now, receivedAt = maxOf(now, (last?.receivedAt ?: 0) + 1), body = MessageBody.Text(text, answered?.id),
+    preview = text, status = MessageStatus.SENDING, edited = false, reactions = emptyList(), seenBy = 0u, readers = emptyList(),
+    reply = answered?.let {
+        val picture = (it.body as? MessageBody.Attachment)?.attachment?.takeIf { file -> file.mime.startsWith("image/") }
+        Quote(it.id, if (it.outgoing) "You" else it.senderUsername, it.preview, picture)
+    },
+    link = null, uploaded = null,
+)
+
+/** What you've said, but isn't stored yet, is there all the same. All with the newest first. */
+internal fun List<Message>.under(coming: List<Message>): List<Message> {
+    val missing = coming.filter { one -> none { it.id == one.id } }
+    return if (missing.isEmpty()) this else missing + this
+}
+
+/** More than so many lines are laid out anew, but don't move. */
+internal fun isHigh(text: String): Boolean = text.lineSequence().sumOf { 1 + it.length / 45 } > 30
 
 /** The rows for these messages, both with the newest first. `all`: there's nothing before them. */
 internal fun shownMessages(messages: List<Message>, newFrom: String?, all: Boolean): List<ShownMessage> {
