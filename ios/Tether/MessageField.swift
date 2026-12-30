@@ -73,6 +73,9 @@ final class Writing {
         }
     }
 
+    /// The words aren't shown any more, whatever becomes of what's around them.
+    func vanish() { view.alpha = 0 }
+
     /// At once, or as soon as the box is there.
     func focus() {
         if view.window == nil { view.wanted = true } else { view.becomeFirstResponder() }
@@ -275,8 +278,12 @@ final class GrowingTextView: UITextView {
     /// All that's written shows, or will once the box is high enough. It stays where it is until then, rather than being
     /// scrolled to the cursor and back.
     private var fits = true
-    /// How many lines are the most it shows at once.
+    /// How many lines are the most it shows at once,
     private let lines: CGFloat
+    /// and what's between two of them.
+    private let apart: CGFloat
+    /// It still has to go to the end of what there is to change.
+    private var starts = false
     /// To be written in as soon as it's there.
     fileprivate var wanted = false
 
@@ -331,7 +338,7 @@ final class GrowingTextView: UITextView {
 
     /// To change a message that's been sent, the lines are as far apart as they are in the chat.
     init(changing sent: String?) {
-        lines = sent == nil ? 6 : 10
+        (lines, apart) = sent == nil ? (6, 0) : (10, 3.5)
         super.init(frame: .zero, textContainer: nil)
         font = .look(16)
         textColor = Tone.ink.ui
@@ -343,11 +350,12 @@ final class GrowingTextView: UITextView {
         accessibilityIdentifier = sent == nil ? "message" : "edit message"
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         guard let sent else { return }
-        let apart = NSMutableParagraphStyle()
-        apart.lineSpacing = 3.5
-        typingAttributes = [.font: UIFont.look(16), .foregroundColor: Tone.ink.ui, .paragraphStyle: apart]
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = apart
+        typingAttributes = [.font: UIFont.look(16), .foregroundColor: Tone.ink.ui, .paragraphStyle: style]
         attributedText = NSAttributedString(string: sent, attributes: typingAttributes)
         selectedRange = NSRange(location: (sent as NSString).length, length: 0)
+        starts = true
     }
 
     @available(*, unavailable)
@@ -356,7 +364,7 @@ final class GrowingTextView: UITextView {
     func height(for width: CGFloat) -> CGFloat {
         let line = font?.lineHeight ?? 20
         if let known, known.wide == width, known.line == line { return known.high }
-        let most = (line * lines + textContainerInset.top + textContainerInset.bottom).rounded(.up)
+        let most = ((line + apart) * lines + textContainerInset.top + textContainerInset.bottom).rounded(.up)
         let all = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up)
         fits = all <= most
         known = (width, line, min(all, most))
@@ -381,6 +389,15 @@ final class GrowingTextView: UITextView {
     override func layoutSubviews() {
         super.layoutSubviews()
         if bounds.width != given.wide { given = (bounds.width, height(for: bounds.width)) }
+        guard starts, bounds.width > 0, bounds.height > 0 else { return }
+        starts = false
+        guard !fits else { return }
+        // How high lines are that haven't been shown yet is only guessed, so the cursor would be somewhere else. And the
+        // keyboard may be coming: that isn't to let all of them run past.
+        UIView.performWithoutAnimation {
+            if let all = textLayoutManager { all.ensureLayout(for: all.documentRange) }
+            scrollRangeToVisible(selectedRange)
+        }
     }
 
     override var contentOffset: CGPoint {

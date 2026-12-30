@@ -231,14 +231,16 @@ struct Count: View {
 struct Field: ViewModifier {
     var ground: Color = .higher
     var focused = false
+    /// The box itself, around what's in it.
+    var shown = true
 
     func body(content: Content) -> some View {
         content
             .textFieldStyle(.plain)
             .padding(.horizontal, 14)
             .frame(minHeight: 44)
-            .background(ground, in: .rect(cornerRadius: 11))
-            .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.highest, lineWidth: focused ? 1.5 : 0) }
+            .background { RoundedRectangle(cornerRadius: 11).fill(ground).opacity(shown ? 1 : 0) }
+            .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.highest, lineWidth: focused ? 1.5 : 0).opacity(shown ? 1 : 0) }
     }
 }
 

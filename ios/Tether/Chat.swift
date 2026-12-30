@@ -28,6 +28,10 @@ struct ChatView: View {
     @State private var editing: Message?
     /// Where something was being written when that began.
     @State private var wrote: GrowingTextView?
+    /// What's written in its box.
+    @State private var changed: Writing?
+    /// What it's to say. Its box goes once it does: before, its old words would come up for a moment.
+    @State private var saving: (id: String, text: String)?
     /// To delete for everyone, once that's been confirmed: a message, or all of an album.
     @State private var deleting: [Message] = []
     @State private var forwarding: Forwarded?
@@ -94,7 +98,7 @@ struct ChatView: View {
             .zIndex(1)
             list
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { place.willBe($0) }
-                .overlay(alignment: .bottomTrailing) { DownButton(messages: messages, place: place) }
+                .overlay(alignment: .bottomTrailing) { DownButton(messages: messages, place: place, changing: editing != nil) }
                 .overlay { if messages.isEmpty, conversation?.state == .active { hello } }
                 .saying($said)
             // Down to the end of the screen, under the keyboard too.
@@ -102,8 +106,6 @@ struct ChatView: View {
         }
         .background { Color.ground.ignoresSafeArea() }
         .opening(opened)
-        // The message being changed comes into view, so its box can take the cursor.
-        .onChange(of: editing?.id) { if let id = editing?.id { place.show(id) } }
         // In another time zone, other messages are the first of their day.
         .onChange(of: Today.shared.began) { refresh() }
         .task(id: goTo) {
@@ -395,6 +397,7 @@ struct ChatView: View {
         looker.show = { sight in withTransaction(.still) { viewing = sight } }
         actions.quote = { quoted in Task { await show(quoted) } }
         actions.react = { react($0, $1) }
+        actions.changes = { changed = $0 }
         actions.save = { save($0, $1) }
         actions.cancel = { change(nil) }
         actions.act = { action, shown in
@@ -418,7 +421,12 @@ struct ChatView: View {
             replyingTo = message
         case .edit:
             replyingTo = nil
-            change(message)
+            guard message.isHigh else { return change(message) }
+            // First the menu puts it back in its place, all of it. If that were a lot lower by then, it would fly past it.
+            Task {
+                try? await Task.sleep(for: .milliseconds(350))
+                if let message = messages.first(where: { $0.id == message.id }), message.editable { change(message) }
+            }
         case .join, .callBack:
             if let conversation, case .call(let callId, let video, _, _, _) = message.body {
                 let joins = action == .join
@@ -497,24 +505,37 @@ struct ChatView: View {
 
     /// Change that message, or no more.
     private func change(_ message: Message?) {
+        // As it was, and as it'll be.
+        let high = [message, editing, messages.first { $0.id == editing?.id }].contains { $0?.isHigh == true }
         if message != nil {
             if editing == nil { wrote = UIResponder.first as? GrowingTextView }
         } else {
             // First of all this: once its box has gone, the keyboard is gone too, without sliding out.
             if let wrote { wrote.becomeFirstResponder() } else { UIResponder.first?.resignFirstResponder() }
             wrote = nil
+            changed?.vanish()
+            changed = nil
         }
-        withAnimation(.snappy(duration: 0.25)) { editing = message }
+        saving = nil
+        // A very high one gets its box, and gets rid of it, at once: all its lines would only rush past.
+        withAnimation(high ? nil : .snappy(duration: 0.25)) { editing = message }
     }
 
     private func save(_ message: Message, _ text: String) {
-        change(nil)
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text != message.preview(full: true) else { return }
+        guard !text.isEmpty, text != message.preview(full: true) else { return change(nil) }
+        saving = (message.id, text)
         Task {
             do { try await client.editMessage(conversationId: id, messageId: message.id, text: text) } catch {
+                // It stays in its box.
+                saving = nil
                 self.error = error.text
             }
+        }
+        Task {
+            // It usually takes a twentieth of a second.
+            try? await Task.sleep(for: .milliseconds(500))
+            if saving?.id == message.id { change(nil) }
         }
     }
 
@@ -632,6 +653,7 @@ struct ChatView: View {
                     (conversation, messages, asked) = (loaded.0, loaded.1, most)
                     self.rows = rows
                 }
+                if let saving, messages.contains(where: { $0.id == saving.id && $0.preview(full: true) == saving.text }) { change(nil) }
             }
         }
         // Nothing waits for that: on a bad connection it takes a while.
@@ -644,6 +666,8 @@ struct ChatView: View {
 private struct DownButton: View {
     let messages: [Message]
     let place: ListPlace
+    /// A message is being changed: this would lie over the button that saves that.
+    let changing: Bool
     /// The newest one that showed.
     @State private var seen: String?
     @Environment(\.mine) private var mine
@@ -656,7 +680,7 @@ private struct DownButton: View {
     var body: some View {
         let missed = missed
         let shows = place.atEnd
-        let wanted = place.away || !shows && missed > 0
+        let wanted = !changing && (place.away || !shows && missed > 0)
         ZStack {
             // Something that's always there, for what follows to hold on to.
             Color.clear.frame(width: 0, height: 0)
@@ -720,6 +744,12 @@ extension Message: Identifiable {
     var editable: Bool {
         guard outgoing, status != .failed, case .text = body else { return false }
         return true
+    }
+
+    /// Higher than the display, more or less: a line has room for about 45 letters.
+    var isHigh: Bool {
+        guard case .text(let text, _) = body else { return false }
+        return text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + 1 + $1.utf8.count / 45 } > 30
     }
 
     func preview(full: Bool) -> String {
@@ -875,6 +905,7 @@ final class RowActions {
     var quote: (String) -> Void = { _ in }
     var react: (Message, String?) -> Void = { _, _ in }
     var act: (MessageRow.Action, ShownMessage) -> Void = { _, _ in }
+    var changes: (Writing) -> Void = { _ in }
     var save: (Message, String) -> Void = { _, _ in }
     var cancel: () -> Void = {}
 }
@@ -1057,6 +1088,8 @@ struct MessageRow: View {
         // The first of a run says when already.
         .onTapGesture { if !heading { withAnimation(.snappy(duration: 0.2)) { timed.toggle() } } }
         .contextMenu { menu }
+        // The menu that's closing follows what it was for. When that's suddenly a lot lower, it's not to fly there.
+        .id(editing && message.isHigh)
         .modifier(PullToReply(pulled: $pulled, enabled: answerable && !editing) { onAction(.reply) })
         .overlay { strand(from: heading ? Strand.faceAt - 14 : 0, half: heading ? Strand.face / 2 : 0) }
         .overlay(alignment: .topLeading) { if message.reply != nil, !heading { QuoteHook(hue: hue, right: shown.tie.right) } }
@@ -1073,9 +1106,10 @@ struct MessageRow: View {
     private var content: some View {
         switch message.body {
         case .text(let text, _) where editing:
-            EditBox(original: text, onSave: { actions.save(message, $0) }, onCancel: { actions.cancel() })
+            EditBox(original: text, onAppear: actions.changes, onSave: { actions.save(message, $0) }, onCancel: { actions.cancel() })
+                .transition(AroundWords())
         case .text(let text, _):
-            if text.isFewEmoji { Text(text).font(.system(size: 40)) } else { FormattedText(text) }
+            if text.isFewEmoji { Text(text).font(.system(size: 40)) } else { FormattedText(text).transition(AroundWords.outOfIt) }
             if let link = message.link { LinkCard(client: client, link: link) }
         case .attachment where album != nil:
             AlbumView(client: client, members: album ?? [])
@@ -2211,14 +2245,36 @@ private struct PickedView: View {
     }
 }
 
+/// The box that a message is changed in comes and goes around its words: they glide between their place in the chat and
+/// that in the box, and are only there once at any time.
+private struct AroundWords: Transition {
+    /// How much further in and down they are in the box.
+    static let inset: CGFloat = 14
+    /// For those in the chat.
+    static let outOfIt = AnyTransition.asymmetric(insertion: .offset(x: inset, y: inset), removal: .identity)
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        // On its way out nothing in it is drawn anew: its words were made invisible before.
+        content.environment(\.comes, phase == .willAppear).opacity(phase == .didDisappear ? 0 : 1)
+    }
+}
+
+extension EnvironmentValues {
+    /// Whether that box is only about to be there.
+    @Entry var comes = false
+}
+
 /// Changing a message where it is. On a keyboard, Return saves,
 /// Shift+Return starts a new line and Escape puts it back.
 private struct EditBox: View {
+    let onAppear: (Writing) -> Void
     let onSave: (String) -> Void
     let onCancel: () -> Void
     @State private var draft: Writing
+    @Environment(\.comes) private var comes
 
-    init(original: String, onSave: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+    init(original: String, onAppear: @escaping (Writing) -> Void, onSave: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+        self.onAppear = onAppear
         self.onSave = onSave
         self.onCancel = onCancel
         _draft = State(initialValue: Writing(changing: original))
@@ -2227,16 +2283,21 @@ private struct EditBox: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             MessageField(draft: draft, turn: draft.turn, onEdit: {}, onReturn: save, onEscape: onCancel)
+                .offset(comes ? CGSize(width: -AroundWords.inset, height: -AroundWords.inset) : .zero)
                 // It has that much beside the text itself.
                 .padding(.horizontal, -4)
-                .modifier(Field(ground: .up, focused: draft.writing))
+                .modifier(Field(ground: .up, focused: draft.writing, shown: !comes))
             HStack(spacing: 8) {
                 Button("Cancel", action: onCancel).buttonStyle(.quiet(small: true))
                 Button("Save", action: save).buttonStyle(.tinted(small: true))
             }
+            .opacity(comes ? 0 : 1)
         }
         .padding(.vertical, 4)
-        .onAppear { draft.focus() }
+        .onAppear {
+            onAppear(draft)
+            draft.focus()
+        }
     }
 
     private func save() { onSave(draft.finish()) }
