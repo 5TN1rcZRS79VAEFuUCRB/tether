@@ -371,7 +371,7 @@ final class AppModel {
         _ = pictureVersion
         guard let id, let client else { return nil }
         if let known = pictures[id] { return known }
-        let image = (try? client.picture(id: id)).flatMap { $0 }.flatMap(UIImage.init(data:))
+        let image = (try? client.picture(id: id)).flatMap { $0 }.flatMap(face)
         pictures.updateValue(image, forKey: id)
         return image
     }
@@ -382,10 +382,7 @@ final class AppModel {
         guard let client, !new.isEmpty else { return }
         let version = pictureVersion
         let read = try? await offMain {
-            new.map { id in
-                let image = (try? client.picture(id: id)).flatMap { $0 }.flatMap(UIImage.init(data:))
-                return (id, image?.preparingForDisplay() ?? image)
-            }
+            new.map { id in (id, (try? client.picture(id: id)).flatMap { $0 }.flatMap(face)) }
         }
         // One of them may have changed meanwhile.
         guard let read, version == pictureVersion, self.client === client else { return }
@@ -394,6 +391,18 @@ final class AppModel {
 
     /// The same by their name, of somebody you have a chat with.
     func picture(named name: String) -> UIImage? { picture(ids[name]) }
+}
+
+/// Somebody's picture the way a display takes it. One that isn't, like a PNG with a palette, would be converted anew
+/// whenever it's drawn after a pause, and hold up everything that moves just then.
+func face(_ data: Data) -> UIImage? {
+    guard let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
+    let scale = min(512 / max(image.size.width, image.size.height), 1)
+    let size = CGSize(width: max((image.size.width * scale).rounded(), 1), height: max((image.size.height * scale).rounded(), 1))
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    format.preferredRange = .standard
+    return UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
 }
 
 private final class Listener: EventListener {
