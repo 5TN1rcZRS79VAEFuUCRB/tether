@@ -143,6 +143,9 @@ class Tether(private val app: Application) {
     /** Who's on the line over the chats, by their ids. */
     var mates = emptyList<String>()
 
+    /** Whether the recovery key is on, as the server said last. Null if it hasn't been asked yet. */
+    var recoveryOn: Boolean? = null
+
     /** Read them again, and give whoever is new, or has a new picture, their colour. */
     suspend fun readChats() {
         val client = clientState.value ?: return
@@ -496,6 +499,7 @@ class Tether(private val app: Application) {
         signedOut.value = false
         chats.value = null
         mates = emptyList()
+        recoveryOn = null
         me.value = null
         Hues.forget()
         drafts.value = emptyMap()

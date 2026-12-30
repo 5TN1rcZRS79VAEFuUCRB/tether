@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -192,7 +193,7 @@ private fun AboutYou(tether: Tether, client: TetherClient, onBlocked: () -> Unit
         RowButton("Invite a Friend", Sign.UserRoundPlus) { Files.invite(context, client) }
         RowButton("Blocked People", Sign.Ban, goes = true, onClick = onBlocked)
     }
-    RecoveryKey(client)
+    RecoveryKey(tether, client)
     Bunch("About") {
         RowButton("Privacy Policy", leaves = true) { runCatching { uris.openUri(PRIVACY) } }
         RowButton("Terms of Use", leaves = true) { runCatching { uris.openUri(TERMS) } }
@@ -324,10 +325,10 @@ private fun DeleteAccount(tether: Tether, username: String, onDone: () -> Unit) 
 
 /** The recovery key: set one up, replace it, or turn it off. */
 @Composable
-private fun RecoveryKey(client: TetherClient) {
+private fun RecoveryKey(tether: Tether, client: TetherClient) {
     val scope = rememberCoroutineScope()
-    // Null while checking.
-    var on by remember { mutableStateOf<Boolean?>(null) }
+    // Null while checking for the first time.
+    var on by remember { mutableStateOf(tether.recoveryOn) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var key by remember { mutableStateOf<String?>(null) }
@@ -335,6 +336,7 @@ private fun RecoveryKey(client: TetherClient) {
     var turningOff by remember { mutableStateOf(false) }
     LaunchedEffect(client) {
         runCatching { client.recoveryEnabled() }.onSuccess { on = it }.onFailure { error = "Couldn't check whether it's on: ${it.message}" }
+        snapshotFlow { on }.collect { tether.recoveryOn = it }
     }
     fun run(failure: String, work: suspend () -> Unit) {
         busy = true
