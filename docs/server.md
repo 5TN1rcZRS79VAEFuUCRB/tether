@@ -58,6 +58,8 @@ tether-cli --data alice dm bob
 tether-cli --data alice send bob hello
 tether-cli --data bob read alice
 tether-cli --data bob username bobby   # a new username, once a week at most
+tether-cli --data bob recovery-key     # a key that brings his account back
+tether-cli --server http://127.0.0.1:8095 --data new restore bobby   # reads that key; his other devices are signed out
 ```
 
 ### Bots
