@@ -1,6 +1,6 @@
 name: iOS
 
-# Every push: does it build, and can someone sign up and chat? The full tests
+# Every push: does it build, and can someone sign up and chat? All the tests
 # take half an hour, so they run by hand before a release to TestFlight:
 #   gh workflow run ios.yml --ref main -f full=true
 on:
@@ -36,16 +36,53 @@ permissions:
   contents: read
 
 jobs:
-  # Each on a Mac of its own, at the same time.
-  app:
-    strategy:
-      # One run then tells about them all.
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(inputs.full && '["iPhone", "iPad", "release"]' || '["quick"]') }}
-    name: ${{ matrix.part }}
+  # On a Mac mini of our own: on an iPhone, or for everything on an iPhone and an
+  # iPad with each iOS it has simulators for.
+  tests:
+    if: github.event_name != 'pull_request'
+    runs-on: tether-mac
+    timeout-minutes: 120
+    steps:
+      # What was built the last time stays there.
+      - uses: actions/checkout@v5
+        with:
+          clean: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      # But not for all the tests, nor with another Xcode or LiveKit (the build
+      # fails with it then), and not for ever.
+      - name: Clear what was built
+        run: |
+          with=$(xcodebuild -version; grep exactVersion ios/project.yml)
+          if [ "$FULL" = true ] || [ "$with" != "$(cat ios/build/with.txt 2> /dev/null)" ]; then rm -rf ios/build; fi
+          if [ "$(du -sm target 2> /dev/null | cut -f 1)" -gt 20000 ] 2> /dev/null; then rm -rf target; fi
+          mkdir -p ios/build
+          echo "$with" > ios/build/with.txt
+        env:
+          FULL: ${{ inputs.full }}
+      # Two at once, or swipes get lost. The lock is for whoever tests on that Mac by hand.
+      - name: Test in simulators
+        run: |
+          if [ -n "$ONLY" ]; then set -- "iPhone 27"; fi
+          lockf -k /Users/Shared/tether-tests.lock caffeinate -i ios/everywhere.sh "$@"
+        env:
+          JOBS: 3
+          CARGO_INCREMENTAL: 0
+          ONLY: ${{ inputs.only || !inputs.full && 'TetherTests TetherUITests/ChatTests/testQuickly' || '' }}
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: ios-screenshots
+          path: ios/build/screenshots
+          if-no-files-found: ignore
+
+  # What goes to TestFlight and the App Store. On GitHub's Mac, as ours has an Xcode that's newer than what
+  # the app was tried with on real phones.
+  release:
+    if: inputs.full
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -64,7 +101,6 @@ jobs:
           key: ios-core-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/**', 'ffi/**', 'proto/**', 'ios/core.sh') }}
       - if: steps.core.outputs.cache-hit != 'true'
         run: sh ios/core.sh
-      # Now, so a failing test doesn't cost the next run a rebuild.
       - if: steps.core.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -72,55 +108,48 @@ jobs:
             ios/build/TetherCore.xcframework
             ios/build/bindings
           key: ${{ steps.core.outputs.cache-primary-key }}
-      - run: brew install xcodegen ${{ matrix.part != 'release' && 'livekit' || '' }}
+      - run: brew install xcodegen
       - run: xcodegen --spec ios/project.yml
       - name: Build for iPhones, unsigned
-        if: matrix.part == 'release'
         run: >
           xcodebuild build -project ios/Tether.xcodeproj -scheme Tether -configuration Release
           -destination generic/platform=iOS -derivedDataPath ios/build/derived CODE_SIGNING_ALLOWED=NO
           CURRENT_PROJECT_VERSION=${{ github.run_number }} -quiet
       # Signed and sent to TestFlight from our own machine.
-      - if: matrix.part == 'release'
-        run: tar -czf ios/build/Tether-unsigned.tgz -C ios/build/derived/Build/Products/Release-iphoneos Tether.app
+      - run: tar -czf ios/build/Tether-unsigned.tgz -C ios/build/derived/Build/Products/Release-iphoneos Tether.app
       - uses: actions/upload-artifact@v5
-        if: matrix.part == 'release'
         with:
           name: ios-unsigned
           path: ios/build/Tether-unsigned.tgz
-      # The packages (LiveKit), built once. Not for the full tests: those
-      # build everything afresh. What was built with another LiveKit is no use:
-      # the build fails with it.
-      - id: livekit
-        run: |
-          echo "version=$(sed -n 's/^ *exactVersion: *//p' ios/project.yml)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        id: packages
-        if: matrix.part == 'quick'
+
+  # Pull requests, which anyone can open, stay on GitHub's Macs.
+  pull-request:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          path: ios/build/derived
-          key: ios-livekit-${{ steps.livekit.outputs.version }}-${{ hashFiles('ios/project.yml') }}
-          restore-keys: ios-livekit-${{ steps.livekit.outputs.version }}-
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - run: sh ios/core.sh
+      - run: brew install xcodegen livekit
+      - run: xcodegen --spec ios/project.yml
       - name: Test on a simulator
-        if: matrix.part != 'release'
-        run: bash ios/test.sh ${{ matrix.part == 'iPad' && 'iPad' || 'iPhone' }}
+        run: bash ios/test.sh iPhone
         env:
-          ONLY: ${{ inputs.only || matrix.part == 'quick' && 'TetherTests TetherUITests/ChatTests/testQuickly' || '' }}
-      - uses: actions/cache/save@v4
-        if: ${{ !cancelled() && matrix.part == 'quick' && steps.packages.outputs.cache-hit != 'true' }}
-        with:
-          path: ios/build/derived
-          key: ${{ steps.packages.outputs.cache-primary-key }}
+          ONLY: TetherTests TetherUITests/ChatTests/testQuickly
       - name: Collect the screenshots
-        if: always() && matrix.part != 'release'
+        if: always()
         run: >
           mkdir -p ios/build/screenshots;
           for result in ios/build/*.xcresult; do
           xcrun xcresulttool export attachments --path "$result" --output-path ios/build/screenshots/$(basename "$result" .xcresult) || true;
           done
       - uses: actions/upload-artifact@v5
-        if: always() && matrix.part != 'release'
+        if: always()
         with:
-          name: ios-screenshots-${{ matrix.part }}
+          name: ios-screenshots
           path: ios/build/screenshots
           if-no-files-found: ignore

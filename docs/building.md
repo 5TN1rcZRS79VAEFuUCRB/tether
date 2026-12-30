@@ -247,8 +247,9 @@ on each version of iOS it has simulators for: `ios/everywhere.sh`.
 
 CI builds it on every push to main and checks signing up, chatting and calls on
 an iPhone simulator. Before a release, `gh workflow run ios.yml -f full=true`
-runs every test on an iPhone and an iPad and builds the app for real devices
-(unsigned); `ios/testflight.py RUN_ID --upload` signs that build and sends it
+runs every test on an iPhone and an iPad, on the last two versions of iOS, and
+builds the app for real devices (unsigned);
+`ios/testflight.py RUN_ID --upload` signs that build and sends it
 to TestFlight, with keys that stay off GitHub, and
 `ios/appstore.py VERSION NOTES.md` sends it on to App Store review, with new
 pictures if they're given. Calls ring through CallKit, and notifications come
@@ -277,8 +278,9 @@ miss a change to a group, and checks that everyone ends up with the same
 chats. `CHAOS_SEED=7` has it do others,
 `CHAOS_STEPS=500` more of them.
 
-CI builds pushes to `main` on the project's own server: Linux and Android
-jobs on runners labelled `tether-arch`, and the Windows build in a Windows
-VM (`tether-win`) that is started for the one job and thrown away after.
-Pull requests, which anyone can open, build on GitHub's machines, as do the
-iPhone builds.
+CI builds pushes to `main` on the project's own machines: Linux and Android
+jobs on runners labelled `tether-arch`, the Windows build in a Windows VM
+(`tether-win`) that is started for the one job and thrown away after, and the
+iPhone tests on a Mac mini (`tether-mac`), which also takes runs started by
+hand. Pull requests, which anyone can open, build on GitHub's machines, as does
+the iPhone build that goes to Apple.
