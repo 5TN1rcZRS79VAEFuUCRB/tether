@@ -55,8 +55,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -136,6 +139,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     private val activeState = MutableStateFlow<Call?>(null)
     val ringing: StateFlow<Ringing?> = ringingState
     val active: StateFlow<Call?> = activeState
+
+    /** That one, or for a moment the one you've just left: its chat doesn't know at once what became of it, and would ask you to join. */
+    val activeOrJustLeft: Flow<Call?> = active.lingering()
 
     private var ringtone: Ringtone? = null
     private var ringTimeout: Job? = null
@@ -1174,4 +1180,12 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         call.since.value?.let { "Call ended · ${clock(SystemClock.elapsedRealtime() - it)}" } ?: "Call ended."
 
     private fun toast(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
+}
+
+/** What's there, and what was last for a [moment] longer once nothing is. */
+internal fun <T : Any> Flow<T?>.lingering(moment: Long = 500): Flow<T?> = channelFlow {
+    collectLatest { now ->
+        if (now == null) delay(moment)
+        send(now)
+    }
 }

@@ -462,7 +462,7 @@ internal fun Chat(
         if (index >= 0) list.animateScrollToItem(index)
     }
     // Any of its messages, however far back: what's between is loaded.
-    val inCall = tether.calls.active.collectAsStateWithLifecycle().value?.callId
+    val inCall = tether.calls.activeOrJustLeft.collectAsStateWithLifecycle(remember { tether.calls.active.value }).value?.callId
     suspend fun show(id: String) {
         if (messages.none { it.id == id }) {
             val depth = withContext(Dispatchers.IO) { runCatching { client.depth(conversationId, id) }.getOrNull() }

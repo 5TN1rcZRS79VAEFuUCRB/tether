@@ -167,7 +167,7 @@ fun Conversations(
     val chats by tether.chats.whileOpen()
     var typing by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     val drafts by tether.drafts.whileOpen()
-    val call by tether.calls.active.collectAsStateWithLifecycle()
+    val call by tether.calls.activeOrJustLeft.collectAsStateWithLifecycle(remember { tether.calls.active.value })
     var search by rememberSaveable { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     /** How high the place with your name is, at the bottom. The keyboard comes up over it. */
