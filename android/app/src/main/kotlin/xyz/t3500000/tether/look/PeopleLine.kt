@@ -67,6 +67,8 @@ fun PeopleLine(mates: List<Mate>, modifier: Modifier = Modifier, waits: () -> Bo
                     seats.firstOrNull()?.let { Line.End(Offset(-12f, it.at.y), null) },
                     seats.lastOrNull()?.let { Line.End(Offset(wide.value + 12, it.at.y), null) },
                     calm = still,
+                    // They come with the page, if that's coming.
+                    there = waits(),
                 )
                 for (mate in mates) line.setLoud(mate.id, if (mate.typing) 0.5f else 0f)
                 motion.wake()

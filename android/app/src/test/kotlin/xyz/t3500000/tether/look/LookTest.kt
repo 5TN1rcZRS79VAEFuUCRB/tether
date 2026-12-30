@@ -127,6 +127,21 @@ class LookTest {
         }
     }
 
+    /** When the whole page with the line comes, everybody's on it already. */
+    @Test
+    fun whoComesWithThePageIsThereAtOnce() {
+        val people = listOf(100f, 300f, 500f).mapIndexed { at, x -> Line.Tied("$at") to Line.Seat(Offset(x, 100f), 90f) }
+        fun line(there: Boolean) = Line(thick = 5f, slack = 1.1f).apply { set(Size(600f, 200f), people.take(2), there = there) }
+        assertEquals("one after the other", 0f, line(there = false).knot("1")!!.scale)
+        val line = line(there = true)
+        assertEquals(1f, line.knot("1")!!.scale)
+        val hanging = line.points(0, 40)
+        line.run(5.0)
+        hanging.zip(line.points(0, 40)) { before, after -> assertNear(before, after) }
+        line.set(Size(600f, 200f), people, there = true)
+        assertEquals("whoever comes later grows", 0f, line.knot("2")!!.scale)
+    }
+
     /** Whoever stays keeps their place on the way to the new one; whoever's new begins small. */
     @Test
     fun peopleComeAndGo() {

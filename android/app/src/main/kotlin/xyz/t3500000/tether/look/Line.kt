@@ -116,9 +116,9 @@ class Line(
     /**
      * Everybody who should be on it, in their order, where they belong, and
      * where the line comes from and goes on to. With `calm` they're there at
-     * once.
+     * once. With `there` those of the first time are.
      */
-    fun set(size: Size, people: List<Pair<Tied, Seat>>, start: End? = null, end: End? = null, calm: Boolean = false) {
+    fun set(size: Size, people: List<Pair<Tied, Seat>>, start: End? = null, end: End? = null, calm: Boolean = false, there: Boolean = false) {
         this.size = size
         this.calm = calm
         val before = knots.filter { !it.end }.associateByTo(HashMap()) { it.who.id }
@@ -148,7 +148,7 @@ class Line(
             val most = 1 + deepest * deepest / (0.375f * far * far)
             link.rest = far * if (link.turn) 1.25f else min(slack, most)
         }
-        if (calm) settle()
+        if (calm || first && there) settle()
     }
 
     /** Everything is where it belongs, at once. */
