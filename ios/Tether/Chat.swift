@@ -1080,7 +1080,8 @@ struct MessageRow: View {
         if message.edited { notes.append("Edited") }
         switch message.status {
         case .failed: notes.append("Not sent")
-        case _ where sending: if slow { notes.append(progress) }
+        // One that's been waiting says so from the start: nothing moves a moment after its chat has opened.
+        case _ where sending: if slow || Date.now.timeIntervalSince(message.date) > 1.5 { notes.append(progress) }
         case _ where anyUnsent: notes.append("Some not sent")
         // Their pictures on the line say who.
         default: if showSeen, shown.latest.seenBy > 0, seen.isEmpty { notes.append("Seen") }
