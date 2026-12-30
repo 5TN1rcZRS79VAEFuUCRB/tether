@@ -1,7 +1,7 @@
 # Privacy policy
 
 This covers the Tether apps and the Tether server at t.3500000.xyz.
-Last changed: December 24, 2026.
+Last changed: December 29, 2026.
 
 **In short:** your messages, files, pictures and calls are end-to-end
 encrypted, so the server can't read, see or hear them. Tether has no ads,
@@ -29,6 +29,9 @@ devices stay quiet. That's kept in memory only, until you stop. The server
 also remembers, in memory only and for at most three days, which of your
 phones it woke to show a message from which conversation, so that reading
 it on another device can clear that notification.
+
+**Calls in groups:** everybody in the group can see who's in its call. The
+server asks the call relay for that when somebody looks, and doesn't keep it.
 
 **IP addresses:** the server counts sign-ups, device links and account
 recoveries per IP address for up to a day, in memory only. The call relay's
