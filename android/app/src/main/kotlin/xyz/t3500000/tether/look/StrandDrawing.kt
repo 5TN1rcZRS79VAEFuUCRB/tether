@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -35,7 +36,7 @@ private val whole = Stroke(Strand.THICK, cap = StrokeCap.Round)
  * what it has on the line, `half` as high as that and `from` under the row's
  * upper edge, to what's next.
  */
-fun Modifier.strand(
+internal fun Modifier.strand(
     tie: Tie,
     hue: Hue,
     next: Hue,
@@ -43,7 +44,8 @@ fun Modifier.strand(
     half: Float = 0f,
     /** There's no row above it: the line comes down to there from beyond the screen. */
     top: Float? = null,
-): Modifier = drawWithCache {
+    below: Below? = null,
+): Modifier = leans(below, tie, from).drawWithCache {
     val high = size.height / density
     val to = high + tie.below
     val curve = Strand.piece(tie, from, if (half > 0) from + half + 1 else from, high)
@@ -62,6 +64,14 @@ fun Modifier.strand(
     }
 }
 
+/** The list knows how the line goes from when it's laid out: what's beside the list is drawn before it. */
+private fun Modifier.leans(below: Below?, tie: Tie, from: Float) = if (below == null) this else layout { row, room ->
+    val all = row.measure(room)
+    val high = all.height / density
+    below.lean = { up -> Strand.lean(tie, from, high, up) }
+    layout(all.width, all.height) { all.place(0, 0) }
+}
+
 /** From the line to what a message answers, where there's no picture beside it. `right`: the side the line is on here. */
 fun Modifier.hook(hue: Hue, right: Boolean): Modifier = drawWithCache {
     val x = Strand.X + if (right) Strand.ASIDE else -Strand.ASIDE
@@ -75,10 +85,13 @@ fun Modifier.hook(hue: Hue, right: Boolean): Modifier = drawWithCache {
     onDrawBehind { if (Looks.strung) alongside { drawPath(path, hue.line, 0.85f, style) } }
 }
 
-/** Your line, down to your own picture beside where you write. */
-fun Modifier.strandEnd(hue: Hue, above: Float): Modifier = drawBehind {
+/** Your line, down to your own picture beside where you write, from where the chat's comes to it: that can be [lean] aside. */
+internal fun Modifier.strandEnd(hue: Hue, above: Float, lean: (density: Float) -> Float): Modifier = drawBehind {
     if (Looks.strung) alongside {
-        drawLine(hue.line, Offset(Strand.X, 0f), Offset(Strand.X, size.height / density - above), Strand.THICK)
+        val x = Strand.X + lean(density)
+        val end = size.height / density - above
+        if (x == Strand.X) drawLine(hue.line, Offset(x, 0f), Offset(x, end), Strand.THICK)
+        else drawPath(Path().apply { moveTo(x, 0f); cubicTo(x, end / 2, Strand.X, end / 2, Strand.X, end) }, hue.line, style = Stroke(Strand.THICK))
     }
 }
 

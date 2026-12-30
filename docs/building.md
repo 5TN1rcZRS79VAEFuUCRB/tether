@@ -209,6 +209,15 @@ A call comes up over all of that and goes down into its bar (`look/Rise.kt`).
 Whatever takes long in one, like opening the microphone or leaving, is done
 beside the main thread, which couldn't draw meanwhile.
 
+When something new is said, a chat's list isn't scrolled. It's at its end at
+once, only drawn lower down, and climbs from there (`look/Climb.kt`), so nothing
+is laid out while it moves. What you've written and the files you've picked fly
+from the message box to their places meanwhile, by the same clock
+(`look/Hops.kt`): copies that lie over the page until the chat shows its own.
+What gets higher or lower, like the message box, does so gently
+(`look/Eased.kt`, `look/AroundWords.kt`). With Android's animations off none of
+this is even begun.
+
 Android compiles an app's code by and by, most of it only in a night on the
 charger, and until then everything moves in jerks. What's compiled from the
 start is in `app/src/main/baseline-prof.txt`. Tether hands Android that list

@@ -74,6 +74,13 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
         set()
     }
 
+    /** What was waiting to go there doesn't. */
+    fun giveUp() {
+        if (hops.waiting == null) return
+        hops.giveUp()
+        if (!Looks.still) set()
+    }
+
     /** The new ones aren't there yet. */
     val about get() = from != null
 
@@ -84,14 +91,24 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
     fun ends(near: Float) = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset + under < near
 
     /**
-     * Something new will be at its end in the next picture. Not with a finger
-     * on it, nor when that's far down: then it doesn't go up by itself.
+     * Something new will be at its end in the next picture: does it go up by itself? Not with a finger on it, nor when
+     * that's far down. If nothing is to move it's up there at once.
      */
     fun begin(): Boolean {
-        if (Looks.still || list.isScrollInProgress || list.firstVisibleItemIndex > FAR || laid == null) return false
-        if (from == null) from = tops().toMap()
+        if (list.isScrollInProgress || list.firstVisibleItemIndex > FAR || laid == null) return false
+        if (!Looks.still) {
+            if (from == null) from = tops().toMap()
+            set()
+        }
         list.requestScrollToItem(0)
-        set()
+        return true
+    }
+
+    /** These are laid out now, but nothing that was there before: what's new is higher than the list. So that much more of it is needed. */
+    fun needs(rows: Any, high: Int): Boolean {
+        val before = from ?: return false
+        if (rows === laid || before.isEmpty() || over + high > MOST * high || climbed(before, tops()) != Float.MAX_VALUE) return false
+        over += high
         return true
     }
 
@@ -109,7 +126,7 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
         val now = tops()
         // With nothing there before, all of it comes in, but for a day over it: so whose words they are goes along with them.
         val up = if (before.isEmpty()) now.lastOrNull()?.let { it.second + name } ?: 0f else climbed(before, now)
-        way.away += up.coerceIn(-high.toFloat(), high.toFloat())
+        way.away += up.coerceIn(-high.toFloat(), MOST * high.toFloat())
         under = way.away
         whole = max(whole, under)
         over = max(over, ceil(under).toInt())
@@ -132,6 +149,15 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
         under = way.away
     }
 
+    /** How far aside the line through the chat is where it comes out from under the list, in dp. */
+    fun lean(density: Float): Float {
+        if (under <= 0f) return 0f
+        val shown = Snapshot.withoutReadObservation { list.layoutInfo }
+        val end = under + shown.viewportStartOffset
+        val row = shown.visibleItemsInfo.firstOrNull { it.offset + it.size > end } ?: return 0f
+        return rows[row.key]?.lean?.invoke((end - row.offset) / density) ?: 0f
+    }
+
     /** How far the words of each row are from the list's lower end, from the newest one on. */
     private fun tops(): List<Pair<Any, Float>> = Snapshot.withoutReadObservation {
         list.layoutInfo.visibleItemsInfo.map { it.key to (it.offset + it.size - (rows[it.key]?.over ?: 0)).toFloat() }
@@ -150,7 +176,7 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
                     way.speed = 0f
                 }
                 under = way.away
-                if (whole > 0) aside = max(aside - passed / 0.08f, (0.1f - under / whole) / 0.08f).coerceIn(0f, 1f)
+                if (whole > 0) aside = aside(aside, passed, under / whole)
                 val hop = hops.step(QUICK, passed)
                 waits() || hop || under != 0f
             }
@@ -172,9 +198,16 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
         /** More gently than everything else, as this is what one looks at: after half a second it's there. */
         const val QUICK = 12.57f
 
+        /** It goes up by no more than so many times as much as there is to see. */
+        private const val MOST = 2
+
         /** From more rows up it isn't a step any more. */
         private const val FAR = 3
         private const val PATIENCE = 30
+
+        /** How much there still is to see of what's under the newest message: it's gone at once, and comes back over the last of the way. */
+        fun aside(now: Float, passed: Float, left: Float) = max(now - passed / FADES, (0.1f - left) / FADES).coerceIn(0f, 1f)
+        private const val FADES = 0.08f
 
         /**
          * How far everything has gone up between those two: by as much as the newest that was there [before] and is [now].
@@ -205,8 +238,9 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
 internal fun Modifier.climbs(climb: Climb, rows: Any, hidden: Dp, before: (Int) -> Unit) = layout { list, room ->
     before(room.maxHeight)
     fun all() = (room.maxHeight + hidden.roundToPx() + climb.over).let { list.measure(room.copy(minHeight = it, maxHeight = it)) }
-    val were = climb.over
     var all = all()
+    while (climb.needs(rows, room.maxHeight)) all = all()
+    val were = climb.over
     if (climb.sets(rows, room.maxHeight, Strand.FACE_AT.dp.toPx())) {
         if (climb.over != were) all = all()
         climb.parts()

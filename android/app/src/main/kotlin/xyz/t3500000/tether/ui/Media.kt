@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -99,11 +100,14 @@ import xyz.t3500000.tether.core.TextBlock
 import xyz.t3500000.tether.core.TextSpan
 import xyz.t3500000.tether.core.formatText
 import xyz.t3500000.tether.firstFrame
+import xyz.t3500000.tether.look.Hops
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.LocalOrigins
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.Written
+import xyz.t3500000.tether.look.leaving
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.origin
 import xyz.t3500000.tether.look.written
@@ -171,6 +175,11 @@ private val shown = object : LruCache<String, ImageBitmap>((Runtime.getRuntime()
 
 /** The sharpest copy of a picture, or of a video's first frame, that's at hand. */
 internal fun atHand(attachment: Attachment): ImageBitmap? = shown.get(attachment.fileId) ?: small.get(attachment.fileId)
+
+/** It's shown as this, which is at hand, and needn't be read. */
+internal fun showAs(attachment: Attachment, picture: ImageBitmap) {
+    if (shown.get(attachment.fileId) == null) shown.put(attachment.fileId, picture)
+}
 
 /** What's being made ready to be shown, before anything asks for it. */
 private val coming = HashMap<String, Deferred<ImageBitmap?>>()
@@ -544,28 +553,39 @@ private val linkWords = look(13.5)
 /** How large what's picked is shown above the box. */
 internal const val PICKED = 72
 
-/** What's picked to send, waiting above the box: tap one to see it, or × to take it out. */
+/** What's picked to send, waiting above the box: tap one to see it, or × to take it out. Once it's sent it flies to the chat from here. */
 @Composable
-fun PickedRow(picks: Picks, onLook: (Outgoing) -> Unit) {
-    LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(picks.ready) { item ->
-            Box(Modifier.size(PICKED.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up).clickable { onLook(item) }, Alignment.Center) {
-                val preview = item.preview
-                if (preview != null) {
-                    Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    if (item.mime.startsWith("video/")) Icon(Sign.Play, "Video", tint = Color.White, across = 24.dp)
-                } else {
-                    Column(Modifier.padding(4.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
-                        Icon(Sign.FileText, null, tint = LocalMine.current.line, across = 20.dp)
-                        // As small as it must be here, whatever size text has.
-                        val small = with(LocalDensity.current) { 11.dp.toSp() }
-                        Text(
-                            item.name, color = Shade.dim, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            style = look(11.0).copy(fontSize = small, lineHeight = small * 1.2f),
-                        )
+internal fun PickedRow(picks: Picks, written: Written, onLook: (Outgoing) -> Unit) {
+    LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Hops.BESIDE.dp)) {
+        items(picks.leaving + picks.ready, key = { it.file.path }) { item ->
+            val tile = remember { Hops.Tile(item.preview) }
+            DisposableEffect(tile) {
+                written.tiles[item] = tile
+                onDispose { written.tiles.remove(item, tile) }
+            }
+            Box(Modifier.size(PICKED.dp)) {
+                Box(
+                    Modifier.fillMaxSize().leaving(tile, gone = item in picks.leaving).clip(RoundedCornerShape(11.dp)).background(Shade.up)
+                        .clickable { onLook(item) },
+                    Alignment.Center,
+                ) {
+                    val preview = item.preview
+                    if (preview != null) {
+                        Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        if (item.mime.startsWith("video/")) Icon(Sign.Play, "Video", tint = Color.White, across = 24.dp)
+                    } else {
+                        Column(Modifier.padding(4.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
+                            Icon(Sign.FileText, null, tint = LocalMine.current.line, across = 20.dp)
+                            // As small as it must be here, whatever size text has.
+                            val small = with(LocalDensity.current) { 11.dp.toSp() }
+                            Text(
+                                item.name, color = Shade.dim, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                style = look(11.0).copy(fontSize = small, lineHeight = small * 1.2f),
+                            )
+                        }
                     }
                 }
-                TakeOut("Remove ${item.name}", Modifier.align(Alignment.TopEnd)) { picks.remove(item) }
+                if (item !in picks.leaving) TakeOut("Remove ${item.name}", Modifier.align(Alignment.TopEnd)) { picks.remove(item) }
             }
         }
         items(picks.preparing) { item ->

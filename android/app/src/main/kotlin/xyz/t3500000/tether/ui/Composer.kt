@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -171,6 +172,7 @@ internal fun Composer(
         snapshotFlow { window.isWindowFocused }.collect { here -> if (!here) left(writing && ime.getBottom(density) > 0) }
     }
     val draft = field.text.toString()
+    if (draft.isNotEmpty()) SideEffect { climb.hops.overwritten() }
     /** The microphone button is held down. Let go early, or slid up, it records by itself. */
     var held by remember { mutableStateOf(false) }
     var slid by remember { mutableFloatStateOf(0f) }
@@ -183,14 +185,14 @@ internal fun Composer(
         }
     }
     Column(
-        Modifier.fillMaxWidth().besideTheEdges().then(if (begun) Modifier.strandEnd(mine, 13f + YOU / 2) else Modifier)
+        Modifier.fillMaxWidth().besideTheEdges().then(if (begun) Modifier.strandEnd(mine, 13f + YOU / 2, climb::lean) else Modifier)
             .padding(end = 10.dp, top = 4.dp, bottom = 8.dp),
     ) {
         val beside = Modifier.padding(start = Strand.WORDS.dp, bottom = 6.dp)
         OutFromBehind(replyingTo, waits(), climb.goes) { Answering(client, it, written, beside, onCancelReply) }
         OutFromBehind(error) { Text(it, beside.semantics { liveRegion = LiveRegionMode.Polite }, Shade.bad, style = errorWords) }
         OutFromBehind(picks.takeIf { recorder == null && it.any }, waits(), climb.goes) {
-            Box(beside.height(PICKED.dp)) { PickedRow(it, onLook) }
+            Box(beside.height(PICKED.dp)) { PickedRow(it, written, onLook) }
         }
         Mentions(tether, field, if (recorder == null) people else emptyList(), beside)
         Row(verticalAlignment = Alignment.Bottom) {

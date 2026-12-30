@@ -200,7 +200,7 @@ internal fun MessageRow(
     val line = Modifier.strand(
         // Behind what fades in on it there's no hole.
         shown.tie, hue, shown.tie.next?.let(Hues::of) ?: mine, shown.beadAt, if (fresh) 0f else shown.beadHalf,
-        (shown.beadAt - shown.beadHalf).takeIf { oldest && !shown.marked },
+        (shown.beadAt - shown.beadHalf).takeIf { oldest && !shown.marked }, below,
     )
     when (val body = message.body) {
         is MessageBody.Notice -> Happened(line, fresh, { Box(Modifier.size(9.dp).background(hue.line, CircleShape)) }) {
@@ -451,10 +451,10 @@ private fun Said(
                                 }
                             }
                         }
-                        is MessageBody.Attachment if shown.album != null -> AlbumView(client, shown.album, actions.save, ::openMenu)
+                        is MessageBody.Attachment if shown.album != null -> AlbumView(client, shown.album, hop, actions.save, ::openMenu)
                         is MessageBody.Attachment ->
                             if (body.attachment.voice) Box(held) { VoiceMessage(client, body.attachment) }
-                            else AttachmentView(client, message, body.attachment, { actions.save(listOf(body.attachment)) }, ::openMenu)
+                            else AttachmentView(client, message, body.attachment, hop, { actions.save(listOf(body.attachment)) }, ::openMenu)
                         is MessageBody.Deleted -> Text(
                             if (shown.deleted > 1) "${shown.deleted} messages deleted" else "Message deleted",
                             color = Shade.faint, style = deletedWords,

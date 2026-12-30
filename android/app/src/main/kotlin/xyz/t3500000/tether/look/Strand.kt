@@ -65,6 +65,9 @@ object Strand {
         }
         return whole.under(start)
     }
+
+    /** How far aside it is beside that row, so far over its lower end. */
+    fun lean(tie: Tie, from: Float, high: Float, up: Float) = piece(tie, from, from, high).under(high - up).a.x - X
 }
 
 /** How the line goes on from one row of a chat to the next. */

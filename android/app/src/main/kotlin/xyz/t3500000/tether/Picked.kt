@@ -83,6 +83,10 @@ class Picks(private val context: Context, private val scope: CoroutineScope) {
         private set
     var error by mutableStateOf<String?>(null)
     val any get() = ready.isNotEmpty() || preparing.isNotEmpty()
+
+    /** Sent a moment ago: they set out for the chat from where they were. */
+    var leaving by mutableStateOf<List<Outgoing>>(emptyList())
+        private set
     private val inTurn = Mutex()
 
     fun add(uris: List<Uri>) = uris.forEach { uri -> prepare { item -> Picked.take(context, uri) { item.part = it } } }
@@ -102,8 +106,22 @@ class Picks(private val context: Context, private val scope: CoroutineScope) {
 
     /** They're on their way now. */
     fun take(): List<Outgoing> = ready.also {
+        leaving = ready
         ready = emptyList()
         error = null
+    }
+
+    /** They're gone from here. */
+    fun left() {
+        leaving = emptyList()
+    }
+
+    /** They couldn't go, so they're here again, unless some of them have gone. */
+    fun giveBack(those: List<Outgoing>): Boolean {
+        if (those.any { !it.file.exists() }) return false
+        leaving = emptyList()
+        ready = those + ready
+        return true
     }
 
     fun clear() {
@@ -113,6 +131,7 @@ class Picks(private val context: Context, private val scope: CoroutineScope) {
 
     private fun prepare(get: suspend (Preparing) -> Outgoing) {
         val item = Preparing()
+        left()
         preparing = preparing + item
         error = null
         item.job = scope.launch {

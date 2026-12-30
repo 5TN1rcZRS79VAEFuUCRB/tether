@@ -336,6 +336,24 @@ class LookTest {
         }
     }
 
+    /** On its way up a chat is cut off somewhere, and where one writes the line goes on from there. */
+    @Test
+    fun theLineIsAsFarAsideWhereItsCutOff() {
+        for (right in listOf(true, false)) {
+            val side = if (right) 1 else -1
+            val newest = Tie(right = right, below = Strand.END, ends = true)
+            assertEquals("at the end it's upright", 0f, Strand.lean(newest, Strand.FACE_AT, 90f, -Strand.END), 0.01f)
+            val piece = Strand.piece(newest, Strand.FACE_AT, Strand.FACE_AT + 19, 90f)
+            for (part in 0..10) {
+                val spot = piece.at(part / 10f)
+                assertEquals(spot.x - Strand.X, Strand.lean(newest, Strand.FACE_AT, 90f, 90f - spot.y), 0.01f)
+            }
+            assertTrue(side * Strand.lean(newest, Strand.FACE_AT, 90f, 20f) > 1)
+            val between = Tie(first = false, last = false, right = right)
+            assertEquals(side * Strand.ASIDE, Strand.lean(between, 0f, 40f, 15f), 0.001f)
+        }
+    }
+
     /** What's behind a picture isn't drawn, and the rest is where it was. */
     @Test
     fun theLineBeginsUnderAPicture() {

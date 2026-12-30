@@ -37,16 +37,18 @@ import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Hops
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.landing
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.speaker
 
 /** Pictures sent together, one at a time: swipe sideways for the next. Other files are listed under them. */
 @Composable
-internal fun AlbumView(client: TetherClient, members: List<Message>, onSave: (List<Attachment>) -> Unit, onMenu: () -> Unit) {
+internal fun AlbumView(client: TetherClient, members: List<Message>, hop: Hops.Hop?, onSave: (List<Attachment>) -> Unit, onMenu: () -> Unit) {
     val all = members.mapNotNull { message -> (message.body as? MessageBody.Attachment)?.attachment?.let { message to it } }
     val (pictures, others) = all.partition { (_, attachment) -> attachment.viewable }
     val open = LocalViewer.current
@@ -55,8 +57,8 @@ internal fun AlbumView(client: TetherClient, members: List<Message>, onSave: (Li
     val hue = speaker
     Column(Modifier.padding(vertical = 2.dp), Arrangement.spacedBy(6.dp)) {
         if (pictures.isNotEmpty()) {
-            Box(Modifier.clip(RoundedCornerShape(13.dp)).background(Shade.up)) {
-                HorizontalPager(pager, Modifier.size(room), pageSpacing = 8.dp) { page ->
+            Box(Modifier.landing(hop?.pictures).clip(RoundedCornerShape(13.dp)).background(Shade.up)) {
+                HorizontalPager(pager, Modifier.size(room), pageSpacing = Hops.BESIDE.dp) { page ->
                     val (message, shown) = pictures[page]
                     val sight = remember(shown, message) { Sight(shown, message) }
                     val place = "${page + 1} of ${pictures.size}".takeIf { pictures.size > 1 }
@@ -77,14 +79,22 @@ internal fun AlbumView(client: TetherClient, members: List<Message>, onSave: (Li
             }
         }
         others.forEach { (message, attachment) ->
-            AttachmentView(client, message, attachment.copy(caption = null), onSave = { onSave(listOf(attachment)) }, onMenu = onMenu)
+            AttachmentView(client, message, attachment.copy(caption = null), hop, onSave = { onSave(listOf(attachment)) }, onMenu = onMenu)
         }
-        all.mapNotNull { it.second.caption }.forEach { FormattedText(it) }
+        all.mapNotNull { it.second.caption }.forEach { Box(Modifier.landing(hop?.words)) { FormattedText(it) } }
     }
 }
 
 @Composable
-internal fun AttachmentView(client: TetherClient, message: Message, attachment: Attachment, onSave: () -> Unit, onMenu: () -> Unit) {
+internal fun AttachmentView(
+    client: TetherClient,
+    message: Message,
+    attachment: Attachment,
+    /** It's on its way here. */
+    hop: Hops.Hop?,
+    onSave: () -> Unit,
+    onMenu: () -> Unit,
+) {
     val open = LocalViewer.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -106,19 +116,21 @@ internal fun AttachmentView(client: TetherClient, message: Message, attachment: 
         )
     }
     Column(Modifier.padding(vertical = 2.dp), Arrangement.spacedBy(6.dp)) {
-        if (attachment.viewable && attachment.mime.startsWith("video/")) {
-            VideoMessage(client, sight, open, onMenu)
-        } else if (attachment.viewable) {
-            Picture(client, sight, open, onMenu) { card() }
-        } else if (attachment.mime.startsWith("audio/")) {
-            Column {
-                Text(attachment.name, color = Shade.dim, style = sizeWords)
-                VoiceMessage(client, attachment)
+        Box(Modifier.landing(if (attachment.viewable) hop?.pictures else hop?.files?.get(message.id))) {
+            if (attachment.viewable && attachment.mime.startsWith("video/")) {
+                VideoMessage(client, sight, open, onMenu)
+            } else if (attachment.viewable) {
+                Picture(client, sight, open, onMenu) { card() }
+            } else if (attachment.mime.startsWith("audio/")) {
+                Column {
+                    Text(attachment.name, color = Shade.dim, style = sizeWords)
+                    VoiceMessage(client, attachment)
+                }
+            } else {
+                card()
             }
-        } else {
-            card()
         }
-        attachment.caption?.let { FormattedText(it) }
+        attachment.caption?.let { Box(Modifier.landing(hop?.words)) { FormattedText(it) } }
     }
 }
 

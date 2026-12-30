@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -77,7 +76,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -121,7 +119,6 @@ import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.core.pastedAsFile
 import xyz.t3500000.tether.look.Ask
-import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Below
 import xyz.t3500000.tether.look.ChatDivider
 import xyz.t3500000.tether.look.Climb
@@ -237,21 +234,15 @@ internal fun Chat(
         picks.add(shared.files)
     }
     /** The message that what's being sent answers; the next one doesn't. */
-    fun answered(): String? = replyingTo?.id.also { replyingTo = null }
+    fun answered(): Message? = replyingTo.also { replyingTo = null }
 
-    // Sent encrypted, in the order they were picked and shown together; the
-    // caption goes with the last, right under them all.
-    fun sendOutgoing(picked: List<Outgoing>, caption: String, reply: String?) {
-        scope.launch {
-            try {
-                client.sendFiles(conversationId, picked.map(Outgoing::toSend), caption.takeIf { it.isNotEmpty() }, reply)
-            } catch (stopped: CancellationException) {
-                // They go on without this screen.
-                throw stopped
-            } catch (failure: Exception) {
-                error = failure.message ?: "Couldn't send the file."
-            }
-        }
+    /** What couldn't be sent, back where it was written: why it couldn't stands there until it's changed. */
+    var back by remember(conversationId) { mutableStateOf<String?>(null) }
+    fun giveBack(text: String, answered: Message?) {
+        back = listOf(text, field.text).filter { it.isNotBlank() }.joinToString("\n")
+        field.setTextAndPlaceCursorAtEnd(back.orEmpty())
+        if (replyingTo == null) replyingTo = answered
+        keepDraft()
     }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents(), picks::add)
     val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED), picks::add)
@@ -361,7 +352,7 @@ internal fun Chat(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { keepDraft() }
     LaunchedEffect(conversationId) {
         snapshotFlow { field.text.toString() }.drop(1).collect {
-            if (it.isNotEmpty()) { error = null; picks.error = null }
+            if (it.isNotEmpty() && it != back) { error = null; picks.error = null }
             launch { runCatching { client.setTyping(conversationId, it.isNotEmpty()) } }
         }
     }
@@ -375,8 +366,12 @@ internal fun Chat(
     /** Sent, but not among the messages yet. Until then where it was written stays as high as it was: both are one movement. */
     var onItsWay by remember(conversationId) { mutableStateOf(false) }
     LaunchedEffect(onItsWay) {
-        if (onItsWay) delay(PATIENCE)
+        if (onItsWay) delay(if (climb.hops.waiting != null) LONGER else PATIENCE)
         onItsWay = false
+        climb.giveUp()
+        // By then they've come to where they've set out for.
+        delay(1000)
+        picks.left()
     }
     // Well up from the newest message: past a few of them, or half a screen into a tall one.
     val away by remember {
@@ -393,6 +388,25 @@ internal fun Chat(
     fun openAt(opening: Opening, high: Int) {
         if (opening.at == 0) return
         list.requestScrollToItem(opening.at, -(if (opening.found) high / 3 else high - with(density) { 160.dp.roundToPx() }))
+    }
+    /** From so far above the end of the chat what's sent still flies there. */
+    val nearly = with(density) { 30.dp.toPx() }
+
+    /** The files that have been waiting are in the chat now, in that row, and set out for it. */
+    fun setOut(row: ShownMessage, flies: Boolean) {
+        val waiting = climb.hops.waiting ?: return
+        val air = climb.hops.air
+        val files = row.all.mapNotNull { message -> (message.body as? MessageBody.Attachment)?.attachment?.let { message.id to it } }
+        val from = files.associate { (id, file) ->
+            val tile = waiting.tiles[id]
+            tile?.shows?.let { showAs(file, it) }
+            id to tile?.let { air?.let(tile::spot) }
+        }
+        if (!flies || Looks.still || from.values.all { it == null }) return climb.giveUp()
+        climb.hops.waiting = null
+        val (pictures, others) = files.partition { (_, file) -> file.viewable }
+        val alone = buildMap { for ((id) in others) from[id]?.let { put(id, it) } }
+        climb.hops.start(row.id, Hops.Hop(waiting.words, waiting.answered, pictures.map { from[it.first] }, alone))
     }
     LaunchedEffect(conversationId, limit) {
         suspend fun reload() {
@@ -439,8 +453,12 @@ internal fun Chat(
             coming = coming.filter { one -> stored.none { it.id == one.id } }
             // Before they're in the list: several at once push it well up.
             if (opened && newest.isNotEmpty() && newest.first().id != messages.firstOrNull()?.id) {
-                if (newest.first().outgoing) onItsWay = false
-                if (!away && !climb.begin()) following = true
+                val files = newest.takeWhile { it.id != messages.firstOrNull()?.id }.filter { climb.hops.waiting?.tiles?.contains(it.id) == true }
+                if (newest.first().outgoing && (climb.hops.waiting == null || files.isNotEmpty())) onItsWay = false
+                val ends = climb.ends(nearly)
+                val climbs = !away && climb.begin()
+                if (!away && !climbs) following = true
+                if (files.isNotEmpty()) setOut(made.of(newest, newFrom, many).first(), climbs && ends)
                 val from = newest.first().senderUsername
                 typed = newest.first().id.takeIf { typing.singleOrNull() == from }
                 typing = typing - from
@@ -554,15 +572,25 @@ internal fun Chat(
     LaunchedEffect(list) {
         list.interactionSource.interactions.collect { if (it is DragInteraction.Start) climb.grabbed() }
     }
+    /** If it has been stored all the same it's in the chat as "Not sent", to try again there. */
+    suspend fun notSent(id: String, text: String, answered: Message?, failure: Exception) {
+        val stored = withContext(Dispatchers.IO) { runCatching { client.message(conversationId, id) }.getOrNull() }
+        coming = coming.filter { it.id != id }
+        again.tryEmit(Unit)
+        error = failure.message
+        if (stored == null) giveBack(text, answered)
+    }
+
     /** Your own message is there at once, and its words fly there from where you've written them. It has yet to be stored. */
     fun say(text: String, answered: Message?, words: Hops.Start?, quote: Hops.Start?) {
         val message = saying(text, conversationId, tether.me.value ?: client.account(), messages.firstOrNull(), answered)
-        val ends = climb.ends(with(density) { 30.dp.toPx() })
+        val ends = climb.ends(nearly)
         val climbs = climb.begin()
-        if (climbs && ends && words != null && !isHigh(text)) {
-            climb.hops.start(message.id, words, (quote ?: words).takeIf { answered != null })
-        } else if (!Looks.still) {
-            words?.before?.let(climb::fade)
+        when {
+            Looks.still -> {}
+            climbs && ends && words != null && !isHigh(text) ->
+                climb.hops.start(message.id, Hops.Hop(words, (quote ?: words).takeIf { answered != null }))
+            else -> words?.before?.let(climb::fade)
         }
         coming = listOf(message) + coming
         newFrom = null
@@ -573,10 +601,50 @@ internal fun Chat(
             } catch (stopped: CancellationException) {
                 throw stopped
             } catch (failure: Exception) {
-                // If it has been stored all the same it's in the chat as "Not sent", to try again there.
-                coming = coming.filter { it.id != message.id }
-                again.tryEmit(Unit)
-                error = failure.message
+                notSent(message.id, text, answered, failure)
+            }
+        }
+    }
+
+    /** So long that it goes as a file. */
+    fun sendLong(text: String, answered: Message?) {
+        val id = newId()
+        onItsWay = true
+        scope.launch {
+            try {
+                client.sendReply(conversationId, text, answered?.id, id)
+            } catch (stopped: CancellationException) {
+                throw stopped
+            } catch (failure: Exception) {
+                notSent(id, text, answered, failure)
+            }
+        }
+    }
+
+    /**
+     * Files go in the order they were picked, and are shown together. What's written goes with them, as their caption, right
+     * under them all. They're in the chat a moment later, and fly there from where they were picked.
+     */
+    fun sendPicked(text: String, answered: Message?, words: Hops.Start?, quote: Hops.Start?) {
+        val ids = picks.ready.map { newId() }
+        val tiles = ids.zip(picks.ready).mapNotNull { (id, one) -> written.tiles[one]?.let { id to it } }.toMap()
+        climb.giveUp()
+        climb.hops.waiting = Hops.Waiting(tiles, words, quote)
+        onItsWay = true
+        val picked = picks.take()
+        scope.launch {
+            try {
+                client.sendFiles(conversationId, picked.map(Outgoing::toSend), text.takeIf { it.isNotEmpty() }, answered?.id, ids)
+            } catch (stopped: CancellationException) {
+                // They go on without this screen.
+                throw stopped
+            } catch (failure: Exception) {
+                error = failure.message ?: "Couldn't send the file."
+                if (picks.giveBack(picked)) {
+                    climb.hops.waiting = null
+                    onItsWay = false
+                    giveBack(text, answered)
+                }
             }
         }
     }
@@ -754,9 +822,9 @@ internal fun Chat(
                 val oldest = index == rows.lastIndex
                 // A picture covers the end of the line that comes down to it.
                 val below = remember { Below { climb.about }.also { climb.rows[row.id] = it } }
-                val places = if (changing || editing != null || climb.goes) null else placing
+                val places = if (changing || editing != null || climb.goes || Looks.still) null else placing
                 // Not again when it comes back into view.
-                val fresh = remember { message.sentAt > cameIn && came.add(row.id) }
+                val fresh = remember { message.sentAt > cameIn && came.add(row.id) && !Looks.still }
                 Column(
                     Modifier.zIndex(-index.toFloat()).animateItem(fadeInSpec = null, placementSpec = places)
                         // The very first one with its line.
@@ -859,7 +927,7 @@ internal fun Chat(
                         keepDraft()
                         try {
                             val long = recording.milliseconds.toULong()
-                            client.sendVoice(conversationId, recording.bytes, finished!!.mime, long, recording.moments, reply)
+                            client.sendVoice(conversationId, recording.bytes, finished!!.mime, long, recording.moments, reply?.id)
                         } catch (failure: Exception) {
                             error = failure.message
                         }
@@ -878,34 +946,19 @@ internal fun Chat(
                     val text = field.text.trim().toString()
                     // As a file it takes a little longer, and looks another way.
                     val long = text.toByteArray().size > MOST
-                    onItsWay = long || picks.ready.isNotEmpty()
-                    if (picks.ready.isNotEmpty()) {
-                        // What's written goes with them, as their caption.
-                        val picked = picks.take()
+                    val large = fewEmoji(text)
+                    val words = if (text.isEmpty() || long) null
+                    else written.words(climb.hops.air, plain = !large && plain(text, names.people), large = large)
+                    val quote = replyingTo?.let { written.answered(climb.hops.air) }
+                    val picked = picks.ready.isNotEmpty()
+                    if (picked || text.isNotEmpty()) {
+                        val answering = answered()
                         field.clearText()
-                        val reply = answered()
                         keepDraft()
-                        sendOutgoing(picked, text, reply)
-                    } else if (text.isNotEmpty() && !long) {
-                        val answering = replyingTo
-                        val large = fewEmoji(text)
-                        val words = written.words(climb.hops.air, plain = !large && plain(text, names.people), large = large)
-                        val quote = answering?.let { written.answered(climb.hops.air) }
-                        field.clearText()
-                        replyingTo = null
-                        keepDraft()
-                        say(text, answering, words, quote)
-                    } else if (long) {
-                        field.clearText()
-                        val reply = answered()
-                        keepDraft()
-                        scope.launch {
-                            try {
-                                client.sendReply(conversationId, text, reply)
-                            } catch (failure: Exception) {
-                                // It's in the chat as "Not sent", to try again there.
-                                error = failure.message
-                            }
+                        when {
+                            picked -> sendPicked(text, answering, words, quote)
+                            long -> sendLong(text, answering)
+                            else -> say(text, answering, words, quote)
                         }
                     }
                 },
@@ -1151,6 +1204,9 @@ private const val MOST = 60_000
 
 /** How long to wait for a message that was sent to be in the chat. It usually takes a twentieth of a second. */
 private const val PATIENCE = 500L
+
+/** And for files, which are read and encrypted first. */
+private const val LONGER = 3000L
 
 /** At most this many photos and videos in one go. */
 private const val MAX_PICKED = 20

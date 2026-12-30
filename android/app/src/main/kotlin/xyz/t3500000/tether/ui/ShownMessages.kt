@@ -60,9 +60,12 @@ internal data class ShownMessage(
 /** Nobody said it. */
 internal val Message.happened get() = body is MessageBody.Notice || body is MessageBody.Call
 
+/** What a message is known by, before it's stored. */
+internal fun newId() = UUID.randomUUID().toString().replace("-", "")
+
 /** Your own, as it'll be there once it's stored. */
 internal fun saying(text: String, chat: String, you: Account, last: Message?, answered: Message?, now: Long = System.currentTimeMillis()) = Message(
-    id = UUID.randomUUID().toString().replace("-", ""), conversationId = chat, senderUserId = you.userId, senderUsername = you.username,
+    id = newId(), conversationId = chat, senderUserId = you.userId, senderUsername = you.username,
     outgoing = true, sentAt = now, receivedAt = maxOf(now, (last?.receivedAt ?: 0) + 1), body = MessageBody.Text(text, answered?.id),
     preview = text, status = MessageStatus.SENDING, edited = false, reactions = emptyList(), seenBy = 0u, readers = emptyList(),
     reply = answered?.let {

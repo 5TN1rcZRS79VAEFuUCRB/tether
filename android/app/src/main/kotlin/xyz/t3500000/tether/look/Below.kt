@@ -39,6 +39,9 @@ internal class Below(
     /** The message is so many pixels further down than its place, and goes there. */
     var push: ((Float) -> Unit)? = null
 
+    /** How far aside the line beside it is, so far over its lower end, both in dp. */
+    var lean: ((Float) -> Float)? = null
+
     /** How far the message is from where it was a moment ago, laid out anew this wide. */
     fun leap(wide: Int): Int {
         val leap = if (wide == this.wide) high - (was ?: high) else 0

@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xyz.t3500000.tether.core.Account
 import xyz.t3500000.tether.core.Album
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Conversation
@@ -246,5 +247,56 @@ class ShownMessagesTest {
     fun aFileIsNamedByWhatsInIt() {
         val attachment = file(null).attachment.copy(sha256 = byteArrayOf(0, 15, 16, 127, -128, -1))
         assertEquals("000f107f80ff", attachment.fileId)
+    }
+
+    private val you = Account("me's id", "me", "phone", "https://example.org")
+
+    /** It's in the chat before it's stored, and after that only once. */
+    @Test
+    fun whatYouSayIsThereAtOnce() {
+        val last = said("1", "mia", at(12, 0))
+        // The clock here is an hour behind hers.
+        val made = saying("hi there", "chat", you, last, null, now = at(11, 0))
+        assertTrue(made.outgoing)
+        assertEquals("me", made.senderUsername)
+        assertEquals(MessageStatus.SENDING, made.status)
+        assertEquals(MessageBody.Text("hi there", null), made.body)
+        assertTrue("it's the newest one all the same", made.receivedAt > last.receivedAt)
+        assertTrue("the core takes only such ids", Regex("[0-9a-f]{32}").matches(made.id))
+        assertTrue(newId() != newId())
+
+        val shown = listOf(last)
+        assertSame(shown, shown.under(emptyList()))
+        assertEquals(listOf(made, last), shown.under(listOf(made)))
+        val stored = listOf(made.copy(status = MessageStatus.SENT), last)
+        assertSame(stored, stored.under(listOf(made)))
+        // The next one, while the first has just been stored.
+        val next = saying("and more", "chat", you, made, null, now = at(11, 0))
+        assertEquals(listOf(next.id, made.id, last.id), stored.under(listOf(next, made)).map { it.id })
+    }
+
+    @Test
+    fun anAnswerSaysAtOnceWhatItAnswers() {
+        val hers = said("1", "mia")
+        val quote = saying("yes", "chat", you, hers, hers).reply!!
+        assertEquals(listOf("1", "mia", "hello"), listOf(quote.messageId, quote.senderUsername, quote.preview))
+        assertNull(quote.picture)
+        val yours = said("2", "me", body = file(null))
+        val answer = saying("no", "chat", you, yours, yours)
+        assertEquals("2", (answer.body as MessageBody.Text).replyTo)
+        assertEquals("You", answer.reply?.senderUsername)
+        assertEquals("with a small picture of it", (yours.body as MessageBody.Attachment).attachment, answer.reply?.picture)
+        val log = said("3", "mia", body = MessageBody.Attachment((file(null).attachment).apply { mime = "text/plain" }))
+        assertNull("which a log doesn't have", saying("I see", "chat", you, log, log).reply?.picture)
+    }
+
+    /** What's higher than a few screens doesn't fly through them. */
+    @Test
+    fun aVeryLongTextIsHigh() {
+        assertFalse(isHigh("hello"))
+        assertFalse(isHigh("a\n".repeat(29) + "a"))
+        assertTrue(isHigh("a\n".repeat(30) + "a"))
+        assertFalse(isHigh("word ".repeat(200)))
+        assertTrue(isHigh("word ".repeat(300)))
     }
 }
