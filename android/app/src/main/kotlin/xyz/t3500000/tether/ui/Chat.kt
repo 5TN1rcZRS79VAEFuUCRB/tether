@@ -114,6 +114,7 @@ import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.core.pastedAsFile
 import xyz.t3500000.tether.look.Ask
 import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Below
 import xyz.t3500000.tether.look.ChatDivider
 import xyz.t3500000.tether.look.Count
 import xyz.t3500000.tether.look.Ground
@@ -132,6 +133,7 @@ import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Strand
+import xyz.t3500000.tether.look.liftedBy
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.same
 import xyz.t3500000.tether.look.title
@@ -622,7 +624,8 @@ internal fun Chat(
                 val message = row.message
                 val oldest = index == rows.lastIndex
                 // A picture covers the end of the line that comes down to it.
-                Column(Modifier.zIndex(-index.toFloat()).animateItem(fadeInSpec = null)) {
+                val below = remember { Below() }
+                Column(Modifier.zIndex(-index.toFloat()).animateItem(fadeInSpec = null).liftedBy(below)) {
                     if (row.marked) {
                         ChatDivider(
                             if (row.day) dayName(context, message.sentAt) else null, row.new,
@@ -637,6 +640,7 @@ internal fun Chat(
                         // Not again when it comes back into view.
                         fresh = remember { message.sentAt > cameIn && came.add(row.id) },
                         oldest = oldest,
+                        below = below,
                         actions = actions,
                     )
                     if (index == 0) WhoTypes(tether, typing, ids)

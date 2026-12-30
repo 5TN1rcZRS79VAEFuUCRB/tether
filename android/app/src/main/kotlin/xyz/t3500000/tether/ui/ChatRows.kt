@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -90,6 +91,7 @@ import xyz.t3500000.tether.core.Quote
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.About
 import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Below
 import xyz.t3500000.tether.look.Bunch
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
@@ -105,6 +107,7 @@ import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Strand
+import xyz.t3500000.tether.look.below
 import xyz.t3500000.tether.look.hook
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.signOf
@@ -172,6 +175,7 @@ internal fun MessageRow(
     fresh: Boolean,
     /** There's nothing over it in the list. */
     oldest: Boolean,
+    below: Below,
     actions: RowActions,
 ) {
     val mine = LocalMine.current
@@ -186,7 +190,7 @@ internal fun MessageRow(
             Text(body.text, color = Shade.dim, style = happenedWords)
         }
         is MessageBody.Call -> Happened(line, fresh, { CallSign(body, hue) }) { Called(message, body, hue, now, actions) }
-        else -> Said(tether, client, shown, now, hue, line, showSeen, highlighted, editing, fresh, actions)
+        else -> Said(tether, client, shown, now, hue, line, showSeen, highlighted, editing, fresh, below, actions)
     }
 }
 
@@ -236,7 +240,8 @@ private fun Called(message: Message, call: MessageBody.Call, hue: Hue, now: Rows
 @Composable
 private fun Modifier.appearing(fresh: Boolean): Modifier {
     val strong = remember { Animatable(if (fresh) 0f else 1f) }
-    if (strong.value == 1f) return this
+    val there by remember { derivedStateOf { strong.value == 1f } }
+    if (there) return this
     LaunchedEffect(Unit) { strong.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow)) }
     return graphicsLayer { alpha = strong.value }
 }
@@ -285,6 +290,7 @@ private fun Said(
     highlighted: Boolean,
     editing: Boolean,
     fresh: Boolean,
+    below: Below,
     actions: RowActions,
 ) {
     val message = shown.message
@@ -298,6 +304,8 @@ private fun Said(
     }.map { it.id }
     val answerable = now.canAnswer && message.status != MessageStatus.FAILED &&
         (body is MessageBody.Text || body is MessageBody.Attachment)
+    val shownBefore = remember { booleanArrayOf(false) }
+    SideEffect { shownBefore[0] = true }
     var menu by remember { mutableStateOf(false) }
     /** Tapped: when it was sent, which only the first of a run says otherwise. */
     var timed by remember { mutableStateOf(false) }
@@ -371,7 +379,10 @@ private fun Said(
                         is MessageBody.Notice, is MessageBody.Call -> Unit
                     }
                 }
-                if (message.reactions.isNotEmpty()) Reactions(message, now.canAnswer, ::openMenu) { actions.react(message, it) }
+                if (message.reactions.isNotEmpty()) {
+                    val new = Modifier.below(below).appearing(fresh = shownBefore[0])
+                    Reactions(message, now.canAnswer, new, ::openMenu) { actions.react(message, it) }
+                }
                 // Sending usually takes a moment; only say so when it takes longer.
                 var slow by remember { mutableStateOf(false) }
                 LaunchedEffect(sending.isEmpty()) {
@@ -531,9 +542,9 @@ private const val SEEN_SHOWN = 8
 
 /** What the others, and you, think of it. A tap reacts the same, or takes yours back. */
 @Composable
-private fun Reactions(message: Message, canAnswer: Boolean, onMenu: () -> Unit, onReact: (String?) -> Unit) {
+private fun Reactions(message: Message, canAnswer: Boolean, modifier: Modifier, onMenu: () -> Unit, onReact: (String?) -> Unit) {
     val mine = LocalMine.current
-    FlowRow(Modifier.padding(top = 4.dp, bottom = 3.dp), Arrangement.spacedBy(5.dp), Arrangement.spacedBy(5.dp)) {
+    FlowRow(modifier.padding(top = 4.dp, bottom = 3.dp), Arrangement.spacedBy(5.dp), Arrangement.spacedBy(5.dp)) {
         message.reactions.forEach { reaction ->
             Row(
                 Modifier.clip(RoundedCornerShape(9.dp)).background(if (reaction.mine) mine.mine else Shade.up)
