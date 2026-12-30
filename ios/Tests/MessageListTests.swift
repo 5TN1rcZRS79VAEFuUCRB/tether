@@ -208,7 +208,7 @@ final class MessageListTests: XCTestCase {
         XCTAssertLessThan(eyes.hole, 1.5, eyes.worst)
         XCTAssertTrue(isInOrder(chat), "read out in another order than they're shown")
         // UIKit takes what lies outside of the view it's in for out of sight, and nobody gets to hear of it.
-        let holds = try XCTUnwrap(list?.subviews.first)
+        let holds = try XCTUnwrap(holds)
         for row in holds.subviews where !row.isHidden { XCTAssertTrue(holds.bounds.insetBy(dx: -1, dy: -1).contains(row.frame), "\(row.frame) in \(holds.bounds)") }
         XCTAssertEqual(holds.frame, holds.bounds)
     }
@@ -345,10 +345,13 @@ final class MessageListTests: XCTestCase {
         return find(window)
     }
 
+    /// What the rows are in. UIKit puts views of its own into the list too, on iOS 27 before this one.
+    private var holds: UIView? { list?.subviews.first { $0.subviews.contains { $0 is RowHost } } }
+
     /// Whether its rows are one after the other in there too.
     private func isInOrder(_ chat: Chat) -> Bool {
         func id(_ view: UIView) -> String? { (view as? Mark.Spot)?.id ?? view.subviews.lazy.compactMap(id).first }
-        let ids = list?.subviews.first?.subviews.compactMap(id) ?? []
+        let ids = holds?.subviews.compactMap(id) ?? []
         let numbers = ids.compactMap { id in chat.rows.firstIndex { $0.id == id } }
         return numbers.count > 3 && numbers == numbers.sorted()
     }

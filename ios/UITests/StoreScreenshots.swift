@@ -2,7 +2,8 @@ import XCTest
 
 /// The App Store's screenshots, for ios/screenshots.sh, which has the app
 /// linked to the account that design/people/week.py made. Not part of the
-/// usual tests. And if that's asked for, pictures of all kinds of calls.
+/// usual tests. And if that's asked for, pictures of all kinds of calls. They
+/// run in the order of their names: testStoreScreenshots links the account.
 final class StoreScreenshots: XCTestCase {
     private let app = XCUIApplication()
 
@@ -103,7 +104,7 @@ final class StoreScreenshots: XCTestCase {
     }
 
     /// The same of calls in groups, which wait for whoever wants to join: who isn't there can be rung.
-    func testGroupCalls() throws {
+    func testWaitingInGroups() throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["TETHER_LOOK"] != "1", "nobody asked for them")
         let bell = app.buttons["Ring Somebody"]
         call("ring - priya", "Cabin trip", "m-waiting", with: "Call")
