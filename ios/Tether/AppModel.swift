@@ -155,6 +155,19 @@ final class AppModel {
         calls.start(chat, video: video)
     }
 
+    /// Get into the call that somebody started there, from its notification. Tether may have slept since, and the call be
+    /// over: that's found out first, unless it takes long.
+    func join(_ conversation: String) async {
+        await start()
+        guard let client else { return }
+        openRequest = conversation
+        await Notice.within(seconds: 3) { try? await client.sync() }
+        guard let chat = try? client.conversation(conversationId: conversation) else { return }
+        guard let call = chat.call else { return calls.said = "The call is over." }
+        // Only heard: nobody is filmed by surprise.
+        calls.start(chat, callId: call.callId, video: false)
+    }
+
     /// Tell the server where to send pushes.
     func registerPush() {
         guard let client, pushToken != nil || calls.voipToken != nil else { return }

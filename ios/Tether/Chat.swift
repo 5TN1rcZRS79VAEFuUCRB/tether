@@ -296,14 +296,12 @@ struct ChatView: View {
         .accessibilityIdentifier("head")
     }
 
-    /// The newest call here, if others are in it and you aren't: wherever
-    /// you've scrolled to, it can be joined.
+    /// The call here that others are in and you aren't: wherever you've scrolled to, it can be joined. A group's is joined
+    /// with the microphone only, whatever it began as.
     private var going: (callId: String, video: Bool)? {
-        for message in messages.reversed() {
-            guard case .call(let callId, let video, let ended, _, _) = message.body else { continue }
-            return ended || model.calls.active?.callId == callId ? nil : (callId: callId, video: video)
-        }
-        return nil
+        guard let conversation, let callId = conversation.call?.callId, callId != model.calls.active?.callId else { return nil }
+        let filmed = messages.contains { if case .call(callId, true, _, _, _) = $0.body { true } else { false } }
+        return (callId, filmed && conversation.kind == .dm)
     }
 
     /// Under the name: who's typing, or how many are in it.
@@ -386,7 +384,8 @@ struct ChatView: View {
             editing = message
         case .join, .callBack:
             if let conversation, case .call(let callId, let video, _, _, _) = message.body {
-                model.calls.start(conversation, callId: action == .join ? callId : nil, video: video)
+                let joins = action == .join
+                model.calls.start(conversation, callId: joins ? callId : nil, video: video && !(joins && conversation.kind == .group))
             }
         case .select: selecting = message
         case .report:

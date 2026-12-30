@@ -886,8 +886,8 @@ private struct Waiting: View {
         .padding(.horizontal, 28)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityElement(children: .combine)
-        .task(id: mate.away && !still) {
-            guard mate.away, !still else { return }
+        .task(id: mate.rings && !still) {
+            guard mate.rings, !still else { return }
             while (try? await Task.sleep(for: .seconds(1.5))) != nil { pulled += 1 }
         }
     }

@@ -11,6 +11,10 @@ struct CallMate: Identifiable, Equatable {
     let picture: UIImage?
     /// None: they aren't there yet.
     var tile: Tile?
+    /// Without their colours, as they're missing. A group isn't.
+    var pale = false
+    /// It's ringing at the other end, and that pulls at the line.
+    var rings = false
     var you = false
     var muted = false
     /// Hearing nobody. Known only of you.
@@ -26,7 +30,8 @@ struct CallMate: Identifiable, Equatable {
     /// What there's to see of them.
     static func == (a: CallMate, b: CallMate) -> Bool {
         a.id == b.id && a.name == b.name && a.called == b.called && a.hue == b.hue && a.picture === b.picture && a.tile == b.tile
-            && a.you == b.you && a.muted == b.muted && a.deafened == b.deafened && a.sharing == b.sharing && a.said == b.said
+            && a.pale == b.pale && a.rings == b.rings && a.you == b.you && a.muted == b.muted && a.deafened == b.deafened
+            && a.sharing == b.sharing && a.said == b.said
     }
 
     /// For a screen reader.
@@ -55,7 +60,7 @@ struct CallMate: Identifiable, Equatable {
         if found.isEmpty {
             found = [CallMate(
                 id: call.pictureId ?? call.conversationId, name: call.title, called: call.title, hue: Hues.of(call.title),
-                picture: model.picture(call.pictureId), said: call.status
+                picture: model.picture(call.pictureId), pale: call.dm, rings: call.others.map(\.rings) ?? true, said: call.status
             )]
         }
         let account = model.client?.account()
@@ -201,10 +206,9 @@ struct CallLine: View {
                 } else if !awake, voices.hear(call, line.setLoud) { wake() }
             }
         }
-        .task(id: mates.first(where: \.away)?.id) {
-            // It's ringing at the other end.
-            while let away = mates.first(where: \.away), (try? await Task.sleep(for: .seconds(1.5))) != nil {
-                pluck(away, 210)
+        .task(id: mates.first(where: \.rings)?.id) {
+            while let rung = mates.first(where: \.rings), (try? await Task.sleep(for: .seconds(1.5))) != nil {
+                pluck(rung, 210)
             }
         }
     }
@@ -366,8 +370,8 @@ private struct MatePicture: View, Equatable {
             .clipShape(.rect(cornerRadius: Line.corner(size.height)))
         } else {
             Avatar(name: mate.called, size: max(size.width - 2 * ring, 1), picture: mate.picture)
-                .saturation(mate.away ? 0.15 : 1)
-                .opacity(mate.away ? 0.5 : 1)
+                .saturation(mate.pale ? 0.15 : 1)
+                .opacity(mate.pale ? 0.5 : 1)
         }
     }
 

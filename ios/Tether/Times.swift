@@ -88,3 +88,27 @@ extension Date {
         formatted(Today.shared.sameYear(self) ? .dateTime.month(.wide) : .dateTime.month(.wide).year())
     }
 }
+
+/// How long something has been going on by now, to the minute.
+struct Lasting {
+    private let hours, minutes: Int
+
+    init(_ seconds: TimeInterval) {
+        // A clock that ticks once a minute may be a little early.
+        let all = max(0, Int((seconds + 0.5) / 60))
+        (hours, minutes) = (all / 60, all % 60)
+    }
+
+    /// For the list of chats: "now", "4 min", "1 h 5 min".
+    var brief: String {
+        let parts = [hours > 0 ? "\(hours) h" : nil, minutes > 0 ? "\(minutes) min" : nil].compactMap { $0 }
+        return parts.isEmpty ? "now" : parts.joined(separator: " ")
+    }
+
+    /// For VoiceOver: "just now", "for 4 minutes", "for 1 hour 5 minutes".
+    var said: String {
+        func count(_ number: Int, _ what: String) -> String? { number == 0 ? nil : number == 1 ? "1 \(what)" : "\(number) \(what)s" }
+        let parts = [count(hours, "hour"), count(minutes, "minute")].compactMap { $0 }
+        return parts.isEmpty ? "just now" : "for " + parts.joined(separator: " ")
+    }
+}

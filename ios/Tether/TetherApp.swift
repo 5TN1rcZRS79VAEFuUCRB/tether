@@ -74,6 +74,7 @@ struct RootView: View {
             if let call, !call.hidden { CallView(call: call).transition(.move(edge: .bottom)) }
         }
         .animation(.default, value: call?.hidden)
+        .saying($calls.said)
         .foregroundStyle(.ink)
         .font(.look(16))
         .environment(\.mine, mine)

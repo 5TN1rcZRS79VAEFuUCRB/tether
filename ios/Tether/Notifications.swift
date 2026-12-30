@@ -55,10 +55,19 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                 ],
                 intentIdentifiers: []
             ),
+            UNNotificationCategory(
+                identifier: Notice.started,
+                actions: [
+                    UNNotificationAction(
+                        identifier: Self.join, title: "Join", options: .foreground, icon: UNNotificationActionIcon(systemImageName: "phone")
+                    ),
+                ],
+                intentIdentifiers: []
+            ),
         ])
     }
 
-    private nonisolated static let reply = "reply", markRead = "read", callBack = "call"
+    private nonisolated static let reply = "reply", markRead = "read", callBack = "call", join = "join"
 
     func ask() {
         #if DEBUG
@@ -90,9 +99,11 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         guard let client = model.client else { return }
         var announcement = announcement
         var name = Notice.identifier(announcement.conversationId, announcement.id)
-        // Nor into a call: the others would hear it.
-        let sound = !sounded && !isLate && model.calls.active == nil
-        if isLate {
+        // Nor into a call: the others would hear it. And there's no joining another then.
+        let free = model.calls.active == nil
+        let sound = !sounded && !isLate && free
+        // A call is still going on, or there would be nothing to tell.
+        if isLate, !announcement.kind.started {
             let count = (late[announcement.conversationId] ?? 0) + 1
             late[announcement.conversationId] = count
             name = "late-\(announcement.conversationId)"
@@ -100,7 +111,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         }
         then { [center, announcement, name] in
             let photo = await Notice.photo(announcement, client)
-            let content = Notice.content(announcement, client, sound: sound, photo: photo)
+            let content = Notice.content(announcement, client, sound: sound, photo: photo, free: free)
             try? await center.add(UNNotificationRequest(identifier: name, content: content, trigger: nil))
         }
     }
@@ -161,6 +172,23 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         late[conversation] = nil
         then { [center] in await center.remove { Notice.conversation($0) == conversation } }
         count()
+    }
+
+    /// You're in a call there now.
+    func clearCalls(_ conversation: String) {
+        then { [center] in await center.remove { Notice.conversation($0) == conversation && Notice.isCall($0) } }
+    }
+
+    /// A call begins to ring. The notification extension may have heard of it first, and said that it was missed.
+    func clearRing(_ conversation: String) {
+        then { [center] in
+            let old = await center.deliveredNotifications().filter {
+                let content = $0.request.content
+                return Notice.conversation(content) == conversation && Notice.isCall(content) && !Notice.isStarted(content)
+                    && $0.date.timeIntervalSinceNow > -60
+            }
+            if !old.isEmpty { center.removeDeliveredNotifications(withIdentifiers: old.map(\.request.identifier)) }
+        }
     }
 
     /// Read on another device: its notifications here are old news.
@@ -226,6 +254,11 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                 case Self.callBack:
                     Task {
                         await self.model.call(conversation, video: video)
+                        completion()
+                    }
+                case Self.join:
+                    Task {
+                        await self.model.join(conversation)
                         completion()
                     }
                 case UNNotificationDefaultActionIdentifier:

@@ -7,8 +7,8 @@ import UserNotifications
 /// notification extension. What's worth one and what it says is up to the
 /// core; this adds the pictures and the buttons.
 enum Notice {
-    /// Kinds with buttons (see `Notifications`): messages, and missed calls.
-    static let chat = "chat", missed = "missed"
+    /// Kinds with buttons (see `Notifications`): messages, missed calls, and calls to join.
+    static let chat = "chat", missed = "missed", started = "started"
 
     /// Photos larger than this aren't fetched just for a notification: iOS
     /// gives the extension little memory.
@@ -21,10 +21,15 @@ enum Notice {
     static func conversation(_ content: UNNotificationContent) -> String? { content.userInfo["conversation"] as? String }
 
     /// It's gone once there's nothing unread in the chat. Not for reactions
-    /// and what you wrote, which don't count.
+    /// and what you wrote, which don't count, nor when you were rung for a
+    /// call that you may have read about long before.
     static func isUnread(_ content: UNNotificationContent) -> Bool {
-        content.userInfo["reaction"] == nil && content.userInfo["unsent"] == nil
+        content.userInfo["reaction"] == nil && content.userInfo["unsent"] == nil && content.userInfo["rang"] == nil
     }
+
+    /// Somebody called, or started a call for whoever wants to join.
+    static func isCall(_ content: UNNotificationContent) -> Bool { content.userInfo["video"] != nil }
+    static func isStarted(_ content: UNNotificationContent) -> Bool { content.userInfo["started"] != nil }
 
     /// The same as `identifier`, also for those that came as a push, which
     /// iOS gave names of its own.
@@ -33,13 +38,17 @@ enum Notice {
         return identifier(conversation, id)
     }
 
+    /// `free`: not in a call, so that another can be joined.
     static func content(
-        _ announcement: Announcement, _ client: TetherClient, sound: Bool, photo: UNNotificationAttachment? = nil
+        _ announcement: Announcement, _ client: TetherClient, sound: Bool, photo: UNNotificationAttachment? = nil, free: Bool = true
     ) -> UNNotificationContent {
         let hidden = announcement.senderUserId.isEmpty
+        let begun = announcement.kind.started && !hidden
+        let conversation = try? client.conversation(conversationId: announcement.conversationId)
         let content = UNMutableNotificationContent()
-        content.title = announcement.senderUsername
-        content.subtitle = announcement.group ? announcement.title : ""
+        // Who started a call is in its words, so over them it says where.
+        content.title = begun ? announcement.title : announcement.senderUsername
+        content.subtitle = announcement.group && !begun ? announcement.title : ""
         content.body = announcement.text
         content.sound = sound ? .default : nil
         // Together per chat, unless that would say how many are from whom.
@@ -47,21 +56,28 @@ enum Notice {
         content.badge = (try? client.unreadTotal()).map { NSNumber(value: $0) }
         var info: [String: Any] = ["conversation": announcement.conversationId, "id": announcement.id]
         if let photo { content.attachments = [photo] }
-        if case .missedCall(let video) = announcement.kind {
+        switch announcement.kind {
+        case .missedCall(let video):
             info["video"] = video
-            if !announcement.group, !hidden { content.categoryIdentifier = missed }
-        } else if announcement.kind == .reaction {
-            info["reaction"] = true
-        } else if announcement.kind == .notSent {
-            info["unsent"] = true
-        } else if announcement.canReply {
-            content.categoryIdentifier = chat
+            if announcement.group { info["rang"] = true }
+            if !announcement.group, !hidden {
+                content.categoryIdentifier = missed
+            } else if !hidden, free, conversation?.ongoingCall != nil {
+                // It's still going on without you.
+                content.categoryIdentifier = started
+            }
+        case .callStarted(let video):
+            info["video"] = video
+            info["started"] = true
+            if !hidden, free { content.categoryIdentifier = started }
+        case .reaction: info["reaction"] = true
+        case .notSent: info["unsent"] = true
+        default: if announcement.canReply { content.categoryIdentifier = chat }
         }
         content.userInfo = info
         if hidden { return content }
 
         // A communication notification: shown with the sender's picture.
-        let conversation = try? client.conversation(conversationId: announcement.conversationId)
         let picture = Pictures.of(client, announcement.senderUserId, announcement.senderUsername)
         let sender = person(announcement.senderUserId, announcement.senderUsername, picture)
         let others = (conversation?.members ?? []).filter { $0.userId != announcement.senderUserId }
@@ -85,7 +101,13 @@ enum Notice {
         let interaction = INInteraction(intent: intent, response: nil)
         interaction.direction = .incoming
         interaction.donate(completion: nil)
-        return (try? content.updating(from: intent)) ?? content
+        // iOS puts the sender's name over it, whatever the title was.
+        let shown = !begun ? intent : INSendMessageIntent(
+            recipients: [me], outgoingMessageType: .outgoingMessageText, content: announcement.text, speakableGroupName: nil,
+            conversationIdentifier: announcement.conversationId, serviceName: nil,
+            sender: person(announcement.senderUserId, announcement.title, picture), attachments: nil
+        )
+        return (try? content.updating(from: shown)) ?? content
     }
 
     /// The photo of a message, to show in its notification, if it's here
@@ -121,7 +143,8 @@ enum Notice {
 
     /// What `work` gives, or nil once the time is up. (The core's calls
     /// can't be stopped halfway, so this leaves a late one behind.)
-    private static func within<T: Sendable>(seconds: Double, _ work: @escaping @Sendable () async -> T?) async -> T? {
+    @discardableResult
+    static func within<T: Sendable>(seconds: Double, _ work: @escaping @Sendable () async -> T?) async -> T? {
         let (results, first) = AsyncStream.makeStream(of: T?.self)
         Task { first.yield(await work()) }
         Task {
@@ -179,6 +202,11 @@ enum Pictures {
         let size = letters.size(withAttributes: attributes)
         letters.draw(at: CGPoint(x: whole.midX - size.width / 2, y: whole.midY - size.height / 2), withAttributes: attributes)
     }
+}
+
+extension AnnouncementKind {
+    /// Somebody started a call in a group, for whoever wants to join.
+    var started: Bool { if case .callStarted = self { true } else { false } }
 }
 
 extension [Conversation] {

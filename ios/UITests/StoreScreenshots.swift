@@ -2,7 +2,7 @@ import XCTest
 
 /// The App Store's screenshots, for ios/screenshots.sh, which has the app
 /// linked to the account that design/people/week.py made. Not part of the
-/// usual tests. And if that's asked for, pictures of all kinds of video calls.
+/// usual tests. And if that's asked for, pictures of all kinds of calls.
 final class StoreScreenshots: XCTestCase {
     private let app = XCUIApplication()
 
@@ -80,14 +80,6 @@ final class StoreScreenshots: XCTestCase {
     /// To look at: with how many people, with a screen that's shared, with somebody large, and on its side.
     func testVideoCalls() throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["TETHER_LOOK"] != "1", "nobody asked for them")
-        func call(_ scene: String, _ chat: String, _ name: String, then: () -> Void = {}) {
-            launch(call: scene)
-            open(chat)
-            app.buttons["Video Call"].tap()
-            shot("\(name)-buttons", after: 3)
-            then()
-            shot(name, after: 8)
-        }
         let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
         call("ring u", "mira", "a-ring")
         call("talk uu", "mira", "b-two")
@@ -108,5 +100,39 @@ final class StoreScreenshots: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         call("talk ----u", "Cabin trip", "k-only-you")
         call("share ----u", "Cabin trip", "l-share-only-you")
+    }
+
+    /// The same of calls in groups, which wait for whoever wants to join: who isn't there can be rung.
+    func testGroupCalls() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["TETHER_LOOK"] != "1", "nobody asked for them")
+        let bell = app.buttons["Ring Somebody"]
+        call("ring - priya", "Cabin trip", "m-waiting", with: "Call")
+        XCTAssert(app.buttons["Ringing priya…"].exists, "it doesn't say that it rings")
+        app.buttons["Ring theo"].tap()
+        wait(app.buttons["Ringing theo…"], 5)
+        call("ring u priya", "Cabin trip", "n-waiting-filmed")
+        call("talk --- -theo,priya", "Cabin trip", "o-list", with: "Call") { bell.tap() }
+        app.buttons["Ring theo"].tap()
+        wait(app.buttons["Ringing theo…"], 5)
+        call("talk uuu -theo,priya", "Cabin trip", "p-list-over-pictures") {
+            // By now the buttons have gone.
+            if !bell.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap() }
+            wait(bell, 5)
+            bell.tap()
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        shot("q-list-sideways", after: 3)
+        call("ring - priya", "Cabin trip", "r-waiting-sideways", with: "Call")
+    }
+
+    /// Two pictures of a made-up call: with its buttons, and a while later.
+    private func call(_ scene: String, _ chat: String, _ name: String, with button: String = "Video Call", then: () -> Void = {}) {
+        launch(call: scene)
+        open(chat)
+        app.buttons[button].tap()
+        shot("\(name)-buttons", after: 3)
+        then()
+        shot(name, after: 8)
     }
 }

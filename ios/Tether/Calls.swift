@@ -56,6 +56,8 @@ final class Call {
     let video: Bool
     /// Joined someone else's call, rather than started one.
     let joined: Bool
+    /// Whoever of a group isn't in it.
+    let others: Others?
     fileprivate(set) var tiles: [Tile] = []
     fileprivate(set) var status: String?
     /// When someone else was first there: the clock counts from here.
@@ -130,10 +132,13 @@ final class Call {
         self.video = video
         self.callId = callId
         joined = callId != nil
+        others = conversation.kind == .dm ? nil : Others(conversation.members)
         speaker = video || UIDevice.current.userInterfaceIdiom == .pad
-        status = callId == nil ? "Calling…" : "Joining…"
+        status = callId != nil ? "Joining…" : dm ? "Calling…" : Self.waiting
         small.onBack = { [weak self] in self?.hidden = false }
     }
+
+    fileprivate static let waiting = "Waiting for others…"
 
     /// Nobody else is here. While reconnecting the room itself is empty, so
     /// go by what's on screen.
@@ -147,6 +152,10 @@ final class Call {
         defer {
             small.show(tiles)
             look()
+            // Whoever joins learns who's there as they get in.
+            if let others, !joined || tiles.contains(where: \.local) {
+                others.look(there: Set(tiles.filter { !$0.local }.map(\.userId)))
+            }
         }
         if reconnecting || rejoining {
             if rejoining {
@@ -331,6 +340,8 @@ final class Calls: NSObject {
     private(set) var active: Call?
     /// Something to tell the person, such as "No answer."
     var notice: String?
+    /// The same, but it's enough to see it in passing.
+    var said: String?
     /// How loud people's voices and shared screens play, by account: set since
     /// the app started, or in earlier calls.
     private var volumes: [String: Double] = [:]
@@ -391,6 +402,7 @@ final class Calls: NSObject {
         if let active {
             // One call at a time: show the one going on.
             active.hidden = false
+            if active.conversationId != conversation.id { said = "Leave the current call first." }
             return
         }
         #if DEBUG
@@ -429,6 +441,7 @@ final class Calls: NSObject {
         call.refresh()
         active = call
         model.useChanged()
+        model.notifications.clearCalls(conversation.id)
         configureAudio(call)
         client.connect()
         Task {
@@ -575,8 +588,8 @@ final class Calls: NSObject {
             "Reconnecting…"
         } else if !call.alone {
             nil
-        } else if call.joined || call.someoneCame {
-            "Waiting for others…"
+        } else if !call.dm || call.joined || call.someoneCame {
+            Call.waiting
         } else {
             "Ringing…"
         }
@@ -660,8 +673,8 @@ final class Calls: NSObject {
         if call.since == nil { call.since = .now }
         if call.someoneCame { return }
         call.someoneCame = true
-        // Starts the clock on the iPhone's call screen.
-        if !call.joined { provider.reportOutgoingCall(with: call.uuid, connectedAt: nil) }
+        // Starts the clock on the iPhone's call screen. In a group that's when you're in the call yourself.
+        if call.dm, !call.joined { provider.reportOutgoingCall(with: call.uuid, connectedAt: nil) }
     }
 
     // MARK: During a call
@@ -862,6 +875,28 @@ final class Calls: NSObject {
         }
     }
 
+    // MARK: Whoever of a group isn't there
+
+    /// Have it ring where they are.
+    func ring(_ who: Missing) {
+        guard let call = active, let others = call.others, others.ring(who.id, fromHere: true) else { return }
+        Task {
+            // Just started, it has no id yet.
+            while call.callId == nil, !call.over { try? await Task.sleep(for: .milliseconds(50)) }
+            guard let callId = call.callId, !call.over, let client = model.client else { return }
+            do { try await client.ring(conversationId: call.conversationId, callId: callId, userId: who.id) } catch {
+                others.stop(who.id)
+                if !call.over { notice = "Couldn't ring \(who.name): \(error.text)" }
+            }
+        }
+    }
+
+    /// If that's the call this device is in.
+    private func others(_ conversationId: String, _ callId: String) -> Others? {
+        guard let active, active.conversationId == conversationId, active.callId == callId else { return nil }
+        return active.others
+    }
+
     // MARK: Ending
 
     func hangUp() {
@@ -887,6 +922,7 @@ final class Calls: NSObject {
         // Who never got into someone else's call can't tell who's there.
         let alone = call.alone && (call.started || call.connected)
         call.over = true
+        call.others?.over()
         call.stopListening()
         call.small.close()
         if active === call { active = nil }
@@ -902,6 +938,9 @@ final class Calls: NSObject {
             if active == nil { try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default) }
             if sendEnd, let callId = call.callId, call.dm || alone {
                 try? await client?.endCall(conversationId: call.conversationId, callId: callId, declined: false)
+            } else if !call.dm {
+                // The list says who's still in it.
+                client?.leftCall(conversationId: call.conversationId)
             }
             model.callFinished()
             UIApplication.shared.endBackgroundTask(background)
@@ -925,8 +964,20 @@ final class Calls: NSObject {
                     finish(active, reason: .remoteEnded, sendEnd: false)
                 }
             }
+        case .rung(let conversationId, let callId, let userIds):
+            // By somebody else who's in the call, or by you on another device.
+            if let others = others(conversationId, callId) { userIds.forEach { _ = others.ring($0, fromHere: false) } }
+        case .turnedDown(let conversationId, let callId, let userId):
+            if others(conversationId, callId)?.turnedDown(userId) == true, let name = try? model.client?.person(userId: userId).username {
+                said = "\(name) declined."
+            }
         case .epochChanged(let conversationId, _):
             epochChanged(conversationId)
+        case .conversationsChanged:
+            // Somebody joined the group, or left it.
+            if let active, let others = active.others, let now = try? model.client?.conversation(conversationId: active.conversationId) {
+                others.look(members: now.members)
+            }
         default:
             break
         }
@@ -960,6 +1011,7 @@ final class Calls: NSObject {
         let uuid = pushed?.uuid ?? UUID()
         ringing = Ringing(uuid: uuid, conversationId: conversationId, callId: callId, from: from, caller: caller, video: video)
         let update = Self.update(caller, video: video)
+        model.notifications.clearRing(conversationId)
         if let pushed {
             provider.reportCall(with: uuid, updated: update)
             if pushed.answered { answer() }
@@ -1043,7 +1095,7 @@ extension Calls: CXProviderDelegate {
             action.fulfill()
             provider.reportCall(with: action.callUUID, updated: Self.update(conversation.title, video: video))
             provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: nil)
-            if callId != nil { provider.reportOutgoingCall(with: action.callUUID, connectedAt: nil) }
+            if callId != nil || conversation.kind != .dm { provider.reportOutgoingCall(with: action.callUUID, connectedAt: nil) }
         }
     }
 
@@ -1123,10 +1175,16 @@ extension Calls: PKPushRegistryDelegate {
             // it again changes nothing.
             let known = ringing?.uuid ?? active?.uuid
             let uuid = known ?? UUID()
-            if known == nil { ringing = Ringing(uuid: uuid) }
+            if known == nil {
+                ringing = Ringing(uuid: uuid)
+                // From here on the notification extension leaves it to the app.
+                model.useChanged()
+            }
             provider.reportNewIncomingCall(with: uuid, update: Self.update("Tether", video: false)) { _ in completion() }
             Task {
                 await model.wake(connect: true)
+                // Unless it was the extension that heard of the call, a moment ago.
+                if ringing?.uuid == uuid, ringing?.callId == nil, let event = try? model.client?.ringing() { heard(event) }
                 // Its details arrive as an event, just behind the sync.
                 try? await Task.sleep(for: .seconds(1))
                 // Over already, or from someone who can't ring you.
@@ -1276,12 +1334,15 @@ extension Data {
 extension Call {
     /// Looks like a call with whoever is in the chat, for tests and pictures. "ring": nobody is there yet; "talk" and
     /// "share": all of them are, and in the second one the first of them shares a screen. After that, whose cameras are
-    /// on, with yours at the end: "talk uw-u" (upright, wide, not at all, upright). "1" is what most tests are about: a
-    /// shared screen, or if it's a video call, all of your cameras.
+    /// on, with yours at the end: "talk uw-u" (upright, wide, not at all, upright). At last who of a group isn't there,
+    /// or is even being rung: "talk --- -theo,priya". "1" is what most tests are about: a shared screen, or if it's a
+    /// video call, all of your cameras.
     fileprivate static func pretended(_ scene: String, _ conversation: Conversation, video: Bool) -> Call {
         let call = Call(uuid: UUID(), conversation: conversation, callId: nil, video: false)
         let words = (scene == "1" ? video ? "talk uu" : "share" : scene).split(separator: " ")
         let films = words.count > 1 ? Array(words[1]) : []
+        let away = words.count > 2 ? words[2].split(separator: ",").map(String.init) : []
+        let there = words.first == "ring" ? [] : conversation.members.filter { !away.contains($0.username) && !away.contains("-" + $0.username) }
         func tile(_ id: String, _ name: String, _ film: Character?, loud: Double = 0, muted: Bool = false) -> Tile {
             let still = switch film {
             case "u": still(name, 720, 1280)
@@ -1296,11 +1357,11 @@ extension Call {
         call.camera = films.last.map { $0 != "-" } ?? false
         call.tiles = [tile("you", "you", films.last)]
         if words.first == "ring" {
-            call.status = "Ringing…"
+            call.status = call.dm ? "Ringing…" : waiting
         } else {
             call.status = nil
             call.since = .now.addingTimeInterval(-83)
-            for (at, person) in conversation.members.enumerated().reversed() {
+            for (at, person) in there.enumerated().reversed() {
                 if at == 0, words.first == "share" {
                     let still = still("screen", 1280, 720)
                     call.tiles.insert(Tile(
@@ -1314,6 +1375,8 @@ extension Call {
         }
         call.small.show(call.tiles)
         call.look()
+        call.others?.look(there: Set(there.map(\.userId)))
+        for person in conversation.members where away.contains(person.username) { _ = call.others?.ring(person.userId, fromHere: true) }
         return call
     }
 

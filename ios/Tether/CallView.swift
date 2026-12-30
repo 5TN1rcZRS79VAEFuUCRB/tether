@@ -21,6 +21,8 @@ struct CallView: View {
     /// With a headset or a car there's more to choose from than the speaker or
     /// not: the sign of what the sound comes out of then.
     @State private var output: Sign?
+    /// The list of who isn't there is open.
+    @State private var belling = false
 
     /// The largest text that fits in the buttons and on the pictures.
     static let fits = DynamicTypeSize.xxxLarge
@@ -37,10 +39,12 @@ struct CallView: View {
 
     private var others: [Tile] { call.tiles.filter { !$0.local } }
     private var me: Tile? { call.tiles.first { $0.local && !$0.screen } }
+    /// Those of a group who aren't there: in a row as long as nobody is, and then behind the bell at the top.
+    private var missing: [Missing] { call.others?.missing ?? [] }
 
     /// With something to look at, the buttons get out of the way after a moment; not for someone who has them read out,
     /// and not while something else is open.
-    private var hides: Bool { (fullScreen || pictures && !others.isEmpty) && call.page.open == 0 && !voiceOver }
+    private var hides: Bool { (fullScreen || pictures && !others.isEmpty) && call.page.open == 0 && !belling && !voiceOver }
     private var quiet: Bool { hides && !controls }
 
     /// Using a button, or bringing them back, starts the moment over.
@@ -105,7 +109,7 @@ struct CallView: View {
                         .accessibilityElement(children: .contain)
                         .accessibilitySortPriority(1)
                     }
-                    around(mates, screen)
+                    around(mates, screen, row: others.isEmpty && !missing.isEmpty && high != .compact && area.size.height >= 500)
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: pictures)
@@ -114,6 +118,9 @@ struct CallView: View {
         .ignoresSafeArea(.keyboard)
         .overlay(alignment: .bottomLeading) { if fullScreen, !controls, !call.microphone { mutedMark } }
         .accessibilityElement(children: .contain)
+        .sheet(isPresented: $belling) { if let others = call.others { MissingList(others: others, onRing: calls.ring) } }
+        // By now everybody is there.
+        .onChange(of: missing.isEmpty) { if $1 { belling = false } }
         .statusBarHidden(fullScreen || quiet)
         .persistentSystemOverlays(fullScreen || quiet ? .hidden : .automatic)
         // Whoever was on the whole display left, or stopped sharing.
@@ -149,9 +156,9 @@ struct CallView: View {
     // MARK: Around the pictures, or the line
 
     /// The head and the buttons get out of the way of pictures. What's worth knowing stays.
-    private func around(_ mates: [CallMate], _ screen: Tile?) -> some View {
+    private func around(_ mates: [CallMate], _ screen: Tile?, row: Bool) -> some View {
         VStack(spacing: 0) {
-            head
+            head(bell: !row && !missing.isEmpty)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.head = $0 }
                 .accessibilityElement(children: .contain)
                 .modifier(Away(quiet, by: -14))
@@ -165,10 +172,13 @@ struct CallView: View {
                 if !pictures { everybody(mates, screen).transition(.opacity) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            buttons(captions: high != .compact)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.buttons = $0 }
-                .accessibilityElement(children: .contain)
-                .modifier(Away(quiet, by: 18))
+            VStack(spacing: 18) {
+                if row, let others = call.others { MissingRow(others: others, over: pictures, onRing: calls.ring).dynamicTypeSize(...Self.fits) }
+                buttons(captions: high != .compact)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.buttons = $0 }
+            .accessibilityElement(children: .contain)
+            .modifier(Away(quiet, by: 18))
         }
         .animation(.easeInOut(duration: 0.3), value: quiet)
     }
@@ -210,7 +220,7 @@ struct CallView: View {
     /// How much of a button there's to see over one.
     private var there: Double { pictures ? 0.85 : 1 }
 
-    private var head: some View {
+    private func head(bell: Bool) -> some View {
         HStack(spacing: 2) {
             SignButton("Back to Chat", .arrowLeft) { call.hidden = true }.foregroundStyle(pictures ? .ink : .dim)
             Group {
@@ -221,7 +231,12 @@ struct CallView: View {
                         HStack(spacing: 5) {
                             Image(sign: .lockKeyhole, says: "End-to-end encrypted").across(13)
                             let people = call.tiles.filter { !$0.screen }.count
-                            if let since = call.since { Text(since, style: .timer).monospacedDigit().fixedSize() } else { Text("Encrypted") }
+                            if let since = call.since {
+                                Text(since, style: .timer).monospacedDigit().fixedSize()
+                            } else {
+                                // The lock says so already.
+                                Text(call.dm ? "Encrypted" : "End-to-end encrypted").accessibilityHidden(true)
+                            }
                             if people > 2 { Text("· \(people) people") }
                         }
                         .font(.look(13, like: .footnote))
@@ -236,6 +251,7 @@ struct CallView: View {
             if !pictures, call.camera, others.contains(where: \.screen) {
                 headButton("Switch Camera", .switchCamera, calls.switchCamera)
             }
+            if bell { headButton("Ring Somebody", .bell, lit: belling ? Hues.of(call.title).middle : nil) { belling = true } }
             headButton("Message \(call.title)", .messageSquare) {
                 model.openRequest = call.conversationId
                 call.hidden = true
@@ -249,9 +265,9 @@ struct CallView: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
-    private func headButton(_ title: String, _ sign: Sign, _ action: @escaping () -> Void) -> some View {
+    private func headButton(_ title: String, _ sign: Sign, lit: Color? = nil, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(sign: sign).across(21).frame(width: 44, height: 40).background(.up.opacity(there), in: .rect(cornerRadius: 11))
+            Image(sign: sign).across(21).frame(width: 44, height: 40).background(lit ?? .up.opacity(there), in: .rect(cornerRadius: 11))
                 .padding(.vertical, 4)
                 .contentShape(.rect)
         }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # The App Store's screenshots: the app in a simulator, linked to the account of
 # a made-up person whose friends have been writing for a week (design/people).
-# Needs ios/core.sh first. With LOOK=1, also all kinds of video calls.
+# Needs ios/core.sh first. With LOOK=1, also all kinds of calls.
 #   ios/screenshots.sh [iPhone|iPad]
 # They end up in ios/build/store/<kind>.
 set -euo pipefail

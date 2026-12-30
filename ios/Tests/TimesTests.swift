@@ -61,6 +61,23 @@ final class TimesTests: XCTestCase {
         XCTAssertEqual(day(27, 9).ahead, "\(day(27, 9).formatted(.dateTime.month(.abbreviated).day())), \(day(27, 9).clock)")
     }
 
+    func testHowLongACallHasLasted() {
+        let (minute, hour) = (60.0, 3600.0)
+        let lasted: [(seconds: Double, brief: String, said: String)] = [
+            (0, "now", "just now"), (59, "now", "just now"), (minute, "1 min", "for 1 minute"), (4.5 * minute, "4 min", "for 4 minutes"),
+            (59 * minute, "59 min", "for 59 minutes"), (hour, "1 h", "for 1 hour"), (hour + minute, "1 h 1 min", "for 1 hour 1 minute"),
+            (25.5 * hour, "25 h 30 min", "for 25 hours 30 minutes"),
+            // Whoever started it may have a clock that's ahead of this one.
+            (-20, "now", "just now"),
+            // What ticks once a minute may do so a moment early.
+            (4 * minute - 0.01, "4 min", "for 4 minutes"),
+        ]
+        for one in lasted {
+            XCTAssertEqual(Lasting(one.seconds).brief, one.brief, "\(one.seconds) s")
+            XCTAssertEqual(Lasting(one.seconds).said, one.said, "\(one.seconds) s")
+        }
+    }
+
     /// Whatever shows a name of a day is drawn anew once there's another.
     func testAnotherDayIsNoticed() {
         let then = day(26, 22)

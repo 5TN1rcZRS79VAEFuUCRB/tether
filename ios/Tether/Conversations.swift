@@ -315,7 +315,7 @@ struct ConversationsView: View {
 
     @ViewBuilder
     private func readButton(_ chat: Conversation) -> some View {
-        if chat.unread > 0 || chat.markedUnread {
+        if chat.news > 0 || chat.markedUnread {
             Button("Mark as Read", sign: .messageSquareCheck) { Task { await model.read(chat.id) } }
         } else {
             Button("Mark as Unread", sign: .messageSquareDot) {
@@ -425,6 +425,14 @@ struct ConversationsView: View {
     }
 }
 
+extension Conversation {
+    /// The call that's going on in it, if it's yours to join.
+    var call: OngoingCall? { state == .active ? ongoingCall : nil }
+
+    /// How much is unread. That a call began isn't counted while it goes on: the list says so by itself.
+    var news: UInt32 { call?.unread == true && unread > 0 ? unread - 1 : unread }
+}
+
 private struct ConversationRow: View {
     let conversation: Conversation
     let isOpen: Bool
@@ -436,17 +444,20 @@ private struct ConversationRow: View {
 
     private var hue: Hue { Hues.of(conversation.title) }
 
-    private var unread: UInt32 { isOpen && model.reading ? 0 : conversation.unread }
+    private var unread: UInt32 { isOpen && model.reading ? 0 : conversation.news }
 
     /// Something to read, or marked as such.
     private var standsOut: Bool { unread > 0 || conversation.markedUnread }
 
-    private var call: String? { conversation.state == .active ? conversation.ongoingCall : nil }
+    private var call: OngoingCall? { conversation.call }
+    /// You're in it, on this iPhone.
+    private var joined: Bool { call != nil && model.calls.active?.callId == call?.callId }
 
     /// What's written here but not sent.
     private var draft: String { isOpen ? "" : Drafts[conversation.id].trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var subtitle: Text {
+        if let call { return Text(joined ? "You're in this call" : call.words ?? "There's a call").foregroundStyle(hue.line) }
         switch conversation.state {
         case .request: return Text(conversation.kind == .group ? "You were added" : "Wants to message you").foregroundStyle(hue.line)
         case .left: return Text("You're no longer in it")
@@ -462,10 +473,19 @@ private struct ConversationRow: View {
         return conversation.lastSender.map { Text(verbatim: "\($0): ") + words } ?? words
     }
 
+    @ViewBuilder
     private var time: some View {
-        Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)
-            .font(.look(12, like: .caption))
-            .foregroundStyle(call == nil && !isOpen ? .faint : hue.soft)
+        if let call {
+            let since = Date(timeIntervalSince1970: Double(call.since) / 1000)
+            TimelineView(.periodic(from: since, by: 60)) { now in
+                let lasts = Lasting(now.date.timeIntervalSince(since))
+                Text(lasts.brief).font(.look(13, like: .caption)).foregroundStyle(hue.soft).accessibilityLabel(lasts.said)
+            }
+        } else {
+            Text(Date(timeIntervalSince1970: Double(conversation.lastActivity) / 1000).brief)
+                .font(.look(12, like: .caption))
+                .foregroundStyle(isOpen ? hue.soft : .faint)
+        }
     }
 
     var body: some View {
@@ -480,14 +500,15 @@ private struct ConversationRow: View {
                     if conversation.muted {
                         Image(sign: .bellOff, says: conversation.mutedNote ?? "Muted").across(14).foregroundStyle(lit ? hue.soft : .faint)
                     }
+                    if !large, call != nil { time }
                     Spacer(minLength: 8)
-                    if !large { time }
+                    if !large, call == nil { time }
                 }
                 HStack(spacing: 6) {
                     subtitle
                         .font(.look(14, like: .subheadline))
                         .foregroundStyle(standsOut ? .ink : lit ? hue.soft : .dim)
-                        .lineLimit(large ? 2 : 1)
+                        .lineLimit(large || call != nil ? 2 : 1)
                     Spacer(minLength: 8)
                     if conversation.pinned {
                         Image(sign: .pin, says: "Pinned").across(14).foregroundStyle(lit ? hue.soft : .faint)
@@ -510,9 +531,9 @@ private struct ConversationRow: View {
             }
             .lineLimit(1)
             if let call {
-                let word = model.calls.active?.callId == call ? "Return" : "Join"
+                let word = joined ? "Return" : "Join"
                 // With a look of its own, or a tap would open the chat.
-                Button { onJoin(call) } label: {
+                Button { onJoin(call.callId) } label: {
                     Group {
                         if large { Image(sign: .phone).across(20) } else { Text(word) }
                     }

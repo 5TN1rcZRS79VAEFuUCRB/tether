@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       look:
-        description: Also all kinds of video calls, to look at
+        description: Also all kinds of calls, to look at
         type: boolean
         default: false
 
