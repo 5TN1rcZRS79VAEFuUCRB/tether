@@ -164,10 +164,10 @@ fun callLasts(call: Call): Long? {
 
 // It rings.
 
-/** Somebody pulls at the line, and you're at its other end. `onAnswer` with whether to turn the camera on. */
+/** Somebody pulls at the line, and you're at its other end. It's on its way out once it isn't [there] any more. `onAnswer` with whether to turn the camera on. */
 @Composable
-fun IncomingCall(ringing: Ringing, calls: Calls, onAnswer: (Boolean) -> Unit) = OverEverything(Shade.ground, "Incoming call") {
-    BackHandler { calls.decline() }
+fun IncomingCall(ringing: Ringing, calls: Calls, there: Boolean, onAnswer: (Boolean) -> Unit) = OverEverything(Shade.ground, "Incoming call") {
+    BackHandler(there) { calls.decline() }
     KeepScreenOn(true)
     val me by calls.tether.me.collectAsStateWithLifecycle()
     val hue = Hues.of(ringing.name)
@@ -185,7 +185,7 @@ fun IncomingCall(ringing: Ringing, calls: Calls, onAnswer: (Boolean) -> Unit) = 
     }
     val line: @Composable (Modifier) -> Unit = { modifier ->
         CallLine(
-            calls.tether, rememberCallLine(ringing.callId),
+            calls.tether, remember(ringing.callId) { callLine() },
             listOf(
                 CallMate("caller", ringing.name, hue, ringing.callerUserId.ifEmpty { null }),
                 CallMate("you", "You", LocalMine.current, me?.userId, me?.username ?: "You", you = true, away = true),
@@ -241,9 +241,10 @@ private class Setting(val key: String, val beside: Rect)
 /**
  * Everybody on one line that ends with you, with the screen somebody shares
  * over it; or, once a camera is on, their pictures all over the display.
+ * Once it isn't [there] any more, it's on its way out, and what's under it gets the display as that needs it.
  */
 @Composable
-internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> Unit, onMessage: () -> Unit) {
+internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean, onHide: () -> Unit, onMessage: () -> Unit) {
     val tether = calls.tether
     val tiles by call.tiles.collectAsStateWithLifecycle()
     val status by call.status.collectAsStateWithLifecycle()
@@ -293,10 +294,11 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> 
         }
     }
     val quiet = hides && !controls
-    HideBars(full != null || quiet)
-    TurnScreen(full != null, landscape = (fullShape ?: 1.6f) >= 1f)
-    DisposableEffect(call, full != null || quiet) {
-        calls.setFullScreen(call, full != null || quiet)
+    val alone = there && (full != null || quiet)
+    HideBars(alone)
+    TurnScreen(there && full != null, landscape = (fullShape ?: 1.6f) >= 1f)
+    DisposableEffect(call, alone) {
+        calls.setFullScreen(call, alone)
         onDispose { calls.setFullScreen(call, false) }
     }
     KeepScreenOn(pictures || others.any { it.video != null })
@@ -319,11 +321,8 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> 
     val turn = { calls.switchCamera() }.takeIf { camera && twoCameras }
     // Whoever it rings for pulls at the line. In a group, that's only once somebody is rung.
     val waited = mates.firstOrNull { it.away && (call.dm || away.any(Away::rings)) }?.id
-    // Where everybody is, also once there's something else to see for a while.
-    val line = rememberCallLine(call)
-    val strip = rememberCallLine(call, thick = 3.2f)
     // Back goes to the chat; the call carries on.
-    BackHandler { if (full != null || large != null) show(null) else onHide() }
+    BackHandler(there) { if (full != null || large != null) show(null) else onHide() }
     OverEverything(if (full != null) Color.Black else Shade.ground, "Call") {
         val buttons: @Composable (Boolean) -> Unit = { captions ->
             UpTo(1.35f) {
@@ -376,7 +375,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> 
                                 val rest = Modifier.weight(1f).fillMaxWidth()
                                 val everybody: @Composable (Modifier, Boolean) -> Unit = { modifier, low ->
                                     CallLine(
-                                        tether, if (low) strip else line, mates, modifier, room, yours, low, rings = waited,
+                                        tether, if (low) page.strip else page.line, mates, modifier, room, yours, low, rings = waited,
                                         loudness = call::loudness, onVolume = volume, onTurn = turn,
                                     )
                                 }
@@ -400,8 +399,8 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, onHide: () -> 
             if (tile == null || room == null) LaunchedEffect(Unit) { setting = null }
             else VolumeCard(calls, tile, now.beside) { setting = null }
         }
-        if (choosing) OutputSheet(call, calls) { choosing = false }
-        call.others?.takeIf { belling }?.let { missing -> AwaySheet(tether, missing, calls::ring) { belling = false } }
+        if (choosing && there) OutputSheet(call, calls) { choosing = false }
+        call.others?.takeIf { belling && there }?.let { missing -> AwaySheet(tether, missing, calls::ring) { belling = false } }
     }
 }
 

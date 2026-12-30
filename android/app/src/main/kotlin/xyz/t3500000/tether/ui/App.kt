@@ -68,10 +68,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
+import xyz.t3500000.tether.calls.Ringing
 import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.clock
 import xyz.t3500000.tether.core.ConversationKind
@@ -83,16 +86,20 @@ import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.LocalCovered
 import xyz.t3500000.tether.look.LocalGround
+import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.Middle
 import xyz.t3500000.tether.look.Nothing
 import xyz.t3500000.tether.look.Pages
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Ringed
+import xyz.t3500000.tether.look.Rise
+import xyz.t3500000.tether.look.Rising
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.TetherTheme
+import xyz.t3500000.tether.look.drawn
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.toast
 
@@ -138,9 +145,17 @@ fun App(tether: Tether) {
     val current = call
     val incoming = ringing
     val callHidden = current?.hidden?.collectAsStateWithLifecycle()?.value ?: false
-    val bar = current != null && callHidden && incoming == null
     val shrunk = shrunk()
-    val page = remember(current) { CallPage() }
+    val over = current?.takeIf { !callHidden } ?: incoming
+    val scope = rememberCoroutineScope()
+    val rise = remember { Rise<Any>(over) }
+    rise.go(over, Looks.still || shrunk)
+    // The bar is there before the call has gone down to it, and only goes once that's over it again.
+    val bars = remember { arrayOf<Call?>(null) }
+    if (over == null || rise.covers) bars[0] = current?.takeIf { callHidden }
+    val bar = bars[0]
+    val lately = current ?: rise.page as? Call
+    val page = remember(lately) { CallPage() }
     DisposableEffect(current) { onDispose(Shown::forget) }
     val me by tether.me.collectAsStateWithLifecycle()
     // Tether's own colour, until there's somebody.
@@ -148,16 +163,16 @@ fun App(tether: Tether) {
     Box(Modifier.fillMaxSize().background(Shade.side).focusWhenAsked()) {
         val signedIn = client
         // Screen readers don't read the chat behind a call.
-        val covered = (current != null && !callHidden) || incoming != null
+        val covered = over != null
         // Nor does its keyboard stay over the call.
         val focus = LocalFocusManager.current
         LaunchedEffect(covered) { if (covered) focus.clearFocus() }
         CompositionLocalProvider(LocalCovered provides (covered || shrunk)) {
         AsItWas(shrunk) {
         Column(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
-            if (bar && current != null) CallBar(tether, current, onReturn = { current.hidden.value = false })
+            if (bar != null) CallBar(tether, bar, onReturn = { bar.hidden.value = false })
             // The bar already keeps clear of the status bar.
-            Box(Modifier.weight(1f).then(if (bar) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
+            Box(Modifier.weight(1f).then(if (bar != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
                 when {
                     starting -> Starting()
                     problem != null -> NotOpened(tether, problem!!)
@@ -182,21 +197,29 @@ fun App(tether: Tether) {
         }
         }
         }
-        if (shrunk) {
-            // There's no room for these.
-        } else if (current != null && !callHidden) {
-            val hide = {
-                Shown.keep()
-                current.hidden.value = true
-            }
-            CallScreen(current, page, tether.calls, onHide = hide) {
-                tether.openRequest.value = current.conversationId
-                hide()
-            }
-        } else if (incoming != null) {
-            IncomingCall(incoming, tether.calls) { video ->
-                tether.calls.answering()
-                askForCall(video) { tether.calls.answer(video) }
+        // There's no room for these in the small window.
+        if (!shrunk) Rising(rise) { what ->
+            if (what is Call) {
+                val hide = {
+                    Shown.keep()
+                    what.hidden.value = true
+                }
+                CallScreen(what, page, tether.calls, there = rise.up, onHide = hide) {
+                    // Their chat is already there when the call goes down.
+                    scope.launch {
+                        tether.openRequest.value = what.conversationId
+                        withTimeoutOrNull(700) {
+                            tether.openRequest.first { it == null }
+                            drawn()
+                        }
+                        hide()
+                    }
+                }
+            } else if (what is Ringing) {
+                IncomingCall(what, tether.calls, there = rise.up) { video ->
+                    tether.calls.answering()
+                    askForCall(video) { tether.calls.answer(video) }
+                }
             }
         }
         SmallWindow(tether, current, shrunk)
@@ -346,6 +369,8 @@ private fun Signedin(
     val requested by tether.openRequest.collectAsStateWithLifecycle()
     LaunchedEffect(requested) {
         requested?.let { openChat(it) }
+        coming[0]?.join()
+        // Now it's there.
         tether.openRequest.value = null
     }
     val shared by tether.shareRequest.collectAsStateWithLifecycle()

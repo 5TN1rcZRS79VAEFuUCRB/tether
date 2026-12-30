@@ -203,6 +203,9 @@ before its page comes (`ui/Opening.kt`). While something moves, nothing else is
 done: what's on a page asks `LocalPageNow` when it may go on. A picture that's
 opened grows out of its place on the page and goes back into it
 (`look/Flight.kt`): whatever shows one marks that place with `Modifier.origin`.
+A call comes up over all of that and goes down into its bar (`look/Rise.kt`).
+Whatever takes long in one, like opening the microphone or leaving, is done
+beside the main thread, which couldn't draw meanwhile.
 
 Android compiles an app's code by and by, most of it only in a night on the
 charger, and until then everything moves in jerks. What's compiled from the

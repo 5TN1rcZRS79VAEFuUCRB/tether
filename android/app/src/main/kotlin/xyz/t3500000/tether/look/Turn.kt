@@ -248,7 +248,8 @@ internal fun <T> same(now: T): T {
 internal fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable (String?) -> Unit) {
     val all = remember(pages) { listOf(Place(null, 0)) + pages.mapIndexed { at, page -> Place(page, at + 1) } }
     val turn = remember { Turn(all) }
-    turn.go(all, Looks.still)
+    // Under a call there's nobody to see it.
+    turn.go(all, Looks.still || LocalCovered.current)
     val around = LocalPageNow.current
     val focus = LocalFocusManager.current
     var pulled by remember { mutableStateOf(false) }
@@ -312,6 +313,6 @@ internal fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable
 }
 
 /** Leaving, or under another one: a finger doesn't reach it, nor does it get read out. */
-private val passed = Modifier.clearAndSetSemantics {}.pointerInput(Unit) {
+internal val passed = Modifier.clearAndSetSemantics {}.pointerInput(Unit) {
     awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
 }

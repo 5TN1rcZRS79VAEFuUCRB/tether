@@ -137,9 +137,7 @@ internal fun matesOf(call: Call, calls: Calls): List<CallMate> {
 }
 
 /** A line for people in a call, as it moves from now on. */
-@Composable
-internal fun rememberCallLine(of: Any?, thick: Float = 5f): Motion =
-    remember(of) { Motion(Line(thick, slack = 1.09f), sways = 0.7f, lasts = 12f) }
+internal fun callLine(thick: Float = 5f) = Motion(Line(thick, slack = 1.09f), sways = 0.7f, lasts = 12f)
 
 /** Everybody trembles as loud as they talk, wherever they are on what moves there. With movement switched off they shine. */
 @Composable

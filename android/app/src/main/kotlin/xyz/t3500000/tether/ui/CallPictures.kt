@@ -218,6 +218,10 @@ internal class CallPage {
     val eyes = Eyes()
     val stage = Stage()
     val corner = Corner()
+
+    /** Where everybody is, also once there's something else to see for a while. */
+    val line = callLine()
+    val strip = callLine(thick = 3.2f)
 }
 
 /** Tells the second of two taps from one by itself, without letting that one wait. */
