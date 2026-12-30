@@ -364,16 +364,14 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         audioJitterBufferFastAccelerate = true
     }
 
-    /** Get into the call's room, with the microphone and camera as they should be. */
-    private suspend fun enter(call: Call, join: CallJoin) {
-        if (call.over) return
+    /** The room of a call, not yet connected, and the keys to it. */
+    private fun roomFor(join: CallJoin, volume: AutomaticVolume): Pair<CallKeys, Room> {
         // Loads WebRTC, which the keys live in.
         LiveKit.loggingLevel = io.livekit.android.util.LoggingLevel.INFO
         LiveKit.init(app)
         setSwitches()
         val keys = CallKeys(join.key, join.keyIndex.toInt())
-        val volume = AutomaticVolume { !call.microphone.value }
-        val room = LiveKit.create(
+        return keys to LiveKit.create(
             app,
             RoomOptions(
                 // LiveKit would ask for videos as big as they're shown, but
@@ -398,6 +396,16 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             ),
             LiveKitOverrides(audioOptions = AudioOptions(audioProcessorOptions = volume.processors)),
         )
+    }
+
+    /** Get into the call's room, with the microphone and camera as they should be. */
+    private suspend fun enter(call: Call, join: CallJoin) {
+        // As the last room goes, WebRTC forgets its switches: only then are they set for the new one.
+        leaving?.join()
+        if (call.over) return
+        val volume = AutomaticVolume { !call.microphone.value }
+        // That takes a while, and the call's page is on its way up just now.
+        val (keys, room) = withContext(Dispatchers.Default) { roomFor(join, volume) }
         call.keys = keys
         call.room = room
         val connection = connection()
@@ -751,14 +759,17 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 if (on) video?.startCapture() else if (source == Track.Source.CAMERA) video?.stopCapture() else video?.stop()
                 true
             }
-            Sending.SWITCH -> when (source) {
-                Track.Source.CAMERA -> {
-                    room.videoTrackCaptureDefaults = room.videoTrackCaptureDefaults.copy(position = call.position)
-                    me.setCameraEnabled(on)
+            // It takes Android up to a tenth of a second to open them, in which nothing else could be drawn.
+            Sending.SWITCH -> withContext(Dispatchers.Default) {
+                when (source) {
+                    Track.Source.CAMERA -> {
+                        room.videoTrackCaptureDefaults = room.videoTrackCaptureDefaults.copy(position = call.position)
+                        me.setCameraEnabled(on)
+                    }
+                    Track.Source.MICROPHONE -> me.setMicrophoneEnabled(on)
+                    // Android would have to be asked once more.
+                    else -> !on && me.setScreenShareEnabled(false)
                 }
-                Track.Source.MICROPHONE -> me.setMicrophoneEnabled(on)
-                // Android would have to be asked once more.
-                else -> !on && me.setScreenShareEnabled(false)
             }
         }
     }
@@ -979,6 +990,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         announce(call)
     }
 
+    /** The room of the last call is being left. */
+    private var leaving: Job? = null
+
     /** Leave; in a DM, or as the last one out, tell the others it's over. */
     fun hangUp(sendEnd: Boolean = true) {
         val call = activeState.value ?: return
@@ -995,8 +1009,13 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
         CallService.stop(app)
         val room = call.room
         letGoOfScreen(call)
-        room?.disconnect()
-        room?.release()
+        // That takes a fifth of a second, in which nothing else could be drawn.
+        if (room != null) leaving = scope.launch(Dispatchers.Default) {
+            room.disconnect()
+            // The rest holds up drawing, and the call's page is on its way down just now.
+            delay(400)
+            room.release()
+        }
         val callId = call.callId
         val client = client
         if (sendEnd && callId != null && client != null && (call.dm || alone)) {
