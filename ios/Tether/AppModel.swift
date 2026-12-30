@@ -39,6 +39,9 @@ final class AppModel {
     @ObservationIgnored var ids: [String: String] = [:]
     /// What's picked to send, by chat.
     @ObservationIgnored private var picked: [String: Picks] = [:]
+    /// Chats that became part of another with the same person, as both began
+    /// one at the same moment, and which that is.
+    private(set) var partOf: [String: String] = [:]
     /// How often Tether was left: iOS stops some work then.
     @ObservationIgnored private(set) var timesLeft = 0
     /// Tells the notification extension the app is fetching messages itself.
@@ -65,6 +68,16 @@ final class AppModel {
         let new = Picks(model: self)
         picked[conversation] = new
         return new
+    }
+
+    /// The chat became part of that one: what's being written in it, and picked
+    /// to send, goes along.
+    func goOn(in kept: String, from chat: String) {
+        guard partOf[chat] != kept else { return }
+        Drafts.move(from: chat, to: kept)
+        if let files = picked.removeValue(forKey: chat), files.any { picked[kept] = files }
+        if visible == chat { visible = kept }
+        partOf[chat] = kept
     }
 
     private var deviceName: String { UIDevice.current.model }
@@ -268,7 +281,7 @@ final class AppModel {
         (signedOut, problem) = (false, nil)
         Drafts.open(nil)
         picked.values.forEach { $0.clear() }
-        picked = [:]
+        (picked, partOf) = ([:], [:])
         Outgoing.clear()
         pictures = [:]
         DatabaseKey.delete()

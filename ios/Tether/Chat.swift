@@ -142,6 +142,12 @@ struct ChatView: View {
             if VoicePlayer.shared.following?.chat == id { VoicePlayer.shared.following = nil }
         }
         .onReceive(model.events, perform: heard)
+        // It became part of another with the same person.
+        .onChange(of: id) {
+            model.notifications.clear(id)
+            VoicePlayer.shared.following = (id, nextVoice)
+            refresh()
+        }
         .onChange(of: model.reading) {
             guard model.reading else { return }
             // Here again, from another app or from a call over it.
@@ -539,7 +545,7 @@ struct ChatView: View {
     }
 
     private func reload() async {
-        let (client, id) = (client, id)
+        let (client, id) = (client, model.partOf[id] ?? id)
         var limit = limit
         // Only what's on screen counts as read.
         let reading = model.reading
@@ -563,11 +569,15 @@ struct ChatView: View {
         let most = limit
         let since = reading ? cameBack : nil
         let loaded = try? await offMain {
-            let loaded = (try client.conversation(conversationId: id), try client.messages(conversationId: id, before: nil, limit: most))
+            let conversation = try client.conversation(conversationId: id)
+            let id = conversation.id
+            let messages = try client.messages(conversationId: id, before: nil, limit: most)
             let new = since == nil ? nil : try client.firstUnread(conversationId: id).flatMap { try client.message(conversationId: id, messageId: $0) }
             if reading { try client.markRead(conversationId: id) }
-            return (loaded.0, loaded.1, new)
+            return (conversation, messages, new)
         }
+        // It's part of another by now, which goes on here.
+        if let now = loaded?.0.id, now != id { model.goOn(in: now, from: id) }
         if reading { model.notifications.count() }
         // What was sent before somebody came back is new, also when it only
         // gets here after them.
@@ -1666,11 +1676,8 @@ private struct Composer: View {
             if replyingTo != nil, answered == nil { draft.focus() }
         }
         // What you were writing is still there when you come back.
-        .onAppear {
-            guard draft.empty else { return }
-            if !Drafts[id].isEmpty { draft.put(Drafts[id]) }
-            if replyingTo == nil { answered = Drafts.answered(in: id) }
-        }
+        .onAppear(perform: goOnWriting)
+        .onChange(of: id, goOnWriting)
         .task(id: answered) { await findAnswered() }
         .onDisappear {
             recorder?.cancel()
@@ -1931,6 +1938,12 @@ private struct Composer: View {
         keepDraft()
         let typing = !draft.empty
         Task { try? await client.setTyping(conversationId: id, typing: typing) }
+    }
+
+    private func goOnWriting() {
+        guard draft.empty else { return }
+        if !Drafts[id].isEmpty { draft.put(Drafts[id]) }
+        if replyingTo == nil { answered = Drafts.answered(in: id) }
     }
 
     private func keepDraft() { Drafts.keep(draft.text, answering: replyingTo?.id ?? answered, in: id) }

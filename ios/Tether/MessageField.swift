@@ -142,6 +142,13 @@ enum Drafts {
         }
     }
 
+    /// The chat became part of that one.
+    static func move(from conversation: String, to kept: String) {
+        guard let draft = all.removeValue(forKey: conversation) else { return }
+        changed[conversation] = nil
+        keep(draft.text, answering: draft.replyTo, in: kept)
+    }
+
     /// Write them down now: the chat is left, or the app.
     static func save() {
         saving?.cancel()

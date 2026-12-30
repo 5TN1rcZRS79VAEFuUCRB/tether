@@ -348,9 +348,14 @@ fun Chat(
                         val depth = newFrom?.let { client.depth(conversationId, it) } ?: 0u
                         if (depth in limit..MOST_UNREAD) limit = depth + 50u
                     }
-                    client.conversation(conversationId) to client.messages(conversationId, null, limit).asReversed()
+                    client.conversation(conversationId).let { it to client.messages(it.id, null, limit).asReversed() }
                 }.getOrNull()
             } ?: return
+            // It's part of another by now. Not in the middle of a voice message.
+            if (loaded.id != conversationId && recorder == null) {
+                keepDraft()
+                return tether.goOnIn(loaded.id, conversationId)
+            }
             if (opening) {
                 val first = newest.indexOfFirst { it.id == newFrom }
                 // Where you left off, with what's new under it. When that all
@@ -393,7 +398,7 @@ fun Chat(
     }
     // Pictures and videos further up are here before you scroll to them.
     LaunchedEffect(conversationId) { runCatching { client.fetchMedia(conversationId) } }
-    LaunchedEffect(messages.firstOrNull()?.id) {
+    LaunchedEffect(conversationId, messages.firstOrNull()?.id) {
         val newest = messages.firstOrNull() ?: return@LaunchedEffect
         // It opens where it should by itself.
         if (!opened) {

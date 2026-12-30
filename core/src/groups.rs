@@ -1232,28 +1232,32 @@ impl Client {
         let mut message = self.show_unsent(conversation_id, &envelope, shown)?;
         // A call is now or never.
         if !matches!(envelope.body, Body::Call { .. }) {
-            let result = self.send_stored(conversation_id, &message.id).await;
+            let result = self.send_stored(&message.id).await;
             self.stored_status(&mut message)?;
             return result.map(|()| message);
         }
         let _op = self.inner.op.lock().await;
         // It may be ringing there already, and only the answer got lost.
         let result = insist(|| self.send_envelope(conversation_id, &envelope, ring)).await;
+        message.conversation_id = crate::merge::shown_in(&self.db(), &message.conversation_id)?;
         message.status = if result.is_ok() { MessageStatus::Sent } else { MessageStatus::Failed };
-        set_status(&self.db(), conversation_id, &message.id, message.status)?;
+        set_status(&self.db(), &message.conversation_id, &message.id, message.status)?;
         if let Ok(server_time) = result {
             // Sort by the server's clock, like everything received.
             message.received_at = server_time;
             self.db().execute(
                 "UPDATE messages SET received_at = ?3 WHERE group_id = ?1 AND id = ?2",
-                params![conversation_id, message.id, server_time],
+                params![message.conversation_id, message.id, server_time],
             )?;
         }
-        self.emit(Event::MessageChanged {
-            conversation_id: conversation_id.to_owned(),
-            message_id: message.id.clone(),
-        });
+        self.message_changed(&message.conversation_id, &message.id);
         result.map(|_| message)
+    }
+
+    /// Where this conversation is shown: an app may still have the one open that
+    /// has just become part of another.
+    pub(crate) fn shown(&self, conversation_id: &str) -> Result<String> {
+        crate::merge::shown_in(&self.db(), conversation_id)
     }
 
     fn check_joined(&self, conversation_id: &str) -> Result<()> {
@@ -1282,16 +1286,19 @@ impl Client {
         if load_group(&provider, conversation_id)?.is_active() { Ok(()) } else { Err(left()) }
     }
 
-    /// Put a new message in the conversation, to be sent.
+    /// Put a new message in the conversation, to be sent; or in the one that it
+    /// has just become part of.
     fn show_unsent(&self, conversation_id: &str, envelope: &Envelope, shown: MessageBody) -> Result<Message> {
+        let connection = self.db();
+        let conversation_id = crate::merge::shown_in(&connection, conversation_id)?;
         let mut message = Message {
             id: envelope.id.clone(),
-            conversation_id: conversation_id.to_owned(),
             sender_user_id: self.account().user_id.clone(),
             sender_username: self.account().username.clone(),
             outgoing: true,
             sent_at: envelope.sent_at,
-            received_at: time_for_new(&self.db(), conversation_id)?,
+            received_at: time_for_new(&connection, &conversation_id)?,
+            conversation_id,
             body: shown,
             status: MessageStatus::Sending,
             edited: false,
@@ -1301,8 +1308,9 @@ impl Client {
             reply: None,
             uploaded: None,
         };
-        store_message(&self.db(), &message)?;
-        decorate(&self.db(), &self.account().user_id, &mut message)?;
+        store_message(&connection, &message)?;
+        decorate(&connection, &self.account().user_id, &mut message)?;
+        drop(connection);
         self.emit(Event::Message { message: message.clone(), silent: false });
         Ok(message)
     }
@@ -1329,6 +1337,7 @@ impl Client {
     /// it; `None` takes yours away. It shows at once, and the others hear of
     /// it as soon as there's a connection (as with editing and deleting).
     pub async fn react(&self, conversation_id: &str, message_id: &str, emoji: Option<&str>) -> Result<()> {
+        let conversation_id = &self.shown(conversation_id)?;
         let me = self.account().user_id.clone();
         let current: Option<String> = self
             .db()
@@ -1447,7 +1456,7 @@ impl Client {
         }
         let mut result = Ok(());
         for message_id in unsent {
-            let sent = self.send_stored(conversation_id, &message_id).await;
+            let sent = self.send_stored(&message_id).await;
             result = result.and(sent);
         }
         for file in &too_big {
@@ -1575,6 +1584,7 @@ impl Client {
 
     /// Change the text of a message you sent.
     pub async fn edit_message(&self, conversation_id: &str, message_id: &str, text: &str) -> Result<()> {
+        let conversation_id = &self.shown(conversation_id)?;
         let text = checked_text(text)?;
         if self.is_unsent(conversation_id, message_id)? {
             // It may be going right now, as it was.
@@ -1608,6 +1618,7 @@ impl Client {
     /// Delete a message you sent, for everyone; one that was never sent
     /// just goes.
     pub async fn delete_message(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+        let conversation_id = &self.shown(conversation_id)?;
         if self.is_unsent(conversation_id, message_id)? {
             let _op = self.inner.op.lock().await;
             if self.delete_unsent(conversation_id, message_id)? {
@@ -1641,9 +1652,10 @@ impl Client {
     /// can come in then (see [`Self::ring`]). If people are already in a call
     /// there, joins that one instead of starting another.
     pub async fn start_call(&self, conversation_id: &str, video: bool) -> Result<CallJoin> {
+        let conversation_id = &self.shown(conversation_id)?;
         let ongoing: Result<OngoingCall> = self
             .api()
-            .post("/v1/calls/ongoing", &OngoingCallRequest { group_id: conversation_id.to_owned(), people: false })
+            .post("/v1/calls/ongoing", &OngoingCallRequest { group_id: conversation_id.clone(), people: false })
             .await;
         let ongoing = match ongoing {
             Ok(ongoing) => ongoing.call_ids,
@@ -1679,6 +1691,8 @@ impl Client {
                 !waits,
             )
             .await;
+        // It may have become part of another just now.
+        let conversation_id = &self.shown(conversation_id)?;
         let joined = match rung {
             Ok(call) => {
                 let (joined, looked) = tokio::join!(self.join_call(conversation_id, &call_id), async {
@@ -1928,8 +1942,12 @@ impl Client {
         Ok(conversations)
     }
 
+    /// A conversation as it is now. For one that became part of another it's that
+    /// one, by its own id: whoever has the first open goes on there.
     pub fn conversation(&self, conversation_id: &str) -> Result<Conversation> {
         let connection = self.db();
+        let conversation_id = crate::merge::shown_in(&connection, conversation_id)?;
+        let conversation_id = conversation_id.as_str();
         type Row = (String, Option<String>, String, i64, i64, Option<String>, bool, bool, Option<i64>, bool);
         // Kept ready: the list of chats asks for each of them.
         let (kind, name, state, last_activity, unread, warning, pinned, muted, muted_until, marked): Row = connection

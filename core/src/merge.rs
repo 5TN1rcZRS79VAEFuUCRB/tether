@@ -25,7 +25,8 @@ use crate::{
 /// was merged into.
 pub(crate) fn shown_in(connection: &Connection, group_id: &str) -> Result<String> {
     let merged: Option<String> = connection
-        .query_row("SELECT merged_into FROM conversations WHERE group_id = ?1", params![group_id], |row| row.get(0))
+        .prepare_cached("SELECT merged_into FROM conversations WHERE group_id = ?1")?
+        .query_row(params![group_id], |row| row.get(0))
         .optional()?
         .flatten();
     Ok(merged.unwrap_or_else(|| group_id.to_owned()))

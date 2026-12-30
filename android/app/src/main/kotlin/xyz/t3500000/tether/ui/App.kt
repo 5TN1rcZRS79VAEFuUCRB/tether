@@ -329,6 +329,9 @@ private fun Signedin(
     /** The message a chat should open at, for the moment that takes. */
     var goTo by remember { mutableStateOf<Pair<String, String>?>(null) }
     val focus = LocalFocusManager.current
+    val partOf by tether.partOf.collectAsStateWithLifecycle()
+    /** The chat a page shows, or the one that this has become part of. */
+    fun chatOn(page: String) = page.removePrefix(CHAT).let { partOf[it] ?: it }
     fun back() { pages = pages.dropLast(1); over = emptyList() }
     fun overBack() { over = over.dropLast(1) }
     fun go(page: String) { focus.clearFocus(); over = over + page }
@@ -368,7 +371,7 @@ private fun Signedin(
         places.SaveableStateProvider("list") {
             Conversations(
                 tether, client,
-                selected = pages.firstOrNull()?.takeIf { wide && it.startsWith(CHAT) }?.removePrefix(CHAT),
+                selected = pages.firstOrNull()?.takeIf { wide && it.startsWith(CHAT) }?.let(::chatOn),
                 onOpen = ::openChat,
                 onClose = { pages = emptyList(); over = emptyList() },
                 // With the camera only if you turn it on.
@@ -410,12 +413,12 @@ private fun Signedin(
                     DisposableEffect(Unit) { onDispose { tether.shareRequest.value = null } }
                 }
                 else -> {
-                    val conversation = page.removePrefix(CHAT)
+                    val conversation = chatOn(page)
                     // Screen readers don't read what's covered.
                     Box(if (over.isEmpty()) Modifier else Modifier.clearAndSetSemantics {}) {
                         Chat(
                             tether, client, conversation,
-                            goTo = goTo?.takeIf { it.first == conversation }?.second,
+                            goTo = goTo?.takeIf { chatOn(it.first) == conversation }?.second,
                             onThere = { goTo = null },
                             beside = wide,
                             onBack = ::back,

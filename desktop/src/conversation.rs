@@ -3411,7 +3411,9 @@ impl ConversationView {
             });
         }
         if draft.reply.is_some() || draft.summary().is_some() {
-            ui.drafts.borrow_mut().insert(self.id.clone(), draft);
+            // In the one that this has become part of, if it has.
+            let now = ui.client.conversation(&self.id).map_or_else(|_| self.id.clone(), |conversation| conversation.id);
+            ui.drafts.borrow_mut().insert(now, draft);
         }
     }
 

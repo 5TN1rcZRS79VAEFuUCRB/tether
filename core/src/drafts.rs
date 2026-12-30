@@ -32,13 +32,15 @@ impl Client {
     /// takes that away.
     pub fn keep_draft(&self, draft: &Draft) -> Result<()> {
         let connection = self.db();
+        // It may have become part of another while this was written.
+        let conversation_id = crate::merge::shown_in(&connection, &draft.conversation_id)?;
         if draft.text.trim().is_empty() && draft.reply_to.is_none() {
-            connection.execute("DELETE FROM drafts WHERE group_id = ?1", params![draft.conversation_id])?;
+            connection.execute("DELETE FROM drafts WHERE group_id = ?1", params![conversation_id])?;
         } else {
             connection.execute(
                 "INSERT INTO drafts (group_id, text, reply_to) VALUES (?1, ?2, ?3)
                  ON CONFLICT (group_id) DO UPDATE SET text = excluded.text, reply_to = excluded.reply_to",
-                params![draft.conversation_id, draft.text, draft.reply_to],
+                params![conversation_id, draft.text, draft.reply_to],
             )?;
         }
         Ok(())

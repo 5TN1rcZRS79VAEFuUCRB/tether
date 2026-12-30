@@ -259,6 +259,24 @@ async fn a_refused_message_can_be_tried_again() {
     assert_eq!(newest(&alice, &dm).status, MessageStatus::Sent);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn one_chat_doesnt_wait_for_whats_waiting_in_another() {
+    let server = server("").await;
+    let (line, alice, bob, with_bob) = alice_and_bob(&server).await;
+    let _carol = server.register("carol", "phone").await;
+    let with_carol = alice.start_dm("carol").await.unwrap();
+    // Nothing gets through to the server for one of them.
+    let stuck = with_bob.clone();
+    line.set_decide(std::sync::Arc::new(move |path| path.contains(&stuck).then_some(Lost::Request)));
+    assert_eq!(alice.send_text(&with_bob, "hi bob").await.unwrap().status, MessageStatus::Sending);
+    assert_eq!(alice.send_text(&with_carol, "hi carol").await.unwrap().status, MessageStatus::Sent);
+    line.set_decide(std::sync::Arc::new(|_| None));
+    // In the same one it goes first, though.
+    alice.send_text(&with_bob, "how are you?").await.unwrap();
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &with_bob), ["alice: hi bob", "alice: how are you?"]);
+}
+
 /// What's announced of messages that weren't sent.
 fn unsent(events: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<(String, String)> {
     std::iter::from_fn(|| events.try_recv().ok())

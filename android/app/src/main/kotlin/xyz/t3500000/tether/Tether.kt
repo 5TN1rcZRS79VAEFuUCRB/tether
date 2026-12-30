@@ -87,6 +87,12 @@ class Tether(private val app: Application) {
     private val eventFlow = MutableSharedFlow<Event>(extraBufferCapacity = 256)
     private val picks = mutableMapOf<String, Picks>()
 
+    /**
+     * Chats that became part of another with the same person, as both began one
+     * at the same moment, and which that is.
+     */
+    val partOf = MutableStateFlow<Map<String, String>>(emptyMap())
+
     val client: StateFlow<TetherClient?> = clientState
     /** Still opening the account on this phone. */
     val starting: StateFlow<Boolean> = startingState
@@ -153,7 +159,8 @@ class Tether(private val app: Application) {
     private val draftWriter = Dispatchers.IO.limitedParallelism(1)
 
     /** Keep what's being written, for when the chat is opened again: also after Android has ended Tether. */
-    fun keepDraft(conversationId: String, text: String, replyTo: String?) {
+    fun keepDraft(chat: String, text: String, replyTo: String?) {
+        val conversationId = partOf.value[chat] ?: chat
         val draft = Draft(conversationId, text, replyTo).takeIf { text.isNotBlank() || replyTo != null }
         if (drafts.value[conversationId] == draft) return
         drafts.value = if (draft == null) drafts.value - conversationId else drafts.value + (conversationId to draft)
@@ -162,6 +169,13 @@ class Tether(private val app: Application) {
             runCatching { client.keepDraft(draft ?: Draft(conversationId, "", null)) }
                 .onFailure { Log.w("Tether", "couldn't keep a draft", it) }
         }
+    }
+
+    /** The chat became part of that one: what's being written in it, and picked to send, goes along. */
+    fun goOnIn(kept: String, chat: String) {
+        partOf.value += chat to kept
+        drafts.value[chat]?.let { drafts.value = drafts.value - chat + (kept to it.copy(conversationId = kept)) }
+        picks.remove(chat)?.takeIf { it.any }?.let { picks[kept] = it }
     }
 
     /** Left a chat with something written: stop saying you're typing. */
@@ -476,6 +490,7 @@ class Tether(private val app: Application) {
         me.value = null
         Hues.forget()
         drafts.value = emptyMap()
+        partOf.value = emptyMap()
         picks.values.forEach(Picks::clear)
         picks.clear()
         notifications.forget()

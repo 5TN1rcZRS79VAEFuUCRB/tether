@@ -73,16 +73,14 @@ fn status_of(connection: &Connection, conversation_id: &str, message_id: &str) -
         .optional()?)
 }
 
-/// What's waiting, oldest first; in one conversation when given.
-fn waiting(connection: &Connection, conversation_id: Option<&str>) -> Result<Vec<Waiting>> {
+/// What's waiting, oldest first.
+fn waiting(connection: &Connection) -> Result<Vec<Waiting>> {
     let rows: Vec<(String, String, i64, String, bool, bool)> = connection
         .prepare_cached(
             "SELECT group_id, id, sent_at, body, deleted, edited_at IS NOT NULL FROM messages
-             WHERE status = 'sending' AND (?1 IS NULL OR group_id = ?1) ORDER BY sent_at, rowid",
+             WHERE status = 'sending' ORDER BY sent_at, rowid",
         )?
-        .query_map(params![conversation_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
-        })?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows
         .into_iter()
@@ -92,6 +90,12 @@ fn waiting(connection: &Connection, conversation_id: Option<&str>) -> Result<Vec
                 .then_some(Waiting { conversation_id, message_id, sent_at, body, deleted, edited })
         })
         .collect())
+}
+
+/// The one with this id, in whichever conversation it is by now: two with the
+/// same person can become one while it waits (see merge.rs).
+fn waiting_one(connection: &Connection, message_id: &str) -> Result<Option<Waiting>> {
+    Ok(waiting(connection)?.into_iter().find(|message| message.message_id == message_id))
 }
 
 /// Nothing is being uploaded any more, once this goes.
@@ -135,12 +139,12 @@ impl Client {
     /// Send everything that's waiting, uploading files first where that's
     /// still to be done. An error means some of it is waiting still.
     pub async fn send_waiting(&self) -> Result<()> {
-        self.send_ready(None).await?;
+        self.send_ready().await?;
         let files: Vec<Waiting> =
-            waiting(&self.db(), None)?.into_iter().filter(|message| needs_upload(&message.body).is_some()).collect();
+            waiting(&self.db())?.into_iter().filter(|message| needs_upload(&message.body).is_some()).collect();
         for file in files {
-            match self.upload_waiting(&file.conversation_id, &file.message_id).await {
-                Ok(true) => self.send_ready(Some(&file.conversation_id)).await?,
+            match self.upload_waiting(&file.message_id).await {
+                Ok(true) => self.send_ready().await?,
                 Ok(false) => {}
                 Err(error) if error.is_temporary() => return Err(error),
                 // The others don't wait for that one.
@@ -167,7 +171,7 @@ impl Client {
     /// the others, and can now.
     pub fn anything_to_send(&self) -> Result<bool> {
         let connection = self.db();
-        for message in waiting(&connection, None)? {
+        for message in waiting(&connection)? {
             if !crate::behind::is_behind(&connection, &message.conversation_id)? {
                 return Ok(true);
             }
@@ -186,15 +190,15 @@ impl Client {
     /// Send what's waiting and needs no upload, oldest first. Stops when the
     /// server can't be reached; one it refuses is marked as not sent, and the
     /// rest go on.
-    pub(crate) async fn send_ready(&self, conversation_id: Option<&str>) -> Result<()> {
+    pub(crate) async fn send_ready(&self) -> Result<()> {
         self.give_up_on_old_ones()?;
-        let ready = waiting(&self.db(), conversation_id)?;
+        let ready = waiting(&self.db())?;
         for message in ready.iter().filter(|message| needs_upload(&message.body).is_none()) {
             // The others don't wait for that one.
             if self.is_behind(&message.conversation_id)? {
                 continue;
             }
-            match self.send_one(&message.conversation_id, &message.message_id).await {
+            match self.send_one(&message.message_id).await {
                 // Nor if that only turned out now.
                 Ok(()) | Err(Error::Behind) => {}
                 Err(error) if error.is_temporary() => return Err(error),
@@ -209,8 +213,8 @@ impl Client {
 
     /// Send a message that was just stored, after any still waiting before
     /// it. `Ok` also when it has to wait: its status says so.
-    pub(crate) async fn send_stored(&self, conversation_id: &str, message_id: &str) -> Result<()> {
-        let result = self.try_stored(conversation_id, message_id).await;
+    pub(crate) async fn send_stored(&self, message_id: &str) -> Result<()> {
+        let result = self.try_stored(message_id).await;
         match result {
             Err(error) if error.is_temporary() => {
                 tracing::info!("a message has to wait: {error}");
@@ -221,32 +225,31 @@ impl Client {
         }
     }
 
-    async fn try_stored(&self, conversation_id: &str, message_id: &str) -> Result<()> {
-        self.upload_waiting(conversation_id, message_id).await?;
-        let before: Vec<Waiting> = waiting(&self.db(), Some(conversation_id))?;
-        for message in before.iter().take_while(|message| message.message_id != message_id) {
+    async fn try_stored(&self, message_id: &str) -> Result<()> {
+        self.upload_waiting(message_id).await?;
+        let all = waiting(&self.db())?;
+        let Some(this) = all.iter().find(|message| message.message_id == message_id) else { return Ok(()) };
+        let before = all.iter().take_while(|message| message.message_id != message_id);
+        for message in before.filter(|message| message.conversation_id == this.conversation_id) {
             // Files go when they're uploaded; nothing waits for them.
             if needs_upload(&message.body).is_some() {
                 continue;
             }
-            if let Err(error) = self.send_one(conversation_id, &message.message_id).await
+            if let Err(error) = self.send_one(&message.message_id).await
                 && error.is_temporary()
             {
                 return Err(error);
             }
         }
-        self.send_one(conversation_id, message_id).await
+        self.send_one(message_id).await
     }
 
     /// Send one waiting message, unless someone else just did.
-    async fn send_one(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+    async fn send_one(&self, message_id: &str) -> Result<()> {
         let _op = self.inner.op.lock().await;
         // As it is now: it may have been sent, changed or deleted meanwhile.
-        let Some(message) =
-            waiting(&self.db(), Some(conversation_id))?.into_iter().find(|message| message.message_id == message_id)
-        else {
-            return Ok(());
-        };
+        let Some(message) = waiting_one(&self.db(), message_id)? else { return Ok(()) };
+        let conversation_id = message.conversation_id.as_str();
         if needs_upload(&message.body).is_some() {
             return Ok(());
         }
@@ -316,10 +319,8 @@ impl Client {
 
     /// Upload a waiting message's file, if that's still to be done. Returns
     /// whether the message can go now.
-    async fn upload_waiting(&self, conversation_id: &str, message_id: &str) -> Result<bool> {
-        let find = || -> Result<Option<Waiting>> {
-            Ok(waiting(&self.db(), Some(conversation_id))?.into_iter().find(|message| message.message_id == message_id))
-        };
+    async fn upload_waiting(&self, message_id: &str) -> Result<bool> {
+        let find = || waiting_one(&self.db(), message_id);
         // Nothing to wait for, whatever else is uploading.
         match find()? {
             None => return Ok(false),
@@ -338,7 +339,7 @@ impl Client {
                     }
                 };
                 tokio::select! {
-                    uploaded = self.upload_telling(conversation_id, message_id, ciphertext) => uploaded,
+                    uploaded = self.upload_telling(message_id, ciphertext) => uploaded,
                     // Nobody wants it any more.
                     () = deleted => return Ok(false),
                 }
@@ -348,7 +349,10 @@ impl Client {
         let blob_id = match uploaded {
             Ok(blob_id) => blob_id,
             Err(error) => {
-                if !error.is_temporary() {
+                if !error.is_temporary()
+                    && let Some(message) = find()?
+                {
+                    let conversation_id = message.conversation_id.as_str();
                     self.db().execute(
                         "UPDATE messages SET status = 'failed' WHERE group_id = ?1 AND id = ?2 AND status = 'sending'",
                         params![conversation_id, message_id],
@@ -358,20 +362,25 @@ impl Client {
                 return Err(error);
             }
         };
+        let connection = self.db();
+        let Some(message) = waiting_one(&connection, message_id)? else { return Ok(false) };
         // Unless it was deleted during the upload.
-        let updated = self.db().execute(
+        let updated = connection.execute(
             "UPDATE messages SET body = json_set(body, '$.blob_id', ?3)
              WHERE group_id = ?1 AND id = ?2 AND status = 'sending' AND deleted = 0",
-            params![conversation_id, message_id, blob_id],
+            params![message.conversation_id, message_id, blob_id],
         )?;
         Ok(updated > 0)
     }
 
     /// Upload a message's file, saying how far it is as it goes.
-    async fn upload_telling(&self, conversation_id: &str, message_id: &str, ciphertext: Vec<u8>) -> Result<String> {
+    async fn upload_telling(&self, message_id: &str, ciphertext: Vec<u8>) -> Result<String> {
         let told = |percent: u8| {
             *self.inner.uploaded.lock().expect("uploaded lock") = Some((message_id.to_owned(), percent));
-            self.changed(conversation_id, message_id);
+            let message = waiting_one(&self.db(), message_id);
+            if let Ok(Some(message)) = message {
+                self.changed(&message.conversation_id, message_id);
+            }
         };
         // A small one is there before anyone could read it.
         if ciphertext.len() < 500_000 {
@@ -400,6 +409,7 @@ impl Client {
 
     /// Try a message that wasn't sent once more. It moves to the end.
     pub async fn resend(&self, conversation_id: &str, message_id: &str) -> Result<()> {
+        let conversation_id = &self.shown(conversation_id)?;
         let body: Option<String> = self
             .db()
             .query_row(
@@ -429,7 +439,7 @@ impl Client {
             params![conversation_id, message_id, crate::now_ms(), body, time],
         )?;
         self.changed(conversation_id, message_id);
-        self.send_stored(conversation_id, message_id).await
+        self.send_stored(message_id).await
     }
 
     /// Change a message that hasn't gone yet. `false` if it has. Caller holds
@@ -499,8 +509,9 @@ impl Client {
 
     /// A message as it's stored now.
     pub(crate) fn stored_status(&self, message: &mut Message) -> Result<()> {
-        let row: Option<(String, i64, String)> = self
-            .db()
+        let connection = self.db();
+        message.conversation_id = crate::merge::shown_in(&connection, &message.conversation_id)?;
+        let row: Option<(String, i64, String)> = connection
             .query_row(
                 "SELECT status, received_at, body FROM messages WHERE group_id = ?1 AND id = ?2",
                 params![message.conversation_id, message.id],

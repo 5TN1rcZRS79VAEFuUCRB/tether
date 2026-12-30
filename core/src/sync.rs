@@ -290,7 +290,7 @@ impl Client {
             self.merge_duplicates();
             result
         };
-        if let Err(error) = self.send_ready(None).await {
+        if let Err(error) = self.send_ready().await {
             tracing::info!("messages are still waiting: {error}");
             self.inner.outbox.notify_one();
         }

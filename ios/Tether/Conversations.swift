@@ -51,7 +51,7 @@ struct ConversationsView: View {
                 titleVisibility: .visible, presenting: deleting
             ) { chat in
                 Button("Delete Chat", role: .destructive) {
-                    if open == chat.id { open = nil }
+                    if showing == chat.id { open = nil }
                     try? client.forget(conversationId: chat.id)
                 }
             } message: { _ in
@@ -108,8 +108,11 @@ struct ConversationsView: View {
     }
 
     private func chat(_ id: String) -> some View {
-        ChatView(client: client, id: id, goTo: $goTo, beside: beside) { open = nil }.id(id)
+        ChatPage(client: client, first: id, goTo: $goTo, beside: beside) { open = nil }.id(id)
     }
+
+    /// The open one as the list has it: it may have become part of another.
+    private var showing: String? { open.map { model.partOf[$0] ?? $0 } }
 
     @ViewBuilder
     private var nothingOpen: some View {
@@ -126,7 +129,7 @@ struct ConversationsView: View {
     // MARK: The list
 
     private var list: some View {
-        List(selection: $open) {
+        List(selection: Binding { showing } set: { open = $0 }) {
             if search.isEmpty, !people.isEmpty {
                 PeopleLine(mates: mates, onTap: talk)
                     .plainRow(.init(top: 0, leading: 0, bottom: 6, trailing: 0))
@@ -267,7 +270,7 @@ struct ConversationsView: View {
 
     private func row(_ conversation: Conversation) -> some View {
         ConversationRow(
-            conversation: conversation, isOpen: open == conversation.id, typing: typing[conversation.id] ?? []
+            conversation: conversation, isOpen: showing == conversation.id, typing: typing[conversation.id] ?? []
         ) { model.calls.start(conversation, callId: $0, video: false) }
             .swipeActions(edge: .leading) {
                 pinButton(conversation).tint(.highest)
@@ -320,7 +323,7 @@ struct ConversationsView: View {
         } else {
             Button("Mark as Unread", sign: .messageSquareDot) {
                 // Open beside the list, it would be read again at once.
-                if open == chat.id { open = nil }
+                if showing == chat.id { open = nil }
                 Task { try? await offMain { try client.markUnread(conversationId: chat.id) } }
             }
         }
@@ -431,6 +434,21 @@ extension Conversation {
 
     /// How much is unread. That a call began isn't counted while it goes on: the list says so by itself.
     var news: UInt32 { call?.unread == true && unread > 0 ? unread - 1 : unread }
+}
+
+/// The chat a page was opened for. When that becomes part of another with the
+/// same person, it goes on in place as that one, keyboard and all.
+private struct ChatPage: View {
+    let client: TetherClient
+    let first: String
+    @Binding var goTo: String?
+    let beside: Bool
+    let onClose: () -> Void
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ChatView(client: client, id: model.partOf[first] ?? first, goTo: $goTo, beside: beside, onClose: onClose)
+    }
 }
 
 private struct ConversationRow: View {

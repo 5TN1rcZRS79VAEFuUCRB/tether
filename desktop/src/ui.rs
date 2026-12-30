@@ -1002,6 +1002,7 @@ impl Ui {
             }
             Event::ConversationsChanged => {
                 self.notifications.read_elsewhere(self);
+                self.follow_merged();
                 // Also when history from another device filled in messages.
                 if let Some(view) = self.current.borrow().as_ref() {
                     view.refresh_header();
@@ -1858,6 +1859,37 @@ impl Ui {
         self.fetch_media(id);
         view.focus_composer();
         self.queue_refresh();
+    }
+
+    /// The open conversation became part of another with the same person, as
+    /// both began one at the same moment: go on in that, with what's being
+    /// written.
+    fn follow_merged(self: &Rc<Self>) {
+        let Some(open) = self.current_id() else { return };
+        let Ok(now) = self.client.conversation(&open).map(|conversation| conversation.id) else { return };
+        if now == open {
+            return;
+        }
+        let page = self.current.borrow().as_ref().map(|view| view.root().clone());
+        let writing =
+            page.is_some_and(|page| gtk::prelude::RootExt::focus(&self.window).is_some_and(|at| at.is_ancestor(&page)));
+        self.leave_current();
+        let view = match ConversationView::new(self, &now) {
+            Ok(view) => view,
+            Err(error) => return self.toast(&error.to_string()),
+        };
+        if !self.showing_call.get() {
+            self.show_page(view.root(), &view.title(), Turn::AtOnce);
+        }
+        *self.current.borrow_mut() = Some(view.clone());
+        self.keep_open(&now);
+        if self.on_screen(&now) {
+            self.read(&now);
+        }
+        self.fetch_media(&now);
+        if writing {
+            view.focus_composer();
+        }
     }
 
     /// Open the conversation that was open when Tether quit. Not one with
