@@ -33,6 +33,8 @@ extension View {
             .presentationDetents(heights)
             .presentationBackground(ground.under)
             .presentationCornerRadius(20)
+            // On an iPhone that's turned sideways a low one stays low, too: else it fills the display.
+            .presentationCompactAdaptation(horizontal: .sheet, vertical: heights.contains(.large) ? .automatic : .none)
     }
 }
 
