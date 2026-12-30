@@ -132,7 +132,8 @@
   to install apps the first time. After that, new ones come by themselves
   there too (Android 12 or newer): over Wi-Fi, while nobody's using the phone.
   That takes Tether's notifications away, so it waits up to three days for
-  you to see them (`Updates.kt`). Apple updates iPhones. An app only takes a
+  you to see them (`Updates.kt`). Android compiles a new one while it installs
+  it, so it's as fast from the start as it will be. Apple updates iPhones. An app only takes a
   version signed with the project's key, which neither the server nor GitHub
   has (`core/src/update.rs`).
 - **Formatting**: messages are sent as typed, and shown with the part of

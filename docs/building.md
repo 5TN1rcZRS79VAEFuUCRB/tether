@@ -197,6 +197,19 @@ It also changes one call inside LiveKit as it's packed into the app, for the
 order of a camera's sizes (`OrderSizes` in `app/build.gradle.kts`). If a new
 version of LiveKit does it another way, the build stops and says so.
 
+Pages slide over one another (`look/Turn.kt`): the new one is drawn once, with
+everything on it, and then only moved, as a layer. A chat is read for that
+before its page comes (`ui/Opening.kt`). While something moves, nothing else is
+done: what's on a page asks `LocalPageNow` when it may go on.
+
+Android compiles an app's code by and by, most of it only in a night on the
+charger, and until then everything moves in jerks. What's compiled from the
+start is in `app/src/main/baseline-prof.txt`. Tether hands Android that list
+together with an update it installs (`Compiled.kt`, from Android 9 on); an APK
+that somebody installs by hand does it at its first start, for the next night.
+`adb shell dumpsys package dexopt` says how it is: `speed-profile` is compiled,
+`verify` isn't.
+
 APKs come out one per CPU type (`arm64-v8a` for phones, `x86_64` for the
 emulator); `-PforEmulator` builds only the latter, in a third of the time. `./gradlew assembleRelease` signs with the key described in
 `~/.config/tether-release/signing.properties` (`storeFile`, `storePassword`,

@@ -223,6 +223,8 @@ dependencies {
     // Makes videos small enough to send.
     implementation("androidx.media3:media3-transformer:1.11.2")
     implementation("androidx.media3:media3-effect:1.11.2")
+    // Compose brings it along: it hands Android the list of what to compile. An update takes that along, too.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.0")
     // UniFFI's Kotlin calls into the Rust library through JNA.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     testImplementation("junit:junit:4.13.2")

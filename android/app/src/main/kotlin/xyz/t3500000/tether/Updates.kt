@@ -159,6 +159,8 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
     }
 
     private suspend fun install(release: Release, file: File, quiet: Boolean = false) {
+        // Only the app itself, if it didn't work with what makes it fast from the start.
+        val plain = settings.getBoolean(PLAIN, false)
         runCatching {
             withContext(Dispatchers.IO) {
                 val installer = app.packageManager.packageInstaller
@@ -170,33 +172,55 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
                 if (Build.VERSION.SDK_INT >= 31) {
                     params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 }
+                val compiled = if (plain) null else runCatching { Compiled.beside(app, file) }.getOrNull()
                 val id = installer.createSession(params)
                 installer.openSession(id).use { session ->
-                    session.openWrite("tether", 0, file.length()).use { out ->
+                    // Android goes by these names: the second one belongs to the first.
+                    session.openWrite("base.apk", 0, file.length()).use { out ->
                         file.inputStream().use { it.copyTo(out) }
+                        session.fsync(out)
+                    }
+                    if (compiled != null) session.openWrite("base.dm", 0, compiled.size.toLong()).use { out ->
+                        out.write(compiled)
                         session.fsync(out)
                     }
                     if (!quiet) settings.edit(commit = true) { putString(INSTALLING, release.version) }
                     // Android fills in how it went.
                     val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                     val answer = Intent(app, UpdateReceiver::class.java).setAction(UpdateReceiver.ANSWER)
-                        .putExtra(UpdateReceiver.QUIET, quiet)
+                        .putExtra(UpdateReceiver.QUIET, quiet).putExtra(UpdateReceiver.PLAIN, plain)
                     session.commit(
                         PendingIntent.getBroadcast(app, 0, answer, PendingIntent.FLAG_UPDATE_CURRENT or mutable).intentSender,
                     )
                 }
             }
-        }.onFailure { if (quiet) Log.w("Tether", "couldn't install the new version", it) else failed(it.message) }
+        }.onFailure {
+            if (!plain && it !is CancellationException) {
+                settings.edit(commit = true) { putBoolean(PLAIN, true) }
+                return install(release, file, quiet)
+            }
+            if (quiet) Log.w("Tether", "couldn't install the new version", it) else failed(it.message)
+        }
     }
 
     /** What Android says about installing it. Nothing once it's done: that ends Tether. */
     fun answered(intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-        if (intent.getBooleanExtra(UpdateReceiver.QUIET, false)) {
-            // If Android wants to ask first, that's for when somebody's there.
-            Log.i("Tether", "installing it: $status ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
-            return
+        val quiet = intent.getBooleanExtra(UpdateReceiver.QUIET, false)
+        if (quiet) Log.i("Tether", "installing it: $status ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
+        val refused = status !in listOf(PackageInstaller.STATUS_SUCCESS, PackageInstaller.STATUS_PENDING_USER_ACTION, PackageInstaller.STATUS_FAILURE_ABORTED)
+        if (refused && !intent.getBooleanExtra(UpdateReceiver.PLAIN, true)) {
+            // It may be what went along with it. So the app alone: right away, or the next
+            // time nobody's looking, as Android asks when two follow each other that fast.
+            settings.edit(commit = true) {
+                putBoolean(PLAIN, true)
+                remove(TRIED)
+            }
+            if (quiet) return
+            found.value?.let { known -> known.file?.let { file -> scope.launch { install(known.release, file) }; return } }
         }
+        // If Android wants to ask first, that's for when somebody's there.
+        if (quiet) return
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val ask = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java) ?: return
@@ -218,6 +242,7 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
     /** This is the new version. Android has closed Tether for it, so say that it's done. */
     @SuppressLint("MissingPermission") // Without it, nothing is said.
     fun installed() {
+        settings.edit { remove(PLAIN) }
         if (settings.getString(INSTALLING, null) == null) return
         settings.edit { remove(INSTALLING) }
         val manager = NotificationManagerCompat.from(app)
@@ -242,6 +267,7 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
         const val UNSEEN = 3 * 24 * 60 * 60 * 1000L
         const val INSTALLING = "installing"
         const val TRIED = "tried"
+        const val PLAIN = "plain"
         const val CHANNEL = "updates"
         const val ID = 3
     }
@@ -260,6 +286,7 @@ class UpdateReceiver : BroadcastReceiver() {
     companion object {
         const val ANSWER = "xyz.t3500000.tether.INSTALLED"
         const val QUIET = "quiet"
+        const val PLAIN = "plain"
     }
 }
 
