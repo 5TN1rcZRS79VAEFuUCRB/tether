@@ -41,6 +41,14 @@ enum Command {
         #[arg(long, default_value = "terminal")]
         device: String,
     },
+    /// Bring an account back with its recovery key, which is read from stdin. Its other devices are signed out.
+    Restore {
+        username: String,
+        #[arg(long, default_value = "terminal")]
+        device: String,
+    },
+    /// Make a recovery key for the account, and print it. An older one stops working.
+    RecoveryKey,
     /// Approve a new device, given the code it shows.
     Approve {
         code: String,
@@ -353,6 +361,14 @@ async fn main() -> Result<()> {
             println!("Linked to @{}.", client.account().username);
             return Ok(());
         }
+        Command::Restore { username, device } => {
+            let mut key = String::new();
+            std::io::stdin().read_line(&mut key)?;
+            let client = Client::recover(config, username, key.trim(), device, "cli").await?;
+            std::fs::write(cli.data.join("server"), &cli.server)?;
+            println!("@{} is back.", client.account().username);
+            return Ok(());
+        }
         _ => {}
     }
 
@@ -366,7 +382,8 @@ async fn main() -> Result<()> {
     }
     let me = client.account().clone();
     match cli.command {
-        Command::Register { .. } | Command::Link { .. } => unreachable!(),
+        Command::Register { .. } | Command::Link { .. } | Command::Restore { .. } => unreachable!(),
+        Command::RecoveryKey => println!("{}", client.set_up_recovery().await?),
         Command::Approve { code } => {
             client.approve_link(&code).await?;
             println!("Approved. The new device finishes on its own.");
