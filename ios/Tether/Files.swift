@@ -93,6 +93,14 @@ enum Thumbnails {
         if let image { cache.setObject(image, forKey: attachment.fileId as NSString) }
         return image
     }
+
+    /// Those of them that needn't come from the server, all at once.
+    static func fetch(_ client: TetherClient, _ attachments: [Attachment]) async {
+        let here = (try? await offMain { attachments.filter { client.isHere(attachment: $0) } }) ?? []
+        await withTaskGroup(of: Void.self) { all in
+            for attachment in here { all.addTask { _ = await load(client, attachment) } }
+        }
+    }
 }
 
 struct AttachmentView: View {

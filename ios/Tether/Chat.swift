@@ -48,13 +48,27 @@ struct ChatView: View {
     /// Where the chat opens: at the row with that line, say.
     @State private var opensAt: Scrolling.Spot = .end
     /// How many messages to show: more load as you scroll up to the oldest.
-    @State private var limit: UInt32 = Self.page
+    @State private var limit = Opening.few
     /// How many were asked for when those that are here came.
-    @State private var asked: UInt32 = Self.page
+    @State private var asked = Opening.few
     @State private var place = ListPlace()
     private static let page: UInt32 = 300
-    /// Opening a chat, at most this many are loaded to show where you left off.
-    private static let mostUnread: UInt32 = 2000
+
+    /// `opening`: what it opens with, unless that took too long to read.
+    init(
+        client: TetherClient, id: String, goTo: Binding<String?>, beside: Bool, opening: Opening?, onClose: @escaping () -> Void
+    ) {
+        (self.client, self.id, self.beside, self.onClose) = (client, id, beside, onClose)
+        _goTo = goTo
+        guard let opening else { return }
+        _conversation = State(initialValue: opening.conversation)
+        _messages = State(initialValue: opening.messages)
+        _rows = State(initialValue: opening.rows)
+        _newFrom = State(initialValue: opening.newFrom)
+        _opensAt = State(initialValue: opening.opensAt)
+        _limit = State(initialValue: opening.asked)
+        _asked = State(initialValue: opening.asked)
+    }
 
     var body: some View {
         let _ = prepare()
@@ -127,9 +141,17 @@ struct ChatView: View {
                 if conversation?.kind == .dm { onClose() }
             }
         }
-        .task { await reload() }
-        // Pictures and videos further up are here before you scroll to them.
-        .task { try? await client.fetchMedia(conversationId: id) }
+        .task {
+            await reload()
+            // The rest once the page has come in, so that nothing gets in its way.
+            guard (try? await Task.sleep(for: .milliseconds(700))) != nil else { return }
+            if limit < Self.page {
+                limit = Self.page
+                refresh()
+            }
+            // Pictures and videos further up are here before you scroll to them.
+            try? await client.fetchMedia(conversationId: id)
+        }
         .onAppear {
             model.visible = id
             model.notifications.clear(id)
@@ -546,26 +568,17 @@ struct ChatView: View {
 
     private func reload() async {
         let (client, id) = (client, model.partOf[id] ?? id)
-        var limit = limit
+        if conversation == nil {
+            // It wasn't there in time.
+            let (wanted, least) = (goTo, limit)
+            if let opening = try? await offMain({ try Opening.read(client, id, wanted: wanted, least: least) }), conversation == nil {
+                (conversation, messages, rows, newFrom) = (opening.conversation, opening.messages, opening.rows, opening.newFrom)
+                (opensAt, asked) = (opening.opensAt, opening.asked)
+                limit = max(limit, asked)
+            }
+        }
         // Only what's on screen counts as read.
         let reading = model.reading
-        let firstTime = conversation == nil
-        let wanted = firstTime ? goTo : nil
-        var left: String?
-        if firstTime {
-            // From where you left off, unless that's very far. Or at the one that's asked for.
-            let found = try? await offMain {
-                let left = try client.firstUnread(conversationId: id)
-                let depth = try left.flatMap { try client.depth(conversationId: id, messageId: $0) } ?? 0
-                return (left, depth, try wanted.flatMap { try client.depth(conversationId: id, messageId: $0) } ?? 0)
-            }
-            if let (first, depth, far) = found {
-                left = first
-                if depth >= limit, depth <= Self.mostUnread { limit = depth + 50 }
-                if far >= limit { limit = far + 50 }
-            }
-            self.limit = max(self.limit, limit)
-        }
         let most = limit
         let since = reading ? cameBack : nil
         let loaded = try? await offMain {
@@ -591,21 +604,8 @@ struct ChatView: View {
             // to them is the movement, and the two animated together made
             // the chat drop and spring back when you sent one.
             let arrived = loaded.1.last?.id != messages.last?.id || loaded.1.count != messages.count
-            // Something may have come in during the first time: that makes two,
-            // and the second finds everything read already.
-            if firstTime, let left {
-                newFrom = left
-            } else if arrived, loaded.1.last?.outgoing == true {
-                newFrom = nil
-            }
+            if arrived, loaded.1.last?.outgoing == true, loaded.1.last?.id != messages.last?.id { newFrom = nil }
             let rows = shownMessages(loaded.1, newFrom: newFrom, all: loaded.1.count < Int(most)).bending(like: self.rows)
-            if firstTime, opensAt == .end {
-                if let wanted, loaded.1.contains(where: { $0.id == wanted }) {
-                    opensAt = .middle(rowShowing(wanted, in: loaded.1, newFrom: newFrom))
-                } else if let new = rows.first(where: \.new) {
-                    opensAt = .upper(new.id)
-                }
-            }
             if conversation != loaded.0 || messages != loaded.1 || self.rows != rows || asked != most {
                 withAnimation(arrived ? nil : .snappy(duration: 0.25)) {
                     (conversation, messages, asked) = (loaded.0, loaded.1, most)
@@ -828,7 +828,7 @@ extension ShownMessage {
 
 extension [ShownMessage] {
     /// The line beside them bends to the same sides as before, whatever came above them.
-    fileprivate func bending(like before: [ShownMessage]) -> [ShownMessage] {
+    func bending(like before: [ShownMessage]) -> [ShownMessage] {
         guard let known = before.first(where: \.tie.first), let same = first(where: { $0.id == known.id }),
               same.tie.right != known.tie.right else { return self }
         return map {

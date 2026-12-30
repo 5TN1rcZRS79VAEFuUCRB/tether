@@ -376,6 +376,22 @@ final class AppModel {
         return image
     }
 
+    /// Read these before anybody asks for them: what's on its way onto the screen would have to wait for each.
+    func look(up ids: [String]) async {
+        let new = Set(ids).subtracting(pictures.keys)
+        guard let client, !new.isEmpty else { return }
+        let version = pictureVersion
+        let read = try? await offMain {
+            new.map { id in
+                let image = (try? client.picture(id: id)).flatMap { $0 }.flatMap(UIImage.init(data:))
+                return (id, image?.preparingForDisplay() ?? image)
+            }
+        }
+        // One of them may have changed meanwhile.
+        guard let read, version == pictureVersion, self.client === client else { return }
+        for (id, image) in read where !pictures.keys.contains(id) { pictures.updateValue(image, forKey: id) }
+    }
+
     /// The same by their name, of somebody you have a chat with.
     func picture(named name: String) -> UIImage? { picture(ids[name]) }
 }

@@ -11,6 +11,9 @@ struct ConversationsView: View {
     @State private var people: [String] = []
     /// The conversation that's open: beside the list on an iPad, over it on an iPhone.
     @State private var open: String?
+    /// The one that's about to, once what it opens with has been read.
+    @State private var coming: String?
+    @State private var openings = Openings()
     /// A message to show in it, once it's open.
     @State private var goTo: String?
     @State private var sheet: Sheet?
@@ -73,16 +76,16 @@ struct ConversationsView: View {
                 guard let wanted = model.openRequest else { return }
                 model.openRequest = nil
                 if !model.showingKey { sheet = nil }
-                open = wanted
+                go(to: wanted)
             }
             // A sheet would cover the call.
             .onChange(of: model.calls.active?.uuid) { if !model.showingKey { sheet = nil } }
             .sheet(item: $sheet) { sheet in
                 switch sheet {
-                case .new: NewChatView(client: client) { self.sheet = .group } onStarted: { open = $0 }
+                case .new: NewChatView(client: client) { self.sheet = .group } onStarted: { go(to: $0) }
                 case .group:
                     PeopleSheet(client: client, title: "New Group", action: "Create", named: true) { name, people in
-                        open = try await client.createGroup(name: name, usernames: people)
+                        go(to: try await client.createGroup(name: name, usernames: people))
                     }
                 case .account: AccountView(client: client)
                 }
@@ -108,11 +111,30 @@ struct ConversationsView: View {
     }
 
     private func chat(_ id: String) -> some View {
-        ChatPage(client: client, first: id, goTo: $goTo, beside: beside) { open = nil }.id(id)
+        ChatPage(client: client, first: id, goTo: $goTo, beside: beside, opening: openings.of(id)) { open = nil }.id(id)
+    }
+
+    /// Open that chat, at this message if there's one. Its page comes in with everything on it: what it opens with is read
+    /// first, which takes no time anybody would notice.
+    private func go(to chat: String, at message: String? = nil) {
+        guard chat != coming else { return }
+        if chat == open, coming == nil {
+            if let message { goTo = message }
+            return
+        }
+        coming = chat
+        Task {
+            await openings.read(client, chat, wanted: message)
+            // Another one was chosen meanwhile.
+            guard coming == chat else { return }
+            coming = nil
+            goTo = message
+            open = chat
+        }
     }
 
     /// The open one as the list has it: it may have become part of another.
-    private var showing: String? { open.map { model.partOf[$0] ?? $0 } }
+    private var showing: String? { (coming ?? open).map { model.partOf[$0] ?? $0 } }
 
     @ViewBuilder
     private var nothingOpen: some View {
@@ -129,7 +151,7 @@ struct ConversationsView: View {
     // MARK: The list
 
     private var list: some View {
-        List(selection: Binding { showing } set: { open = $0 }) {
+        List(selection: Binding { showing } set: { if let chat = $0 { go(to: chat) } else { open = nil } }) {
             if search.isEmpty, !people.isEmpty {
                 PeopleLine(mates: mates, onTap: talk)
                     .plainRow(.init(top: 0, leading: 0, bottom: 6, trailing: 0))
@@ -148,10 +170,7 @@ struct ConversationsView: View {
                     .selectionDisabled()
                 ForEach(hits, id: \.message.id) { hit in
                     if let chat = conversations.first(where: { $0.id == hit.message.conversationId }) {
-                        Button {
-                            goTo = hit.message.id
-                            open = chat.id
-                        } label: { HitRow(hit: hit, chat: chat) }
+                        Button { go(to: chat.id, at: hit.message.id) } label: { HitRow(hit: hit, chat: chat) }
                             .buttonStyle(.dims)
                             .plainRow()
                             .selectionDisabled()
@@ -341,10 +360,11 @@ struct ConversationsView: View {
             let read = try client.conversations()
             return (read, Hues.given(read, client))
         }) {
+            await model.look(up: read.compactMap(\.pictureId) + read.flatMap(\.members).prefix(60).map(\.userId))
             Hues.shared.know(hues)
             learn(read)
             // A chat that moved, as when it's pinned, is seen to move.
-            withAnimation(loaded ? .snappy(duration: 0.25) : nil) { conversations = read }
+            if read != conversations { withAnimation(loaded ? .snappy(duration: 0.25) : nil) { conversations = read } }
         }
         loaded = true
     }
@@ -374,13 +394,13 @@ struct ConversationsView: View {
     /// Open the chat with only them, or start it.
     private func talk(to mate: PeopleLine.Mate) {
         if let chat = conversations.first(where: { $0.kind == .dm && $0.members.first?.userId == mate.id }) {
-            open = chat.id
+            go(to: chat.id)
             return
         }
         guard !starting else { return }
         starting = true
         Task {
-            do { open = try await client.startDm(username: mate.name) } catch { problem = error.text }
+            do { go(to: try await client.startDm(username: mate.name)) } catch { problem = error.text }
             starting = false
         }
     }
@@ -402,7 +422,7 @@ struct ConversationsView: View {
                     let id = try await client.startDm(username: username)
                     search = ""
                     searching = false
-                    open = id
+                    go(to: id)
                 } catch {
                     startError = error.text
                 }
@@ -443,11 +463,12 @@ private struct ChatPage: View {
     let first: String
     @Binding var goTo: String?
     let beside: Bool
+    let opening: Opening?
     let onClose: () -> Void
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        ChatView(client: client, id: model.partOf[first] ?? first, goTo: $goTo, beside: beside, onClose: onClose)
+        ChatView(client: client, id: model.partOf[first] ?? first, goTo: $goTo, beside: beside, opening: opening, onClose: onClose)
     }
 }
 
