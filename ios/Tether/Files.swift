@@ -81,10 +81,16 @@ enum Thumbnails {
     /// At once when it was shown before, so scrolling back doesn't flicker.
     static func known(_ attachment: Attachment) -> UIImage? { cache.object(forKey: attachment.fileId as NSString) }
 
+    /// It was seen already, before it was sent.
+    static func keep(_ image: UIImage, for attachment: Attachment) { cache.setObject(image, forKey: attachment.fileId as NSString) }
+
+    /// Your own is stored by now, as another file than it was known as until then.
+    static func keep(_ made: Attachment, as stored: Attachment) { if let image = known(made) { keep(image, for: stored) } }
+
     /// Nil if it can't be had, or is too big to fetch without being asked to.
     static func load(_ client: TetherClient, _ attachment: Attachment) async -> UIImage? {
         if let known = known(attachment) { return known }
-        guard attachment.size < inlineLimit || client.isHere(attachment: attachment) else { return nil }
+        guard !attachment.made, attachment.size < inlineLimit || client.isHere(attachment: attachment) else { return nil }
         let image: UIImage? = await keepTrying {
             if attachment.isVideo { return try await Videos.poster(client, attachment) }
             let data = try await client.downloadAttachment(attachment: attachment)
@@ -127,6 +133,7 @@ struct AttachmentView: View {
                     .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false).accessibilityHidden(true) } }
                     .clipShape(.rect(cornerRadius: 13))
                     .origin(of: sight.id, corner: 13)
+                    .lands(.pictures)
                     .modifier(Among(words: named))
                     // Else the moving picture over it is there once more.
                     .accessibilityElement()
@@ -150,32 +157,15 @@ struct AttachmentView: View {
                 VoiceMessageView(client: client, attachment: attachment)
             } else if named {
                 Button { opened?.open(client, attachment) } label: {
-                    HStack(spacing: 11) {
-                        Group {
-                            if opened?.loading == attachment.fileId { Fetching(client: client, attachment: attachment) } else {
-                                Image(sign: attachment.mime.hasPrefix("image/") ? .image : .fileText).across(20).foregroundStyle(hue.line)
-                            }
-                        }
-                        .frame(width: 38, height: 38)
-                        .background(hue.middle, in: .rect(cornerRadius: 9))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(attachment.name).font(.look(15, .semibold)).lineLimit(1).truncationMode(.middle)
-                            Text(Int64(attachment.size).formatted(.byteCount(style: .file)))
-                                .font(.look(12.5, like: .caption))
-                                .foregroundStyle(.dim)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: 330)
-                    .background(.up, in: .rect(cornerRadius: 12))
-                    .contentShape(.rect)
+                    FileCard(client: client, attachment: attachment, loading: opened?.loading == attachment.fileId)
+                        .lands(.file(sight.message?.id ?? ""))
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.dims)
                 .modifier(Among(words: true))
                 .accessibilityHint("Opens it")
             }
-            if let caption = attachment.caption { FormattedText(caption) }
+            if let caption = attachment.caption { FormattedText(caption).lands(.words) }
         }
         .task(id: attachment.fileId) {
             guard picture else { return }
@@ -184,6 +174,36 @@ struct AttachmentView: View {
             failed = loaded == nil && !Task.isCancelled
             moving = await attachment.moving(client)
         }
+    }
+}
+
+/// A file that isn't shown in the chat itself.
+struct FileCard: View {
+    let client: TetherClient
+    let attachment: Attachment
+    var loading = false
+    @Environment(\.speaker) private var hue
+
+    var body: some View {
+        HStack(spacing: 11) {
+            Group {
+                if loading { Fetching(client: client, attachment: attachment) } else {
+                    Image(sign: attachment.mime.hasPrefix("image/") ? .image : .fileText).across(20).foregroundStyle(hue.line)
+                }
+            }
+            .frame(width: 38, height: 38)
+            .background(hue.middle, in: .rect(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(attachment.name).font(.look(15, .semibold)).lineLimit(1).truncationMode(.middle)
+                Text(Int64(attachment.size).formatted(.byteCount(style: .file)))
+                    .font(.look(12.5, like: .caption))
+                    .foregroundStyle(.dim)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .frame(maxWidth: 330)
+        .background(.up, in: .rect(cornerRadius: 12))
     }
 }
 
@@ -347,21 +367,23 @@ struct AlbumView: View {
                 .indexViewStyle(.page(backgroundDisplayMode: .always))
                 .frame(width: side, height: side)
                 .clipShape(.rect(cornerRadius: 13))
-                .modifier(Among(words: true))
                 .overlay(alignment: .topTrailing) {
                     if pictures.count > 1 {
                         Text("\(page + 1)/\(pictures.count)")
                             .modifier(OnPicture())
-                            .padding(.top, 4)
                             .allowsHitTesting(false)
                             .accessibilityLabel("\(page + 1) of \(pictures.count)")
                     }
                 }
+                // All of them together have one place.
+                .environment(\.flying, nil)
+                .lands(.pictures)
+                .modifier(Among(words: true))
             }
             ForEach(all.filter { !$0.attachment.viewable }) { other in
                 AttachmentView(client: client, sight: Sight(attachment: other.attachment.withoutCaption, message: other.message), named: true)
             }
-            ForEach(Array(all.compactMap(\.attachment.caption).enumerated()), id: \.offset) { FormattedText($0.element) }
+            ForEach(Array(all.compactMap(\.attachment.caption).enumerated()), id: \.offset) { FormattedText($0.element).lands(.words) }
         }
     }
 }
@@ -416,4 +438,17 @@ extension Attachment {
     /// Names the file on this device: the same before and after it's
     /// uploaded, unlike its blobId.
     var fileId: String { sha256.base64EncodedString() }
+
+    /// Your own that has yet to be stored, and is only known by how it looks.
+    var made: Bool { key.isEmpty }
+
+    /// One that has only just been picked, for the message with that id.
+    init(made picked: Picks.Ready, for id: String, caption: String?, album: Album?) {
+        let seen = picked.preview.map { ($0.size.width * $0.scale, $0.size.height * $0.scale) }
+        self.init(
+            blobId: "", key: Data(), sha256: Data(id.utf8), size: UInt64((try? FileManager.default.size(of: picked.file.url)) ?? 0),
+            mime: picked.file.mime, name: picked.file.name, caption: caption, voice: false, durationMs: nil, loudness: Data(),
+            width: seen.map { UInt32($0.0) }, height: seen.map { UInt32($0.1) }, album: album
+        )
+    }
 }

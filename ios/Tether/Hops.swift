@@ -1,45 +1,102 @@
 import SwiftUI
 import UIKit
 
-/// The words of your own message go from where you've written them to their place in the chat, and what they answer goes
-/// along. What flies is a copy, over the chat and over where you write; those in the chat itself only show once it's there.
+/// What you send goes from where you've written or picked it to its place in the chat, and what it answers goes along. What
+/// flies is a copy, over the chat and over where you write; what's in the chat itself only shows once it's there.
 ///
 /// UIKit moves it, in the same animation as the chat, so nothing the app does meanwhile holds it up.
 @MainActor
 final class Hops {
-    /// What sets out: what's said, or what that answers.
-    enum What: Hashable { case words, answered }
+    /// What sets out: what's said, what that answers, all pictures and videos, and each other file, by its message.
+    enum What: Hashable { case words, answered, pictures, file(String) }
 
-    /// Where it sets out from. All places are on the screen.
+    /// Where words set out from. All places are on the screen.
     struct Start {
-        /// Its upper left corner, or the middle of its left edge.
+        /// Their upper left corner, or the middle of their left edge.
         let at: CGPoint
         var middle = false
-        /// Where it shows, if there's no room there for all of it: that's the end of it then.
+        /// Where they show, if there's no room there for all of them: that's the end of them then.
         var room: CGRect?
-        /// How it looks there, and where that is.
+        /// How they look there, and where that is.
         var before: (picture: UIView, at: CGPoint)?
-        /// That's how it'll look in the chat, too.
+        /// That's how they'll look in the chat, too.
         var same = false
         /// It isn't quite what's there, so it fades in.
         var fades = false
-        /// How large it is there, next to how large it'll be.
+        /// How large they are there, next to how large they'll be.
         var scale: CGFloat = 1
     }
 
+    /// Where something that was picked sets out from.
+    struct Spot {
+        static let corner: CGFloat = 11
+        /// All of it, and the row it's in, which cuts it off.
+        let at: CGRect
+        let row: CGRect
+        var shows: Bool { at.intersects(row) }
+    }
+
+    /// One of the pictures or videos.
+    struct Picture {
+        /// Which of them it is: they lie side by side in the chat, and the first one shows.
+        let number: Int
+        let image: UIImage
+        let video: Bool
+        let spot: Spot
+    }
+
+    /// Something that flies.
     @MainActor
-    private final class Piece {
-        let start: Start
-        let make: () -> UIView
+    private class Piece {
         /// Its place in the chat.
         weak var place: HopsPlace?
-        /// What flies, in something that cuts off what there's no room for yet.
-        var copy: UIView?
+        /// It's all in here,
         let frame = UIView()
+        /// where these move, too.
+        var parts: [UIView] { [] }
+
+        /// It's where it comes from. What has no place in the chat is only to fade there.
+        func setOut(in air: UIView) {}
+        /// That's its place now, or will be once the chat has got there.
+        func go(to there: CGRect) {}
+        /// But for its size it looks as it will there.
+        func turn() {}
+        func fade() { frame.alpha = 0 }
+        func remove() { frame.removeFromSuperview() }
+        /// What's in the chat itself shows, from this very picture on.
+        func land() { remove() }
+
+        /// It goes on among the chat's rows, from where and how it is just now.
+        final func join(_ rows: UIView) {
+            guard let now = frame.layer.presentation(), let air = now.superlayer, let there = rows.layer.presentation() else { return }
+            let center = air.convert(now.position, to: there)
+            let views = [frame] + parts
+            let looks = views.map { $0.layer.presentation() ?? $0.layer }
+            for view in views { view.layer.removeAllAnimations() }
+            frame.accessibilityElementsHidden = true
+            frame.isUserInteractionEnabled = false
+            rows.addSubview(frame)
+            for (view, look) in zip(views, looks) {
+                view.bounds = look.bounds
+                view.transform = look.affineTransform()
+                view.center = view === frame ? center : look.position
+                view.alpha = CGFloat(look.opacity)
+                view.layer.cornerRadius = look.cornerRadius
+            }
+        }
+    }
+
+    /// Words.
+    private final class Said: Piece {
+        private let start: Start
+        private let make: () -> UIView
+        /// The frame cuts off what there's no room for yet.
+        private var copy: UIView?
+        override var parts: [UIView] { copy.map { [$0] } ?? [] }
 
         init(_ start: Start, _ make: @escaping () -> UIView) { (self.start, self.make) = (start, make) }
 
-        func put(_ corner: CGPoint, scale: CGFloat = 1, cut: CGFloat = 0) {
+        private func put(_ corner: CGPoint, scale: CGFloat = 1, cut: CGFloat = 0) {
             guard let copy else { return }
             let size = copy.bounds.size
             frame.bounds.size = CGSize(width: size.width, height: size.height - cut)
@@ -48,21 +105,177 @@ final class Hops {
             copy.frame.origin = CGPoint(x: 0, y: -cut)
         }
 
-        /// It goes on among the chat's rows, from where and how it is just now.
-        func join(_ rows: UIView) {
-            guard let copy, let now = frame.layer.presentation(), let air = now.superlayer, let there = rows.layer.presentation()
-            else { return }
-            let (center, inside) = (air.convert(now.position, to: there), copy.layer.presentation()?.position ?? copy.center)
-            for layer in [frame.layer, copy.layer] { layer.removeAllAnimations() }
-            frame.accessibilityElementsHidden = true
-            rows.addSubview(frame)
-            (frame.bounds, frame.transform, frame.center) = (now.bounds, now.affineTransform(), center)
-            (frame.alpha, copy.center) = (CGFloat(now.opacity), inside)
+        override func setOut(in air: UIView) {
+            if let place {
+                let copy = make()
+                // With as much room as their longest line takes up, words break where they do there.
+                copy.bounds.size = CGSize(width: place.bounds.width.rounded(.up) + 1, height: place.bounds.height)
+                self.copy = copy
+                var from = air.convert(start.at, from: nil)
+                if start.middle { from.y -= copy.bounds.height * start.scale / 2 }
+                var cut: CGFloat = 0
+                if let room = start.room.map({ air.convert($0, from: nil) }) {
+                    from.y = room.maxY - copy.bounds.height
+                    cut = min(max(room.minY - from.y, 0), copy.bounds.height)
+                }
+                frame.clipsToBounds = cut > 0
+                frame.addSubview(copy)
+                put(from, scale: start.scale, cut: cut)
+                air.addSubview(frame)
+                if start.same { return }
+            }
+            guard let before = start.before else { return frame.alpha = start.fades ? 0 : 1 }
+            frame.alpha = 0
+            before.picture.frame.origin = air.convert(before.at, from: nil)
+            air.addSubview(before.picture)
         }
 
-        func remove() {
-            frame.removeFromSuperview()
+        override func go(to there: CGRect) {
+            let was = frame.frame.origin
+            put(there.origin)
+            start.before?.picture.center.x += there.minX - was.x
+            start.before?.picture.center.y += there.minY - was.y
+        }
+
+        override func turn() {
+            frame.alpha = 1
+            start.before?.picture.alpha = 0
+        }
+
+        override func fade() {
+            super.fade()
+            start.before?.picture.alpha = 0
+        }
+
+        override func remove() {
+            super.remove()
             start.before?.picture.removeFromSuperview()
+        }
+    }
+
+    /// What was picked. The frame cuts it off at the sides, where its row was to begin with and in the end where its place
+    /// is, but not above and below.
+    private class Picked: Piece {
+        static let far: CGFloat = 4000
+
+        final func open(_ left: CGFloat, _ right: CGFloat, around top: CGFloat) {
+            frame.clipsToBounds = true
+            frame.frame = CGRect(x: left, y: top - Self.far, width: max(right - left, 0), height: 2 * Self.far)
+        }
+    }
+
+    /// The first picture grows into its place, and the others are pushed out at the side.
+    private final class Beside: Picked {
+        private let all: [Picture]
+        /// Each with the sign a video has in the chat, and the one it had where it was picked.
+        private var views: [(image: UIImageView, signs: [UIView])] = []
+        private var lands = false
+        override var parts: [UIView] { views.flatMap { [$0.image] + $0.signs } }
+
+        init(_ all: [Picture]) { self.all = all }
+
+        override func setOut(in air: UIView) {
+            guard let first = all.first else { return }
+            let row = air.convert(first.spot.row, from: nil)
+            let places = all.map { air.convert($0.spot.at, from: nil) }
+            open(row.minX, min(row.maxX, places.map(\.maxX).max() ?? row.maxX), around: places[0].minY)
+            for (one, at) in zip(all, places) {
+                let image = UIImageView(image: one.image)
+                image.contentMode = .scaleAspectFill
+                image.clipsToBounds = true
+                image.layer.cornerCurve = .continuous
+                image.layer.cornerRadius = Spot.corner
+                // There's a lot more to it than shows here.
+                image.layer.minificationFilter = .trilinear
+                image.frame = at.offsetBy(dx: -frame.frame.minX, dy: -frame.frame.minY)
+                let size = CGSize(width: 54, height: 54)
+                let signs = one.video ? [Hops.made(PlaySign(across: 54), size), Hops.made(PickedSign().frame(width: 54, height: 54), size)] : []
+                signs.first?.alpha = 0
+                signs.forEach(image.addSubview)
+                views.append((image, signs))
+                frame.insertSubview(image, at: 0)
+            }
+            centre()
+            air.addSubview(frame)
+        }
+
+        override func go(to there: CGRect) {
+            open(there.minX, there.maxX, around: there.minY)
+            for (one, view) in zip(all, views) {
+                view.image.frame = CGRect(x: CGFloat(one.number) * there.width, y: Self.far, width: there.width, height: there.height)
+                view.image.layer.cornerRadius = 13
+            }
+            centre()
+        }
+
+        private func centre() {
+            for view in views {
+                for sign in view.signs { sign.center = CGPoint(x: view.image.bounds.midX, y: view.image.bounds.midY) }
+            }
+        }
+
+        override func turn() {
+            for view in views {
+                view.signs.first?.alpha = 1
+                view.signs.last?.alpha = 0
+            }
+        }
+
+        /// In the chat there's more on them, such as how many there are. That comes little by little, as these go.
+        override func land() {
+            guard !lands else { return }
+            lands = true
+            DispatchQueue.main.async {
+                UIView.animate(withDuration: 0.15, delay: 0, options: .allowUserInteraction) { self.fade() } completion: { _ in
+                    self.remove()
+                }
+            }
+        }
+    }
+
+    /// Another file: small where it was picked, it turns into its card.
+    private final class Card: Picked {
+        private let spot: Spot
+        private let make: (small: () -> UIView, card: () -> UIView)
+        private let ground = UIView()
+        private var small: UIView?
+        private var card: UIView?
+        override var parts: [UIView] { [ground, small, card].compactMap { $0 } }
+
+        init(_ spot: Spot, small: @escaping () -> UIView, card: @escaping () -> UIView) { (self.spot, make) = (spot, (small, card)) }
+
+        override func setOut(in air: UIView) {
+            let (row, at) = (air.convert(spot.row, from: nil), air.convert(spot.at, from: nil))
+            open(row.minX, row.maxX, around: at.minY)
+            ground.backgroundColor = Tone.up.ui
+            ground.clipsToBounds = true
+            ground.layer.cornerCurve = .continuous
+            ground.layer.cornerRadius = Spot.corner
+            ground.frame = at.offsetBy(dx: -frame.frame.minX, dy: -frame.frame.minY)
+            let small = make.small()
+            small.frame = ground.bounds
+            ground.addSubview(small)
+            self.small = small
+            if let place {
+                let card = make.card()
+                card.frame = place.bounds
+                card.alpha = 0
+                ground.addSubview(card)
+                self.card = card
+            }
+            frame.addSubview(ground)
+            air.addSubview(frame)
+        }
+
+        override func go(to there: CGRect) {
+            open(there.minX, there.maxX, around: there.minY)
+            ground.frame = CGRect(x: 0, y: Self.far, width: there.width, height: there.height)
+            ground.layer.cornerRadius = 12
+        }
+
+        override func turn() {
+            small?.alpha = 0
+            card?.alpha = 1
         }
     }
 
@@ -71,7 +284,8 @@ final class Hops {
         /// It has yet to set out, it's in the air, or a finger has taken it along among the rows.
         enum Way { case waits, flies, rides }
 
-        var pieces: [What: Piece] = [:]
+        /// Each lies over the ones before.
+        var pieces: [(what: What, piece: Piece)] = []
         let landed: () -> Void
         var way = Way.waits
 
@@ -85,8 +299,17 @@ final class Hops {
         let air = UIView()
         air.isUserInteractionEnabled = false
         air.accessibilityElementsHidden = true
+        air.addSubview(sky)
         return air
     }()
+    /// Where they fly. Over the chat there's something they don't cover.
+    private let sky: UIView = {
+        let sky = UIView()
+        sky.clipsToBounds = true
+        return sky
+    }()
+    /// What the chat's rows are in, within the list.
+    weak var rows: UIView?
     private var all: [String: Hop] = [:]
 
     /// The message with this id is about to go. What `add` is told of is hidden in the chat until `landed`.
@@ -100,14 +323,28 @@ final class Hops {
     }
 
     func add(_ what: What, of id: String, from start: Start, _ copy: some View) {
+        all[id]?.pieces.append((what, Said(start) { Self.made(copy) }))
+    }
+
+    /// Those that are of the message, or were sent together with it.
+    func add(_ pictures: [Picture], of id: String) { all[id]?.pieces.append((.pictures, Beside(pictures))) }
+
+    func add(_ what: What, of id: String, from spot: Spot, small: some View, card: some View) {
+        all[id]?.pieces.append((what, Card(spot, small: { Self.made(small) }, card: { Self.made(card) })))
+    }
+
+    /// A copy for UIKit to move.
+    fileprivate static func made(_ copy: some View, _ size: CGSize = .zero) -> UIView {
         let copy = copy.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).ignoresSafeArea()
-        all[id]?.pieces[what] = Piece(start) {
-            UIHostingConfiguration { copy }.margins(.all, 0).minSize(width: 0, height: 0).makeContentView()
-        }
+        let view = UIHostingConfiguration { copy }.margins(.all, 0).minSize(width: 0, height: 0).makeContentView()
+        view.bounds.size = size
+        return view
     }
 
     /// Its place in the chat is there.
-    fileprivate func found(_ place: HopsPlace, for what: What, of id: String) { all[id]?.pieces[what]?.place = place }
+    fileprivate func found(_ place: HopsPlace, for what: What, of id: String) {
+        all[id]?.pieces.first { $0.what == what }?.piece.place = place
+    }
 
     /// Those that haven't set out yet.
     var waiting: [String] { all.filter { $0.value.way == .waits }.map(\.key) }
@@ -115,43 +352,21 @@ final class Hops {
     /// It's in the chat now: its copy is put where it comes from.
     func ready(_ id: String) {
         guard let hop = all[id], hop.way == .waits else { return }
-        guard air.window != nil, hop.pieces.values.allSatisfy({ ($0.place?.bounds.width ?? 0) > 1 }) else { return land(id) }
+        guard air.window != nil, hop.pieces.allSatisfy({ ($0.piece.place?.bounds.width ?? 0) > 1 }) else { return land(id) }
         hop.way = .flies
-        for piece in hop.pieces.values { setOut(piece) }
+        setOut(hop)
+        UIView.animate(withDuration: 0.14) { for (_, piece) in hop.pieces { piece.turn() } }
         // It's as good as there by then.
         land(id, after: 1.2 * Self.long)
     }
 
-    private func setOut(_ piece: Piece) {
-        guard let place = piece.place else { return }
-        let (start, copy) = (piece.start, piece.make())
-        // With as much room as their longest line takes up, words break where they do there.
-        copy.bounds.size = CGSize(width: place.bounds.width.rounded(.up) + 1, height: place.bounds.height)
-        piece.copy = copy
-        var from = air.convert(start.at, from: nil)
-        if start.middle { from.y -= copy.bounds.height * start.scale / 2 }
-        var cut: CGFloat = 0
-        if let room = start.room.map({ air.convert($0, from: nil) }) {
-            from.y = room.maxY - copy.bounds.height
-            cut = min(max(room.minY - from.y, 0), copy.bounds.height)
-        }
-        let before = start.same ? nil : start.before
+    private func setOut(_ hop: Hop) {
         UIView.performWithoutAnimation {
-            piece.frame.clipsToBounds = cut > 0
-            piece.frame.addSubview(copy)
-            piece.put(from, scale: start.scale, cut: cut)
-            air.addSubview(piece.frame)
-            piece.frame.layoutIfNeeded()
-            if let before {
-                before.picture.frame.origin = air.convert(before.at, from: nil)
-                air.addSubview(before.picture)
-            }
-            if before != nil || start.fades { piece.frame.alpha = 0 }
-        }
-        if before != nil || start.fades {
-            UIView.animate(withDuration: 0.14) {
-                piece.frame.alpha = 1
-                before?.picture.alpha = 0
+            let top = rows?.superview.map { air.convert($0.bounds, from: $0).minY } ?? 0
+            sky.frame = CGRect(x: 0, y: top, width: air.bounds.width, height: max(air.bounds.height - top, 0))
+            for (_, piece) in hop.pieces {
+                piece.setOut(in: sky)
+                piece.frame.layoutIfNeeded()
             }
         }
     }
@@ -159,42 +374,31 @@ final class Hops {
     /// To where their places are now, or will be once the chat has got there. If it glides there, so do they.
     func follow() {
         for (id, hop) in all where hop.way == .flies {
-            for piece in hop.pieces.values {
-                guard let place = piece.place, place.window != nil else {
-                    land(id)
-                    break
-                }
-                let there = air.convert(CGPoint.zero, from: place)
-                let was = piece.frame.frame.origin
-                piece.put(there)
-                piece.start.before?.picture.center.x += there.x - was.x
-                piece.start.before?.picture.center.y += there.y - was.y
-            }
+            guard hop.pieces.allSatisfy({ $0.piece.place?.window != nil }) else { land(id); continue }
+            for (_, piece) in hop.pieces { if let place = piece.place { piece.go(to: sky.convert(place.bounds, from: place)) } }
         }
     }
 
-    /// What doesn't fly doesn't just vanish from where it was written.
-    func fade(_ start: Start) {
-        guard let before = start.before, air.window != nil else { return }
-        UIView.performWithoutAnimation {
-            before.picture.frame.origin = air.convert(before.at, from: nil)
-            air.addSubview(before.picture)
+    /// It doesn't fly, as the end of the chat doesn't show. It isn't just gone from where it was, though.
+    func fade(_ id: String) {
+        guard let hop = all.removeValue(forKey: id), air.window != nil else { return }
+        setOut(hop)
+        UIView.animate(withDuration: 0.12) { for (_, piece) in hop.pieces { piece.fade() } } completion: { _ in
+            for (_, piece) in hop.pieces { piece.remove() }
         }
-        UIView.animate(withDuration: 0.12) { before.picture.alpha = 0 } completion: { _ in before.picture.removeFromSuperview() }
     }
 
     /// A finger moves the chat now. What's still in the air goes along with its rows, and does the rest of its way there.
     func drop(into rows: UIView) {
         for (id, hop) in all where hop.way != .rides {
-            guard hop.way == .flies, hop.pieces.values.allSatisfy({ $0.place?.window != nil }) else { land(id); continue }
+            guard hop.way == .flies, hop.pieces.allSatisfy({ $0.piece.place?.window != nil }) else { land(id); continue }
             hop.way = .rides
-            for piece in hop.pieces.values {
+            for (_, piece) in hop.pieces {
                 guard let place = piece.place else { continue }
                 UIView.performWithoutAnimation { piece.join(rows) }
                 UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                    piece.put(rows.convert(CGPoint.zero, from: place))
-                    piece.frame.alpha = 1
-                    piece.start.before?.picture.alpha = 0
+                    piece.go(to: rows.convert(place.bounds, from: place))
+                    piece.turn()
                 }
             }
             land(id, after: 0.2)
@@ -212,10 +416,12 @@ final class Hops {
     /// Those in the chat show now. In that same picture their copies go: both at once would look bold for a moment.
     private func land(_ id: String) {
         guard let hop = all.removeValue(forKey: id) else { return }
-        for piece in hop.pieces.values {
+        for (what, piece) in hop.pieces {
             guard let place = piece.place, place.window != nil else { piece.remove(); continue }
-            place.left = { piece.remove() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { piece.remove() }
+            // These take a little longer to go, and the chat may move meanwhile.
+            if what == .pictures, hop.way == .flies, let rows { UIView.performWithoutAnimation { piece.join(rows) } }
+            place.left = { piece.land() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { piece.land() }
         }
         hop.landed()
     }
@@ -230,7 +436,7 @@ struct HopsAir: UIViewRepresentable {
     func updateUIView(_: UIView, context: Context) {}
 }
 
-/// Where a message's words belong, or what they answer, while they're still on their way.
+/// Where a part of a message belongs while it's still on its way.
 struct HopsEnd: UIViewRepresentable {
     let hops: Hops
     let what: Hops.What
@@ -258,10 +464,43 @@ final class HopsPlace: UIView {
     }
 }
 
+/// What of a message is still on its way to the chat.
+struct Flying: Equatable {
+    let hops: Hops
+    let id: String
+    let what: Set<Hops.What>
+
+    static func == (one: Flying, other: Flying) -> Bool { one.hops === other.hops && one.id == other.id && one.what == other.what }
+}
+
+extension EnvironmentValues {
+    /// Of the message that's drawn.
+    @Entry var flying: Flying?
+}
+
+extension View {
+    /// This is where that part of a message belongs. It shows once it's here.
+    func lands(_ what: Hops.What) -> some View { modifier(Lands(what: what)) }
+}
+
+private struct Lands: ViewModifier {
+    let what: Hops.What
+    @Environment(\.flying) private var flying
+
+    func body(content: Content) -> some View {
+        let flying = flying.flatMap { $0.what.contains(what) ? $0 : nil }
+        content
+            .opacity(flying == nil ? 1 : 0)
+            .background { if let flying { HopsEnd(hops: flying.hops, what: what, id: flying.id) } }
+    }
+}
+
 /// Where something is on the screen just now: whatever has a `Located` behind it.
 @MainActor
 final class Whereabouts {
     fileprivate weak var view: UIView?
+
+    nonisolated init() {}
 
     var frame: CGRect? { view.flatMap { $0.window == nil ? nil : $0.convert($0.bounds, to: nil) } }
 }

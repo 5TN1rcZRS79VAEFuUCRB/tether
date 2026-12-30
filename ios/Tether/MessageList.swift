@@ -369,6 +369,7 @@ final class RowsView: UIScrollView {
     /// is just then. The words of your own message go along.
     private func glide(_ now: CFTimeInterval) {
         guard let hops = place?.hops else { return }
+        hops.rows = content
         for id in hops.waiting {
             guard let host = hosts[id] else { continue }
             UIView.performWithoutAnimation { host.layoutIfNeeded() }

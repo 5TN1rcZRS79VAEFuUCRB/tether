@@ -50,11 +50,11 @@ final class Writing {
         return text
     }
 
-    func put(_ text: String) {
+    func put(_ text: String, eased: Bool = false) {
         view.put(text)
         restored = !text.isEmpty
         cursorToEnd()
-        changed(eased: false)
+        changed(eased: eased)
     }
 
     private func cursorToEnd() {

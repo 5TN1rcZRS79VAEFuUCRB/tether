@@ -116,6 +116,8 @@ struct Outgoing {
     /// The core deletes the copy once it has read it.
     var toSend: NewFile { NewFile(name: name, mime: mime, content: .copy(path: url.path(percentEncoded: false))) }
 
+    var isHere: Bool { FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
+
     func delete() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
 
@@ -147,6 +149,8 @@ final class Picks {
         let file: Outgoing
         /// A small picture of a picture, or a video's first frame.
         let preview: UIImage?
+        /// Where it shows.
+        let at = Whereabouts()
     }
 
     /// Still being read, or made small enough.
@@ -190,21 +194,28 @@ final class Picks {
     }
 
     func remove(_ item: Ready) {
-        ready.removeAll { $0.id == item.id }
+        withAnimation(.box) { ready.removeAll { $0.id == item.id } }
         item.file.delete()
     }
 
     func stop(_ item: Preparing) {
         item.task?.cancel()
-        preparing.removeAll { $0.id == item.id }
+        withAnimation(.box) { preparing.removeAll { $0.id == item.id } }
         stayAwake()
     }
 
     /// They're on their way now.
-    func take() -> [Outgoing] {
+    func take() -> [Ready] {
         defer { ready = [] }
         error = nil
-        return ready.map(\.file)
+        return ready
+    }
+
+    /// They couldn't go, so they're here again, unless some of them have gone.
+    func giveBack(_ those: [Ready]) -> Bool {
+        guard those.allSatisfy(\.file.isHere) else { return false }
+        withAnimation(.box) { ready = those + ready }
+        return true
     }
 
     func clear() {
@@ -214,7 +225,7 @@ final class Picks {
 
     private func add(_ get: @escaping (@escaping (Double) -> Void) async throws -> Outgoing) {
         let item = Preparing()
-        preparing.append(item)
+        withAnimation(.box) { preparing.append(item) }
         error = nil
         stayAwake()
         // One after another, so they stay in the order they were picked.
@@ -224,7 +235,9 @@ final class Picks {
             do {
                 let file = try await onScreen { try await get { part in Task { @MainActor in item.part = part } } }
                 let shown = await preview(file)
-                if Task.isCancelled { file.delete() } else { ready.append(Ready(file: file, preview: shown)) }
+                if Task.isCancelled { file.delete() } else {
+                    withAnimation(.box) { ready.append(Ready(file: file, preview: shown)) }
+                }
             } catch {
                 if !Task.isCancelled { self.error = error.text }
             }
@@ -249,6 +262,37 @@ final class Picks {
 
     /// A locked iPhone would stop it too.
     private func stayAwake() { Awake.stay(!preparing.isEmpty, for: ObjectIdentifier(self)) }
+}
+
+/// Something that's been picked, over where you write.
+struct PickedTile: View {
+    let item: Picks.Ready
+    static let side: CGFloat = 72
+    @Environment(\.mine) private var mine
+
+    var body: some View {
+        Group {
+            if let preview = item.preview {
+                Image(uiImage: preview).resizable().scaledToFill()
+                    .overlay { if item.file.mime.hasPrefix("video/") { PickedSign() } }
+            } else {
+                VStack(spacing: 3) {
+                    Image(sign: .fileText).across(20).foregroundStyle(mine.line)
+                    Text(item.file.name).font(.fixed(11)).foregroundStyle(.dim).lineLimit(2).multilineTextAlignment(.center)
+                }
+                .padding(4)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.up)
+            }
+        }
+        .frame(width: Self.side, height: Self.side)
+        .clipShape(.rect(cornerRadius: Hops.Spot.corner))
+    }
+}
+
+/// That it's a video.
+struct PickedSign: View {
+    var body: some View { Image(sign: .play).across(24).foregroundStyle(.white).shadow(radius: 2) }
 }
 
 /// The screen stays on while something here needs it to.

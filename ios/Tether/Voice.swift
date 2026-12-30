@@ -300,6 +300,7 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     }
 
     func toggle(_ client: TetherClient, _ attachment: Attachment) {
+        guard !attachment.made else { return }
         if let player, fileId == attachment.fileId {
             if playing { pause() } else { play(player) }
             return

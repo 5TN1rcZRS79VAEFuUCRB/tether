@@ -7,7 +7,8 @@ import SwiftUI
 struct Sight: Identifiable {
     let attachment: Attachment
     var message: Message?
-    var id: String { (message?.id ?? "") + attachment.fileId }
+    /// Its message's: the file is another one once your own has been stored.
+    var id: String { message?.id ?? attachment.fileId }
 }
 
 extension EnvironmentValues {
@@ -35,7 +36,7 @@ extension Attachment {
 /// What there is to look at in these messages, in their order.
 func sights(in messages: [Message]) -> [Sight] {
     messages.compactMap { message in
-        guard case .attachment(let attachment) = message.body, attachment.viewable else { return nil }
+        guard case .attachment(let attachment) = message.body, attachment.viewable, !attachment.made else { return nil }
         return Sight(attachment: attachment, message: message)
     }
 }

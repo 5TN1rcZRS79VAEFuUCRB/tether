@@ -12,6 +12,7 @@ extension Tone {
     static let ink = Tone(0.94, 0.024, 84)
     static let ground = Tone(0.207, 0.01, 273)
     static let side = Tone(0.176, 0.007, 275)
+    static let up = Tone(0.249, 0.013, 275)
     static let dim = Tone(0.765, 0.014, 84).ui
 }
 
@@ -19,7 +20,7 @@ extension Tone {
 private enum Paint {
     static let side = Tone.side.color
     static let ground = Tone.ground.color
-    static let up = Tone(0.249, 0.013, 275).color
+    static let up = Tone.up.color
     static let higher = Tone(0.294, 0.017, 277).color
     static let highest = Tone(0.346, 0.02, 275).color
     static let ink = Tone.ink.color

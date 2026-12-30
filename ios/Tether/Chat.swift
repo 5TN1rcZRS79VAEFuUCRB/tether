@@ -61,8 +61,8 @@ struct ChatView: View {
     @State private var place = ListPlace()
     /// Your own that have only just been sent: it takes a moment until they're among those that are loaded.
     @State private var coming: [Message] = []
-    /// Those whose words are still on their way there from where you've written them.
-    @State private var flying: Set<String> = []
+    /// What of them is still on its way there from where you've written or picked it.
+    @State private var flying: [String: Set<Hops.What>] = [:]
     /// The one that came last, while this was open.
     @State private var fresh: Fresh?
     private static let page: UInt32 = 300
@@ -230,12 +230,14 @@ struct ChatView: View {
             input: { spot in
                 switch spot {
                 case .top: return part(.top(more: more))
-                case .end: return part(.end(typing: rows.isEmpty ? [] : typing, line: !rows.isEmpty, taken: fresh?.typed != nil))
+                case .end:
+                    let last = rows.last?.id
+                    return part(.end(typing: last == nil ? [] : typing, newest: last, taken: fresh?.turns == true))
                 case .row(let number):
                     let shown = rows[number]
                     return part(.message(
                         shown, oldest: number == 0, showSeen: shown.latest.id == newestMine,
-                        highlighted: shown.id == lit, editing: shown.id == changing, flying: flying.contains(shown.id),
+                        highlighted: shown.id == lit, editing: shown.id == changing, flying: flying[shown.id],
                         fresh: shown.id == fresh?.id ? fresh : nil
                     ))
                 }
@@ -249,9 +251,11 @@ struct ChatView: View {
         enum What: Equatable {
             /// Over the oldest message that's here.
             case top(more: Bool)
-            case message(ShownMessage, oldest: Bool, showSeen: Bool, highlighted: Bool, editing: Bool, flying: Bool, fresh: Fresh?)
+            case message(
+                ShownMessage, oldest: Bool, showSeen: Bool, highlighted: Bool, editing: Bool, flying: Set<Hops.What>?, fresh: Fresh?
+            )
             /// Under the newest one.
-            case end(typing: [String], line: Bool, taken: Bool)
+            case end(typing: [String], newest: String?, taken: Bool)
         }
 
         let what: What
@@ -271,16 +275,21 @@ struct ChatView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if shown.marked {
                         ChatDivider(day: shown.day, new: shown.new, hue: shown.hue(part.mine), below: shown.beadUnderMark)
+                            .modifier(Appears(slowly: fresh != nil))
                     }
                     MessageRow(
-                        client: client, shown: shown, group: part.group, showSeen: showSeen, canAnswer: part.canAnswer,
-                        highlighted: highlighted, editing: editing, flies: flying ? place.hops : nil, fresh: fresh, actions: actions
+                        client: client, shown: shown, group: part.group, showSeen: showSeen,
+                        canAnswer: part.canAnswer && !shown.message.made, highlighted: highlighted, editing: editing,
+                        flying: flying.map { Flying(hops: place.hops, id: shown.id, what: $0) }, fresh: fresh, actions: actions
                     )
                 }
                 .overlay(alignment: .topLeading) {
-                    if oldest { StrandBeyond(hue: shown.hue(part.mine)).offset(y: shown.beadBegins - StrandBeyond.long) }
+                    if oldest {
+                        StrandBeyond(hue: shown.hue(part.mine)).offset(y: shown.beadBegins - StrandBeyond.long)
+                            .modifier(Appears(slowly: fresh != nil))
+                    }
                 }
-            case .end(let typing, let line, let taken): ChatEnd(typing: typing, line: line, taken: taken)
+            case .end(let typing, let newest, let taken): ChatEnd(typing: typing, newest: newest, taken: taken)
             }
         }
         .environment(\.look, looker)
@@ -412,7 +421,7 @@ struct ChatView: View {
     /// closures of their own: those would count as new each time, and every
     /// message on screen be drawn again.
     private func prepare() {
-        looker.show = { sight in withTransaction(.still) { viewing = sight } }
+        looker.show = { sight in if !sight.attachment.made { withTransaction(.still) { viewing = sight } } }
         actions.quote = { quoted in Task { await show(quoted) } }
         actions.react = { react($0, $1) }
         actions.changes = { changed = $0 }
@@ -539,38 +548,77 @@ struct ChatView: View {
         withAnimation(high ? nil : .snappy(duration: 0.25)) { editing = message }
     }
 
-    /// Your own message is there at once, and its words fly there from where you've written them. It has yet to be stored,
-    /// by the id that's returned.
-    private func say(_ text: String, answering answered: Message?, from start: Hops.Start, answer: Hops.Start?) -> String {
-        let account = client.account()
-        let message = Message(saying: text, in: id, by: account, after: messages.last, answering: answered)
-        let flies = !still && !message.isHigh && place.ends
-        if flies {
-            let hops = place.hops
-            hops.start(message.id) { flying.remove(message.id) }
-            hops.add(.words, of: message.id, from: start, Words(text).environment(\.people, people).modifier(AsAround(mine: mine)))
-            if let quote = message.reply {
-                let quote = QuoteView(client: client, quote: quote) {}.modifier(AsAround(mine: mine)).environment(model)
-                hops.add(.answered, of: message.id, from: answer ?? start, quote)
+    /// What you send is there at once, and flies there from where you've written or picked it. It has yet to be stored, by
+    /// the ids that are returned.
+    private func say(_ going: Going) -> [String] {
+        let new = going.messages(in: id, by: client.account(), after: messages.last)
+        guard let row = new.first?.id else { return [] }
+        for (message, one) in zip(new, going.files) {
+            if case .attachment(let file) = message.body, let preview = one.file.preview { Thumbnails.keep(preview, for: file) }
+        }
+        var flies: Set<Hops.What>?
+        if !still {
+            place.hops.start(row) { flying[row] = nil }
+            flies = setOut(going, as: new)
+            if !place.ends || going.text.isHigh {
+                flies = nil
+                place.hops.fade(row)
             }
-        } else if !still {
-            place.hops.fade(start)
         }
         place.expect()
-        let (messages, coming) = (messages + [message], coming + [message])
+        let (messages, coming) = (messages + new, coming + new)
         let rows = shownMessages(messages, newFrom: nil, all: messages.count - coming.count < Int(asked)).bending(like: rows)
         // One change: if any of it came without easing in, nothing would.
         withAnimation(.snappy(duration: 0.25)) {
-            if flies { flying.insert(message.id) }
+            flying[row] = flies
             (self.messages, self.coming, self.rows) = (messages, coming, rows)
-            (newFrom, fresh) = (nil, Fresh(id: message.id))
+            (newFrom, fresh) = (nil, Fresh(id: row, typed: rows.last?.marked == true ? [] : typing))
         }
-        return message.id
+        return new.map(\.id)
     }
 
-    /// It couldn't be sent. If it's been stored all the same, it's in the chat as that.
-    private func lost(_ id: String) {
-        coming.removeAll { $0.id == id }
+    /// All of it that flies: what it looks like there, and where it is now.
+    private func setOut(_ going: Going, as new: [Message]) -> Set<Hops.What> {
+        let (hops, row, around) = (place.hops, new[0].id, AsAround(mine: mine))
+        var what: Set<Hops.What> = []
+        let files = zip(new, going.files).compactMap { message, one in
+            if case .attachment(let file) = message.body { (id: message.id, file: file, picked: one.file, spot: one.spot) } else { nil }
+        }
+        let pictures = files.filter(\.file.viewable).enumerated().compactMap { number, one -> Hops.Picture? in
+            // Those that are further on don't show, and never will.
+            guard let image = one.picked.preview, let spot = one.spot, number == 0 || spot.at.minX < spot.row.maxX else { return nil }
+            return Hops.Picture(number: number, image: image, video: one.file.isVideo, spot: spot)
+        }
+        if pictures.first?.number == 0 {
+            hops.add(pictures, of: row)
+            what.insert(.pictures)
+        }
+        for one in files where !one.file.viewable && !one.file.mime.hasPrefix("audio/") {
+            guard let spot = one.spot, spot.shows else { continue }
+            hops.add(
+                .file(one.id), of: row, from: spot, small: PickedTile(item: one.picked).modifier(around),
+                card: FileCard(client: client, attachment: one.file).environment(\.speaker, mine).modifier(around)
+            )
+            what.insert(.file(one.id))
+        }
+        if going.files.isEmpty {
+            hops.add(.words, of: row, from: going.start, Words(going.text).environment(\.people, people).modifier(around))
+            what.insert(.words)
+        } else if let caption = files.last?.file.caption {
+            hops.add(.words, of: row, from: going.start, FormattedText(caption).environment(\.people, people).modifier(around))
+            what.insert(.words)
+        }
+        if let quote = new[0].reply {
+            let quote = QuoteView(client: client, quote: quote) {}.modifier(around).environment(model)
+            hops.add(.answered, of: row, from: going.answer ?? going.start, quote)
+            what.insert(.answered)
+        }
+        return what
+    }
+
+    /// They couldn't be sent. Those that have been stored all the same are in the chat as that.
+    private func lost(_ ids: [String]) {
+        coming.removeAll { ids.contains($0.id) }
         refresh()
     }
 
@@ -654,7 +702,8 @@ struct ChatView: View {
                 try? await Task.sleep(for: .milliseconds(100))
                 now = await read()
             } else if now != typing {
-                fresh?.typed = nil
+                fresh?.typed = []
+                fresh?.turns = false
             }
             typing = now
         }
@@ -715,8 +764,13 @@ struct ChatView: View {
         }
         // More were asked for meanwhile: those are on their way.
         if let loaded, most == self.limit {
-            let there = Set(loaded.1.map(\.id))
-            let coming = coming.filter { !there.contains($0.id) }
+            let there = Dictionary(loaded.1.map { ($0.id, $0) }) { $1 }
+            for message in coming {
+                if case .attachment(let made) = message.body, case .attachment(let stored) = there[message.id]?.body {
+                    Thumbnails.keep(made, as: stored)
+                }
+            }
+            let coming = coming.filter { there[$0.id] == nil }
             let all = loaded.1 + coming
             let arrived = !messages.isEmpty && all.last?.id != messages.last?.id
             let newFrom = arrived && all.last?.outgoing == true ? nil : newFrom
@@ -726,7 +780,10 @@ struct ChatView: View {
                 // change: if any of it came without easing in, nothing would.
                 withAnimation(arrived || all.count == messages.count ? .snappy(duration: 0.25) : nil) {
                     if arrived, let last = rows.last, !self.rows.contains(where: { $0.id == last.id }) {
-                        fresh = Fresh(id: last.id, typed: typing == [last.message.senderUsername] && !last.marked ? typing[0] : nil)
+                        fresh = Fresh(
+                            id: last.id, typed: last.marked ? [] : typing,
+                            turns: !last.marked && typing == [last.message.senderUsername]
+                        )
                     }
                     (conversation, messages, asked, self.coming) = (loaded.0, all, most, coming)
                     (self.rows, self.newFrom, typing) = (rows, newFrom, loaded.3)
@@ -795,6 +852,19 @@ private struct DownButton: View {
 extension Message: Identifiable {
     /// Your own, as it'll be there once it's stored.
     init(saying text: String, in conversation: String, by account: Account, after last: Message?, answering answered: Message?) {
+        self.init(
+            .text(text: text, replyTo: answered?.id), as: Self.newId(), saying: text, in: conversation, by: account, after: last,
+            answering: answered
+        )
+    }
+
+    /// 32 random hex digits, as the core wants them.
+    static func newId() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+
+    init(
+        _ body: MessageBody, as id: String, saying preview: String, in conversation: String, by account: Account, after last: Message?,
+        answering answered: Message?
+    ) {
         let now = Int64(Date.now.timeIntervalSince1970 * 1000)
         let quote = answered.map { answered in
             var picture: Attachment?
@@ -805,13 +875,14 @@ extension Message: Identifiable {
             )
         }
         self.init(
-            id: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(), conversationId: conversation,
-            senderUserId: account.userId, senderUsername: account.username, outgoing: true,
-            sentAt: now, receivedAt: max(now, (last?.receivedAt ?? 0) + 1), body: .text(text: text, replyTo: answered?.id),
-            preview: text, status: .sending, edited: false, reactions: [], seenBy: 0, readers: [], reply: quote, link: nil,
-            uploaded: nil
+            id: id, conversationId: conversation, senderUserId: account.userId, senderUsername: account.username, outgoing: true,
+            sentAt: now, receivedAt: max(now, (last?.receivedAt ?? 0) + 1), body: body, preview: preview, status: .sending,
+            edited: false, reactions: [], seenBy: 0, readers: [], reply: quote, link: nil, uploaded: nil
         )
     }
+
+    /// A file of yours that has yet to be stored.
+    var made: Bool { if case .attachment(let file) = body { file.made } else { false } }
 
     /// Part of a run of messages from one person, which shows their name once.
     func continues(_ previous: Message?) -> Bool {
@@ -844,15 +915,48 @@ extension Message: Identifiable {
         return true
     }
 
-    /// Higher than the display, more or less: a line has room for about 45 letters.
-    var isHigh: Bool {
-        guard case .text(let text, _) = body else { return false }
-        return text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + 1 + $1.utf8.count / 45 } > 30
-    }
+    /// Higher than the display, more or less.
+    var isHigh: Bool { if case .text(let text, _) = body { text.isHigh } else { false } }
 
     func preview(full: Bool) -> String {
         if full, case .text(let text, _) = body { return text }
         return preview
+    }
+}
+
+private extension String {
+    /// As a message's text. A line has room for about 45 letters.
+    var isHigh: Bool { split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + 1 + $1.utf8.count / 45 } > 30 }
+}
+
+/// What's about to go into the chat, and where on the screen it sets out from.
+struct Going {
+    let text: String
+    let answered: Message?
+    var files: [(file: Picks.Ready, spot: Hops.Spot?)] = []
+    let start: Hops.Start
+    var answer: Hops.Start?
+    /// So long that it goes as a file of its own.
+    var isLong: Bool { text.utf8.count > 60_000 }
+
+    /// As they'll be there once they're stored. What they answer goes with the first, and what's written with the last.
+    func messages(in conversation: String, by account: Account, after last: Message?) -> [Message] {
+        if files.isEmpty, isLong { return [] }
+        guard !files.isEmpty else { return [Message(saying: text, in: conversation, by: account, after: last, answering: answered)] }
+        let (album, caption) = (Message.newId(), text.isEmpty || isLong ? nil : text)
+        var all: [Message] = []
+        for (index, one) in files.enumerated() {
+            let id = Message.newId()
+            let file = Attachment(
+                made: one.file, for: id, caption: index == files.count - 1 ? caption : nil,
+                album: files.count > 1 ? Album(id: album, index: UInt32(index), count: UInt32(files.count)) : nil
+            )
+            all.append(Message(
+                .attachment(attachment: file), as: id, saying: file.caption ?? file.name, in: conversation, by: account,
+                after: all.last ?? last, answering: index == 0 ? answered : nil
+            ))
+        }
+        return all
     }
 }
 
@@ -1011,8 +1115,22 @@ final class RowActions {
 /// The message that came last, while its chat was open.
 struct Fresh: Equatable {
     let id: String
-    /// Until then it said here that this one's typing: that turns into it.
-    var typed: String?
+    /// Until then it said here that these are typing.
+    var typed: [String] = []
+    /// It's what was being typed: that turns into it.
+    var turns = false
+}
+
+/// What comes along with a message that has only just come isn't suddenly there, either.
+private struct Appears: ViewModifier {
+    let slowly: Bool
+    @State private var there = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(slowly && !there ? 0 : 1)
+            .onAppear { if slowly { withAnimation(.smooth(duration: 0.35)) { there = true } } }
+    }
 }
 
 struct MessageRow: View {
@@ -1027,8 +1145,8 @@ struct MessageRow: View {
     let highlighted: Bool
     /// Being changed, where it is: its text is a box.
     let editing: Bool
-    /// Its words are still on their way here.
-    var flies: Hops?
+    /// What of it is still on its way here.
+    var flying: Flying?
     /// It has only just come.
     var fresh: Fresh?
     let actions: RowActions
@@ -1093,7 +1211,7 @@ struct MessageRow: View {
                 }
             }
             .contextMenu { menu }
-        default: said
+        default: said.environment(\.flying, flying)
         }
     }
 
@@ -1157,7 +1275,7 @@ struct MessageRow: View {
         HStack(alignment: .top, spacing: 0) {
             Group {
                 if heading {
-                    let small = comes && fresh?.typed != nil
+                    let small = comes && fresh?.turns == true
                     Avatar(name: name, size: Strand.face, picture: model.picture(message.senderUserId))
                         // It was here already, on the line under the newest message.
                         .scaleEffect(small ? ChatEnd.face / Strand.face : 1)
@@ -1180,9 +1298,7 @@ struct MessageRow: View {
                     .lineLimit(1)
                 }
                 if let quote = message.reply {
-                    QuoteView(client: client, quote: quote) { actions.quote(quote.messageId) }
-                        .opacity(flies == nil ? 1 : 0)
-                        .background { if let flies { HopsEnd(hops: flies, what: .answered, id: message.id) } }
+                    QuoteView(client: client, quote: quote) { actions.quote(quote.messageId) }.lands(.answered)
                 }
                 content
                 if !message.reactions.isEmpty { reactions }
@@ -1220,7 +1336,7 @@ struct MessageRow: View {
         .contentShape(.rect)
         // The first of a run says when already.
         .onTapGesture { if !heading { withAnimation(.snappy(duration: 0.2)) { timed.toggle() } } }
-        .contextMenu { menu }
+        .contextMenu { if !message.made { menu } }
         // The menu that's closing follows what it was for. When that's suddenly a lot lower, it's not to fly there.
         .id(editing && message.isHigh)
         .modifier(PullToReply(pulled: $pulled, enabled: answerable && !editing) { onAction(.reply) })
@@ -1238,8 +1354,8 @@ struct MessageRow: View {
         }
         .padding(.top, heading ? 14 : 0)
         .overlay(alignment: .topLeading) {
-            if let typed = fresh?.typed {
-                TypingLine(names: [typed], faced: !heading)
+            if let fresh, !fresh.typed.isEmpty {
+                TypingLine(names: fresh.typed, faced: !(fresh.turns && heading))
                     .frame(height: Strand.end)
                     .opacity(comes ? 1 : 0)
                     .animation(.easeOut(duration: 0.12), value: came)
@@ -1255,8 +1371,7 @@ struct MessageRow: View {
                 .transition(AroundWords())
         case .text(let text, _):
             Words(text)
-                .opacity(flies == nil ? 1 : 0)
-                .background { if let flies { HopsEnd(hops: flies, what: .words, id: message.id) } }
+                .lands(.words)
                 .transition(AroundWords.outOfIt)
             if let link = message.link { LinkCard(client: client, link: link) }
         case .attachment where album != nil:
@@ -1662,8 +1777,8 @@ private struct ChatEnd: View {
     /// How large their picture is.
     static let face = 20.0
     let typing: [String]
-    /// There are messages, so there's a line.
-    let line: Bool
+    /// The message over it, if there is any: then there's a line.
+    let newest: String?
     /// What was being written is here now, and has taken its place.
     let taken: Bool
     @Environment(\.mine) private var mine
@@ -1671,8 +1786,17 @@ private struct ChatEnd: View {
     var body: some View {
         Color.clear
             .frame(height: Strand.end)
-            .overlay(alignment: .topLeading) { if line { StrandBeyond(hue: mine).offset(y: Strand.end) } }
-            .overlay(alignment: .leading) { if !typing.isEmpty { TypingLine(names: typing).transition(.opacity) } }
+            .overlay(alignment: .topLeading) { if newest != nil { StrandBeyond(hue: mine).offset(y: Strand.end).transition(.opacity) } }
+            .overlay(alignment: .leading) {
+                if !typing.isEmpty {
+                    TypingLine(names: typing)
+                        // It makes way for what comes, and is here again under that.
+                        .phaseAnimator([1.0, 0.0], trigger: newest) { $0.opacity($1) } animation: {
+                            $0 == 0 ? .linear(duration: 0.01) : .easeOut(duration: 0.15).delay(0.3)
+                        }
+                        .transition(.opacity)
+                }
+            }
             .animation(taken ? nil : .easeOut(duration: 0.2), value: typing)
     }
 }
@@ -1882,11 +2006,10 @@ private struct Composer: View {
     @Binding var error: String?
     /// Something's about to go: where it's written gets lower.
     let onSend: () -> Void
-    /// This is said, in answer to that, and here's where both set out from. It's in the chat from then on, by the id that's
-    /// returned.
-    let onSay: (String, Message?, Hops.Start, Hops.Start?) -> String
-    /// Only it couldn't be sent.
-    let onLost: (String) -> Void
+    /// That goes. It's in the chat from then on, by the ids that are returned.
+    let onSay: (Going) -> [String]
+    /// Only those couldn't be sent.
+    let onLost: ([String]) -> Void
     /// Up on a keyboard, in an empty box: change your last message.
     let onEditLast: () -> Void
     @Environment(AppModel.self) private var model
@@ -1913,6 +2036,8 @@ private struct Composer: View {
     /// Where what's being answered is, and what has been: that isn't to be seen here any more while it gets to the chat.
     @State private var answerAt = Whereabouts()
     @State private var gone: String?
+    /// Where the row of picked ones is.
+    @State private var pickedAt = Whereabouts()
 
     /// There may be something over the box.
     private struct Over: Equatable {
@@ -2182,22 +2307,27 @@ private struct Composer: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(picks.ready) { item in
-                    Button { looking = item } label: { thumbnail(item) }
+                    Button { looking = item } label: { PickedTile(item: item).background { Located(at: item.at) } }
                         .buttonStyle(.plain)
                         .accessibilityLabel(item.file.name)
                         .accessibilityIdentifier("picked")
                         .overlay(alignment: .topTrailing) { takeOut("Remove \(item.file.name)") { picks.remove(item) } }
+                        .transition(.opacity)
                 }
                 ForEach(picks.preparing) { item in
                     Group { if item.part > 0 { ProgressView(value: item.part).padding(10) } else { ProgressView() } }
-                        .frame(width: 72, height: 72)
-                        .background(.up, in: .rect(cornerRadius: 11))
+                        .frame(width: PickedTile.side, height: PickedTile.side)
+                        .background(.up, in: .rect(cornerRadius: Hops.Spot.corner))
                         .accessibilityLabel("Getting it ready")
                         .overlay(alignment: .topTrailing) { takeOut("Stop") { picks.stop(item) } }
+                        .transition(.opacity)
                 }
             }
             .padding(.vertical, 2)
         }
+        // Also while it goes, when there's nothing in it any more.
+        .frame(height: PickedTile.side + 4)
+        .background { Located(at: pickedAt) }
     }
 
     private func takeOut(_ label: String, action: @escaping () -> Void) -> some View {
@@ -2212,29 +2342,6 @@ private struct Composer: View {
         .buttonStyle(.dims)
         .accessibilityLabel(label)
         .padding(4)
-    }
-
-    private func thumbnail(_ item: Picks.Ready) -> some View {
-        Group {
-            if let preview = item.preview {
-                Image(uiImage: preview).resizable().scaledToFill()
-                    .overlay {
-                        if item.file.mime.hasPrefix("video/") {
-                            Image(sign: .play).across(24).foregroundStyle(.white).shadow(radius: 2)
-                        }
-                    }
-            } else {
-                VStack(spacing: 3) {
-                    Image(sign: .fileText).across(20).foregroundStyle(mine.line)
-                    Text(item.file.name).font(.fixed(11)).foregroundStyle(.dim).lineLimit(2).multilineTextAlignment(.center)
-                }
-                .padding(4)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.up)
-            }
-        }
-        .frame(width: 72, height: 72)
-        .clipShape(.rect(cornerRadius: 11))
     }
 
     private func recording(_ recorder: VoiceRecorder) -> some View {
@@ -2309,33 +2416,59 @@ private struct Composer: View {
         if !draft.blank || !picks.ready.isEmpty, picks.preparing.isEmpty { sendText() }
     }
 
+    /// What's picked and what's written. They go together, in the order they were picked: what's written is their caption then.
     private func sendText() {
+        let row = pickedAt.frame
+        let files = picks.take().map { one in (one, row.flatMap { row in one.at.frame.map { Hops.Spot(at: $0, row: row) } }) }
         let text = draft.finish().trimmingCharacters(in: .whitespacesAndNewlines)
-        let start = draft.start(plain: isPlain(text), large: text.isFewEmoji ? .systemFont(ofSize: Words.emoji) : nil)
+        let large = files.isEmpty && text.isFewEmoji
+        let start = draft.start(plain: isPlain(text), large: large ? .systemFont(ofSize: Words.emoji) : nil)
         _ = draft.take()
         defer {
             keepDraft()
             Drafts.save()
         }
-        if !picks.ready.isEmpty {
-            onSend()
-            // What's written goes with them, as their caption.
-            let files = picks.take()
-            return send(files, caption: text, answering: answeredNow()?.id)
-        }
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty || !files.isEmpty else { return }
         let answer = answerAt.frame.map { Hops.Start(at: CGPoint(x: $0.minX, y: $0.midY), middle: true, fades: true) }
-        let reply = answeredNow()
-        withAnimation(.easeOut(duration: 0.1)) { gone = reply?.id }
-        // So long that it goes as a file.
-        let sent = text.utf8.count > 60_000 ? nil : onSay(text, reply, start, answer)
-        Task {
-            do { _ = try await client.sendReply(conversationId: id, text: text, replyTo: reply?.id, id: sent) } catch {
-                // It's in the chat as "Not sent", to try again there.
-                self.error = error.text
-                if let sent { onLost(sent) }
-            }
+        let going = Going(text: text, answered: answeredNow(), files: files, start: start, answer: answer)
+        withAnimation(.easeOut(duration: 0.1)) { gone = going.answered?.id }
+        var ids = onSay(going)
+        if ids.isEmpty {
+            // So long that it only shows once it's a file.
+            onSend()
+            ids = [Message.newId()]
         }
+        Task {
+            do { try await send(going, as: ids) } catch { await notSent(going, as: ids, error) }
+        }
+    }
+
+    private func send(_ going: Going, as ids: [String]) async throws {
+        let answered = going.answered?.id
+        if going.files.isEmpty {
+            _ = try await client.sendReply(conversationId: id, text: going.text, replyTo: answered, id: ids[0])
+        } else {
+            try await client.sendFiles(
+                conversationId: id, files: going.files.map(\.file.file.toSend), caption: going.text.isEmpty ? nil : going.text,
+                replyTo: answered, ids: ids
+            )
+        }
+    }
+
+    /// What's been stored all the same is in the chat as "Not sent", to try again there. Else it's back where it was written.
+    private func notSent(_ going: Going, as ids: [String], _ failure: any Error) async {
+        let (client, id) = (client, id)
+        let stored = try? await offMain {
+            let id = try client.conversation(conversationId: id).id
+            return try ids.contains { try client.message(conversationId: id, messageId: $0) != nil }
+        }
+        onLost(ids)
+        error = failure.text
+        guard stored != true, going.files.isEmpty || picks.giveBack(going.files.map(\.file)) else { return }
+        draft.put([going.text, draft.text].filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: "\n"), eased: true)
+        if replyingTo == nil { replyingTo = going.answered }
+        keepDraft()
+        Drafts.save()
     }
 
     /// Whether it looks the same in the chat as where it's written.
@@ -2349,23 +2482,6 @@ private struct Composer: View {
     private func answeredNow() -> Message? {
         defer { replyingTo = nil }
         return replyingTo
-    }
-
-    /// Send files in the order they were picked, shown together; the caption
-    /// goes with the last, right under them all.
-    private func send(_ files: [Outgoing], caption: String, answering reply: String?) {
-        Task {
-            do {
-                try await client.sendFiles(
-                    conversationId: id,
-                    files: files.map(\.toSend),
-                    caption: caption.isEmpty ? nil : caption,
-                    replyTo: reply
-                )
-            } catch {
-                self.error = error.text
-            }
-        }
     }
 
     /// False if it doesn't record.

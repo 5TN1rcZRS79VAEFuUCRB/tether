@@ -41,6 +41,7 @@ struct VideoMessageView: View {
             }
             .clipShape(.rect(cornerRadius: 13))
             .origin(of: sight.id, corner: 13)
+            .lands(.pictures)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Play Video")

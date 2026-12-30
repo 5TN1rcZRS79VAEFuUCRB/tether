@@ -404,7 +404,7 @@ final class OpenedFile {
     private(set) var error: String?
 
     func open(_ client: TetherClient, _ attachment: Attachment) {
-        guard loading == nil else { return }
+        guard loading == nil, !attachment.made else { return }
         loading = attachment.fileId
         error = nil
         Task {

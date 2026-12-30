@@ -259,7 +259,8 @@ on each version of iOS it has simulators for: `ios/everywhere.sh`.
 A chat's list is Tether's own (SwiftUI's jumps, and can hang). Where its rows go
 is worked out in `Scrolling.swift`, which knows nothing of views and is tested by
 itself; `MessageList.swift` shows them, and `Hops.swift` lets what you've written
-fly from the message box to its place in the chat.
+and the files you've picked fly from the message box to their places in the chat:
+copies that lie over it until the rows are there to show their own.
 
 CI builds it on every push to main and checks signing up, chatting and calls on
 an iPhone simulator. Before a release, `gh workflow run ios.yml -f full=true`

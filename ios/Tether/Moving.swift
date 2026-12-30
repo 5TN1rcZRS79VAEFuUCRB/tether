@@ -17,7 +17,7 @@ private var picturesMayMove: Bool {
 extension Attachment {
     /// The file, if it's a picture that moves, and pictures may.
     func moving(_ client: TetherClient) async -> Data? {
-        guard ["image/gif", "image/webp"].contains(mime), size < inlineLimit, picturesMayMove,
+        guard !made, ["image/gif", "image/webp"].contains(mime), size < inlineLimit, picturesMayMove,
               let data = try? await client.downloadAttachment(attachment: self),
               (try? await offMain { moves(data) }) == true
         else { return nil }
