@@ -45,7 +45,8 @@ wrote what, or to whom.
 
 A phone rings only for the people in a conversation that its owner began,
 accepted or has written in. Until then a call is told of like a message, so
-nobody can make a stranger's phone ring.
+nobody can make a stranger's phone ring. In a group that's always so: there, a
+phone only rings when somebody in the call rings its owner.
 
 ## Trying it from a terminal
 

@@ -41,7 +41,12 @@
   filmed in HDR. What you picked stays with its chat until you send it.
 - **Calls** run through [LiveKit](https://livekit.io) with end-to-end
   encryption. The media key comes from the conversation's MLS state, and
-  changes whenever members do. The server only hands call tokens to members.
+  changes whenever members do. The server only hands call tokens to members,
+  and tells only them who's in a call.
+  Between two people it rings. In a group, a call waits for whoever wants to
+  join: the others get a notification with a button for that, and there's
+  nothing to turn down. For as long as it goes on, the list of chats says who's
+  in it. Whoever you'd like to have there can be rung, one by one.
   Video goes out in two or three sizes at once, so everyone gets the one that
   suits their window and connection. When that gets slower, the picture makes
   way for the voices, and gets smaller instead of freezing; shared text stays
@@ -69,7 +74,8 @@
   message is edited, and go when it's deleted or read on another device.
   Reactions to your messages, and mentions in groups you muted, count too;
   what they show is up to you, on each device: name and message, just the
-  name, or neither. A missed call offers to call back. On the desktop, Do Not
+  name, or neither. A missed call offers to call back, or to join it
+  while a group is still in it. On the desktop, Do Not
   Disturb (in the main menu, and the tray's) keeps them and the ringing away
   for a while, and on Windows only what's meant for you makes a sound while a
   game or a film has the whole screen. Push notifications
@@ -110,7 +116,7 @@
   shows in a call stays in a corner while you're in your chats. On the desktop,
   point at a message for its buttons, drop files on a chat to send them, and
   press Ctrl+? for the keyboard shortcuts.
-  The list there says where there's a call to join and where someone mentioned you.
+  The list there says where someone mentioned you.
   Pinned chats go where you drag them.
   The chat that was open when you quit is open again the next time.
   Searching happens on the device, in its encrypted database: the server never
