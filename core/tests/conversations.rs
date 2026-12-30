@@ -905,8 +905,9 @@ async fn a_text_too_long_for_a_message_goes_as_a_file() {
     let sent = alice.send_text(&dm, &format!("{most}\n \n")).await.unwrap();
     assert!(matches!(&sent.body, MessageBody::Text { text, .. } if *text == most));
     let log = format!("{}\nthe énd", "18:41:02 [main/INFO]: Loading 212 mods\n".repeat(2000));
-    let sent = alice.send_reply(&dm, &format!("{log}\n"), Some(&question.id)).await.unwrap();
-    assert_eq!(file(&sent).reply_to.as_ref(), Some(&question.id));
+    let id = "0123456789abcdef0123456789abcdef";
+    let sent = alice.send_as(Some(id), &dm, &format!("{log}\n"), Some(&question.id)).await.unwrap();
+    assert_eq!((sent.id.as_str(), file(&sent).reply_to.as_ref()), (id, Some(&question.id)));
     // A box that it's pasted into has it as a file right away.
     assert!(pasted_as_file("", &log) && pasted_as_file(&most, &most[..1001]) && pasted_as_file("x", &most));
     assert!(!pasted_as_file("", &most) && !pasted_as_file(&most, &most[..1000]));

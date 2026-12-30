@@ -668,8 +668,18 @@ async fn files_sent_together_all_wait_and_all_go() {
     let file =
         |name: &str| NewFile { name: name.into(), mime: "image/png".into(), content: Content::Bytes(name.into()) };
     line.set_offline(true);
+    // All of them are there as soon as the first is,
+    let mut events = alice.events();
+    let at_once = tokio::spawn({
+        let (alice, dm) = (alice.clone(), dm.clone());
+        async move {
+            while !matches!(events.recv().await.unwrap(), Event::Message { .. }) {}
+            alice.messages(&dm, None, 10).unwrap().len()
+        }
+    });
     alice.send_files(&dm, vec![file("1.png"), file("2.png"), file("3.png")], Some("The lake"), None).await.unwrap();
-    // All of them are there, and still are when the app was closed meanwhile.
+    assert_eq!(at_once.await.unwrap(), 3);
+    // and still are when the app was closed meanwhile.
     drop(alice);
     let alice = Client::open(config).await.unwrap();
     let shown = |client: &Client| {
@@ -677,8 +687,8 @@ async fn files_sent_together_all_wait_and_all_go() {
         let files: Vec<_> = messages
             .map(|message| match message.body {
                 MessageBody::Attachment(file) => {
-                    let album = file.album.unwrap();
-                    (file.name, album.index, album.count, file.caption, message.status)
+                    let (index, count) = file.album.map_or((0, 1), |album| (album.index, album.count));
+                    (file.name, index, count, file.caption, message.status)
                 }
                 body => panic!("{body:?}"),
             })
@@ -720,6 +730,16 @@ async fn files_sent_together_all_wait_and_all_go() {
     bob.sync().await.unwrap();
     let MessageBody::Attachment(last) = newest(&bob, &dm).body else { panic!() };
     assert_eq!((last.name.as_str(), last.size), ("5.mp4", 5_000));
+
+    // Nor does one that can't be read.
+    let gone = NewFile { content: Content::Copy(server.data_dir().join("gone")), ..file("gone.png") };
+    let refused = alice.send_files(&dm, vec![file("6.png"), gone, file("7.png")], Some("Two"), None).await.unwrap_err();
+    assert!(refused.to_string().contains("Couldn't read gone.png"), "{refused}");
+    bob.sync().await.unwrap();
+    let there = shown(&bob).split_off(5);
+    let caption = Some("Two".to_owned());
+    let received = MessageStatus::Received;
+    assert_eq!(there, [("6.png".to_owned(), 0, 2, None, received), ("7.png".to_owned(), 1, 2, caption, received)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

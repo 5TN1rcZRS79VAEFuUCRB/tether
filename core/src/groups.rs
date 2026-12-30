@@ -1243,7 +1243,7 @@ impl Client {
         ring: bool,
     ) -> Result<Message> {
         self.check_joined(conversation_id)?;
-        let mut message = self.show_unsent(conversation_id, &envelope, shown)?;
+        let mut message = self.show_unsent(conversation_id, vec![(envelope.clone(), shown)])?.remove(0);
         // A call is now or never.
         if !matches!(envelope.body, Body::Call { .. }) {
             let result = self.send_stored(&message.id).await;
@@ -1300,35 +1300,43 @@ impl Client {
         if load_group(&provider, conversation_id)?.is_active() { Ok(()) } else { Err(left()) }
     }
 
-    /// Put a new message in the conversation, to be sent; or in the one that it
-    /// has just become part of.
-    fn show_unsent(&self, conversation_id: &str, envelope: &Envelope, shown: MessageBody) -> Result<Message> {
-        let connection = self.db();
-        let conversation_id = crate::merge::shown_in(&connection, conversation_id)?;
-        let mut message = Message {
-            id: envelope.id.clone(),
-            sender_user_id: self.account().user_id.clone(),
-            sender_username: self.account().username.clone(),
-            outgoing: true,
-            sent_at: envelope.sent_at,
-            received_at: time_for_new(&connection, &conversation_id)?,
-            conversation_id,
-            body: shown,
-            status: MessageStatus::Sending,
-            edited: false,
-            reactions: Vec::new(),
-            seen_by: 0,
-            readers: Vec::new(),
-            reply: None,
-            uploaded: None,
-        };
-        if !store_message(&connection, &message)? {
-            return Err(Error::Invalid("There's a message with this id already.".into()));
+    /// Put new messages in the conversation, to be sent, all of them at once; or
+    /// in the one that it has just become part of.
+    fn show_unsent(&self, conversation_id: &str, new: Vec<(Envelope, MessageBody)>) -> Result<Vec<Message>> {
+        let mut connection = self.db();
+        let transaction = connection.transaction()?;
+        let conversation_id = crate::merge::shown_in(&transaction, conversation_id)?;
+        let mut messages = Vec::new();
+        for (envelope, body) in new {
+            let mut message = Message {
+                id: envelope.id,
+                conversation_id: conversation_id.clone(),
+                sender_user_id: self.account().user_id.clone(),
+                sender_username: self.account().username.clone(),
+                outgoing: true,
+                sent_at: envelope.sent_at,
+                received_at: time_for_new(&transaction, &conversation_id)?,
+                body,
+                status: MessageStatus::Sending,
+                edited: false,
+                reactions: Vec::new(),
+                seen_by: 0,
+                readers: Vec::new(),
+                reply: None,
+                uploaded: None,
+            };
+            if !store_message(&transaction, &message)? {
+                return Err(Error::Invalid("There's a message with this id already.".into()));
+            }
+            decorate(&transaction, &self.account().user_id, &mut message)?;
+            messages.push(message);
         }
-        decorate(&connection, &self.account().user_id, &mut message)?;
+        transaction.commit()?;
         drop(connection);
-        self.emit(Event::Message { message: message.clone(), silent: false });
-        Ok(message)
+        for message in &messages {
+            self.emit(Event::Message { message: message.clone(), silent: false });
+        }
+        Ok(messages)
     }
 
     pub async fn send_text(&self, conversation_id: &str, text: &str) -> Result<Message> {
@@ -1364,17 +1372,22 @@ impl Client {
         tokio::spawn(async move {
             let _ = client.set_typing(&conversation, false).await;
         });
-        if long {
+        let (body, shown) = if long {
             self.check_joined(conversation_id)?;
             let mut attachment = self.prepare_attachment(text.as_bytes(), "text/plain", LONG_TEXT).await?;
             attachment.reply_to = reply_to;
-            return self.send_attached(conversation_id, attachment).await;
-        }
-        let mut envelope = Envelope::new(Body::Text { text: text.to_owned(), reply_to: reply_to.clone() });
+            (Body::Attachment(attachment.clone()), MessageBody::Attachment(attachment))
+        } else {
+            let text = text.to_owned();
+            (
+                Body::Text { text: text.clone(), reply_to: reply_to.clone() },
+                MessageBody::Text { text, reply_to, link: None },
+            )
+        };
+        let mut envelope = Envelope::new(body);
         if let Some(id) = id {
             envelope.id = id.to_owned();
         }
-        let shown = MessageBody::Text { text: text.to_owned(), reply_to, link: None };
         self.send_body(conversation_id, envelope, shown, false).await
     }
 
@@ -1473,10 +1486,11 @@ impl Client {
     /// caption goes with the last, right under them all, and what they answer
     /// (`reply_to`) with the first.
     ///
-    /// They're all in the conversation before the first is uploaded, and go
-    /// by themselves from there, even if the app is closed meanwhile. One
-    /// that's too big is left out, and said so once the others have gone.
-    /// A caption that's too long for a message is one more file.
+    /// They're all in the conversation at once, before the first is uploaded,
+    /// and go by themselves from there, even if the app is closed meanwhile.
+    /// One that's too big or can't be read is left out, and said so once the
+    /// others have gone. A caption that's too long for a message is one more
+    /// file.
     pub async fn send_files(
         &self,
         conversation_id: &str,
@@ -1491,23 +1505,29 @@ impl Client {
             let content = Content::Bytes(long.as_bytes().to_vec());
             files.push(NewFile { name: LONG_TEXT.into(), mime: "text/plain".into(), content });
         }
-        let album = (files.len() > 1).then(|| uuid::Uuid::new_v4().simple().to_string());
-        let count = files.len() as u32;
-        let mut unsent = Vec::new();
-        for (index, NewFile { name, mime, content }) in (0..count).zip(files) {
-            let bytes =
-                content.take().await.map_err(|error| Error::Invalid(format!("Couldn't read {name}: {error}")))?;
-            let mut attachment = self.prepare_attachment(&bytes, &mime, &name).await?;
-            drop(bytes);
+        let mut ready = Vec::new();
+        let mut left_out = Ok(());
+        for NewFile { name, mime, content } in files {
+            let prepared = match content.take().await {
+                Ok(bytes) => self.prepare_attachment(&bytes, &mime, &name).await,
+                Err(error) => Err(Error::Invalid(format!("Couldn't read {name}: {error}"))),
+            };
+            match prepared {
+                Ok(attachment) => ready.push(attachment),
+                Err(error) => left_out = Err(error),
+            }
+        }
+        let album = (ready.len() > 1).then(|| uuid::Uuid::new_v4().simple().to_string());
+        let count = ready.len() as u32;
+        let new = (0..count).zip(ready).map(|(index, mut attachment)| {
             attachment.caption = caption.filter(|_| index + 1 == count).map(str::to_owned);
             attachment.reply_to = reply_to.filter(|_| index == 0).map(str::to_owned);
             attachment.album = album.clone().map(|id| Album { id, index, count });
-            let envelope = Envelope::new(Body::Attachment(attachment.clone()));
-            unsent.push(self.show_unsent(conversation_id, &envelope, MessageBody::Attachment(attachment))?.id);
-        }
+            (Envelope::new(Body::Attachment(attachment.clone())), MessageBody::Attachment(attachment))
+        });
         let mut result = Ok(());
-        for message_id in unsent {
-            let sent = self.send_stored(&message_id).await;
+        for message in self.show_unsent(conversation_id, new.collect())? {
+            let sent = self.send_stored(&message.id).await;
             result = result.and(sent);
         }
         for file in &too_big {
@@ -1516,7 +1536,7 @@ impl Client {
             }
         }
         match too_big.as_slice() {
-            [] => result,
+            [] => result.and(left_out),
             [file] => Err(Error::Invalid(format!("{} is too big: files can be at most 100 MB.", file.name))),
             files => Err(Error::Invalid(format!("{} files are too big: at most 100 MB each.", files.len()))),
         }
