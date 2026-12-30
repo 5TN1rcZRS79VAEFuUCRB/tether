@@ -51,7 +51,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -81,12 +80,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -101,7 +98,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -114,7 +110,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.R
 import xyz.t3500000.tether.Tether
-import xyz.t3500000.tether.Updates
+import xyz.t3500000.tether.UpdateBanner
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
@@ -127,7 +123,6 @@ import xyz.t3500000.tether.look.Count
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
-import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.LocalPageNow
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.Mate
@@ -185,18 +180,6 @@ fun Conversations(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
-    val update by tether.updates.state.collectAsStateWithLifecycle()
-    // One that's found while you look at the list waits until you're back at
-    // it: the banner would move the chats away from under your finger.
-    var updateKnown by remember { mutableStateOf(update != null) }
-    val here = page?.onTop != false
-    LifecycleStartEffect(client, here) {
-        if (here) {
-            updateKnown = tether.updates.state.value != null
-            tether.updates.check()
-        }
-        onStopOrDispose { }
-    }
     LaunchedEffect(client) {
         // Not under another page, nor while one comes or goes.
         snapshotFlow { page?.rests != false }.collectLatest { rests ->
@@ -265,7 +248,7 @@ fun Conversations(
             Box(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) { field(Modifier) }
         }
         OfflineBar(tether)
-        update?.takeIf { updateKnown }?.let { UpdateBanner(it, tether.updates) }
+        UpdateBanner(tether, page?.onTop != false)
         NotificationsBanner()
         val all = chats
         val found = remember(all, search) { matching(all.orEmpty(), search) }
@@ -604,43 +587,12 @@ private fun StartWith(client: TetherClient, username: String, onStarted: (String
 
 /** Something to know, over the chats. */
 @Composable
-private fun Banner(content: @Composable ColumnScope.() -> Unit) {
+internal fun Banner(content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 10.dp).background(Shade.up, rowShape)
             .animateContentSize().padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
         content = content,
     )
-}
-
-/** A newer Tether is out: get and install it. */
-@Composable
-private fun UpdateBanner(update: Updates.State, updates: Updates) {
-    val version = update.release.version
-    val percent = update.percent
-    Banner {
-        Row(Modifier.fillMaxWidth().heightIn(min = 34.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Text(
-                update.problem ?: when {
-                    percent != null -> "Getting Tether $version…"
-                    update.file != null -> "Tether $version is ready."
-                    else -> "Tether $version is out."
-                },
-                Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                style = look(15.0),
-            )
-            if (percent != null) {
-                Text("$percent%", Modifier.padding(end = 4.dp), Shade.dim, style = look(15.0))
-            } else {
-                MainButton(if (update.problem != null) "Try Again" else if (update.file != null) "Install" else "Update", small = true) { updates.go() }
-            }
-        }
-        if (percent != null) {
-            LinearProgressIndicator(
-                { percent / 100f }, Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp), LocalMine.current.line, Shade.highest,
-                gapSize = 0.dp, drawStopIndicator = {},
-            )
-        }
-    }
 }
 
 @Composable

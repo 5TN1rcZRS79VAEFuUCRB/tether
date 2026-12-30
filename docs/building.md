@@ -221,6 +221,10 @@ emulator); `-PforEmulator` builds only the latter, in a third of the time. `./gr
 `keyAlias`, `keyPassword`); keep that key safe, since updates must be signed
 with the same one.
 
+Google Play gets a bundle: `./gradlew bundleRelease -PforPlay`. It updates its
+apps itself and doesn't let them do that on their own, so whatever finds and
+installs a newer Tether (`app/src/github`) isn't in there.
+
 ## The iPhone and iPad app
 
 It needs a Mac with Xcode, Rust's iOS targets and

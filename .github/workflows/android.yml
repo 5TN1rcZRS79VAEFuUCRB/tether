@@ -40,6 +40,9 @@ jobs:
       # Lint finds what would crash on older phones: things only newer Android has.
       - run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
         working-directory: android
+      # The one for Google Play has files of its own.
+      - run: ./gradlew --no-daemon compileDebugKotlin -PforPlay
+        working-directory: android
       - uses: actions/upload-artifact@v5
         with:
           name: tether-debug-apk

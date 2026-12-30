@@ -21,6 +21,9 @@ val jniOut = layout.buildDirectory.dir("generated/jniLibs")
 val bindingsOut = layout.buildDirectory.dir("generated/uniffi")
 val lettersOut = layout.buildDirectory.dir("generated/letters")
 val forEmulator = providers.gradleProperty("forEmulator").isPresent
+// Google Play updates its apps itself. Only the others can do it on their own.
+val forPlay = providers.gradleProperty("forPlay").isPresent
+val from = if (forPlay) "play" else "github"
 
 // The release key stays outside the repo. Without it, release builds are unsigned.
 val signing = Properties().apply {
@@ -67,6 +70,8 @@ android {
         versionName = "0.3.7"
         // Firebase starts itself from these.
         firebase.forEach { (name, value) -> resValue("string", name, value) }
+        // Some libraries bring parts for other CPUs too. Google would give those phones an app without a core.
+        if (forPlay) ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     signingConfigs {
@@ -97,7 +102,8 @@ android {
     // One APK per kind of phone CPU, instead of one carrying both.
     splits {
         abi {
-            isEnable = true
+            // Google makes these of a bundle.
+            isEnable = !forPlay
             reset()
             if (forEmulator) include("x86_64") else include("arm64-v8a", "x86_64")
             isUniversalApk = false
@@ -106,6 +112,8 @@ android {
 
     sourceSets["main"].jniLibs.directories.add(jniOut.get().asFile.path)
     sourceSets["main"].kotlin.directories.add(bindingsOut.get().asFile.path)
+    sourceSets["main"].kotlin.directories.add("src/$from/kotlin")
+    sourceSets["test"].kotlin.directories.add("src/${from}Test/kotlin")
     sourceSets["main"].res.directories.add(lettersOut.get().asFile.path)
 }
 
@@ -201,6 +209,7 @@ abstract class OrderSizes : AsmClassVisitorFactory<InstrumentationParameters.Non
 }
 
 androidComponents.onVariants { variant ->
+    if (!forPlay) variant.sources.manifests.addStaticManifestFile("src/github/AndroidManifest.xml")
     variant.instrumentation.transformClassesWith(OrderSizes::class.java, InstrumentationScope.ALL) {}
 }
 
