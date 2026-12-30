@@ -1235,9 +1235,14 @@ impl Client {
     /// Store an outgoing message and send it. One that can't go right now
     /// waits (see outbox.rs) and comes back as "sending"; except a call,
     /// which rings now or not at all.
-    async fn send_body(&self, conversation_id: &str, body: Body, shown: MessageBody, ring: bool) -> Result<Message> {
+    async fn send_body(
+        &self,
+        conversation_id: &str,
+        envelope: Envelope,
+        shown: MessageBody,
+        ring: bool,
+    ) -> Result<Message> {
         self.check_joined(conversation_id)?;
-        let envelope = Envelope::new(body);
         let mut message = self.show_unsent(conversation_id, &envelope, shown)?;
         // A call is now or never.
         if !matches!(envelope.body, Body::Call { .. }) {
@@ -1317,7 +1322,9 @@ impl Client {
             reply: None,
             uploaded: None,
         };
-        store_message(&connection, &message)?;
+        if !store_message(&connection, &message)? {
+            return Err(Error::Invalid("There's a message with this id already.".into()));
+        }
         decorate(&connection, &self.account().user_id, &mut message)?;
         drop(connection);
         self.emit(Event::Message { message: message.clone(), silent: false });
@@ -1331,6 +1338,21 @@ impl Client {
     /// Send text, answering message `reply_to` when given. What's too long for a
     /// message, as logs are, goes as a text file.
     pub async fn send_reply(&self, conversation_id: &str, text: &str, reply_to: Option<&str>) -> Result<Message> {
+        self.send_as(None, conversation_id, text, reply_to).await
+    }
+
+    /// The same for an app that shows the message before it's stored: it says
+    /// what the message's id is to be, 32 random hex digits, to know it again.
+    pub async fn send_as(
+        &self,
+        id: Option<&str>,
+        conversation_id: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Message> {
+        if id.is_some_and(|id| id.len() != 32 || !id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))) {
+            return Err(Error::Invalid("That's no message's id.".into()));
+        }
         let text = text.trim_end();
         let long = text.len() > MAX_TEXT_SIZE;
         if !long {
@@ -1338,9 +1360,9 @@ impl Client {
         }
         let reply_to = reply_to.map(str::to_owned);
         // Not worth holding up the message for.
-        let (client, id) = (self.clone(), conversation_id.to_owned());
+        let (client, conversation) = (self.clone(), conversation_id.to_owned());
         tokio::spawn(async move {
-            let _ = client.set_typing(&id, false).await;
+            let _ = client.set_typing(&conversation, false).await;
         });
         if long {
             self.check_joined(conversation_id)?;
@@ -1348,9 +1370,12 @@ impl Client {
             attachment.reply_to = reply_to;
             return self.send_attached(conversation_id, attachment).await;
         }
-        let body = Body::Text { text: text.to_owned(), reply_to: reply_to.clone() };
+        let mut envelope = Envelope::new(Body::Text { text: text.to_owned(), reply_to: reply_to.clone() });
+        if let Some(id) = id {
+            envelope.id = id.to_owned();
+        }
         let shown = MessageBody::Text { text: text.to_owned(), reply_to, link: None };
-        self.send_body(conversation_id, body, shown, false).await
+        self.send_body(conversation_id, envelope, shown, false).await
     }
 
     /// React to a message with `emoji`, replacing your earlier reaction to
@@ -1601,7 +1626,7 @@ impl Client {
     async fn send_attached(&self, conversation_id: &str, attachment: Attachment) -> Result<Message> {
         self.send_body(
             conversation_id,
-            Body::Attachment(attachment.clone()),
+            Envelope::new(Body::Attachment(attachment.clone())),
             MessageBody::Attachment(attachment),
             false,
         )
@@ -1712,7 +1737,7 @@ impl Client {
         let rung = self
             .send_body(
                 conversation_id,
-                Body::Call { call_id: call_id.clone(), action: CallAction::Start { video, waits } },
+                Envelope::new(Body::Call { call_id: call_id.clone(), action: CallAction::Start { video, waits } }),
                 MessageBody::Call { call_id: call_id.clone(), video, ended: false, record },
                 !waits,
             )
