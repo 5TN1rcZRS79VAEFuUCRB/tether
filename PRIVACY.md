@@ -1,7 +1,7 @@
 # Privacy policy
 
 This covers the Tether apps and the Tether server at t.3500000.xyz.
-Last changed: December 29, 2026.
+Last changed: December 30, 2026.
 
 **In short:** your messages, files, pictures and calls are end-to-end
 encrypted, so the server can't read, see or hear them. Tether has no ads,
@@ -12,12 +12,14 @@ no analytics and no tracking, and nothing about you is sold.
 | What | How long |
 |---|---|
 | Your username, public keys and when you signed up | Until you delete your account |
+| The username you had before, if you change it, so nobody else takes it | 30 days |
 | Your devices: name, type, when each was last connected, and its push token | Until you delete your account |
 | Which accounts are in a conversation together (not its name or messages) | Until you leave it or delete your account |
 | Messages on their way, encrypted, with who sent them and when | Until each of your devices has fetched them |
 | Files you send, encrypted | 30 days |
 | Your profile picture and groups' pictures, encrypted | Until they're replaced or removed, or the account that uploaded them is deleted |
 | A backup of your conversation history, encrypted with a key only your devices and your recovery key can unlock | Until a newer one replaces it or you delete your account |
+| Whom you've written to for the first time, so that one account can't reach any number of strangers in a day | 30 days |
 | Whom you've blocked | Until you unblock them, or either account is deleted |
 | Reports you send about someone: both usernames, your reason and any message you include, all readable by whoever runs the server | Until the report has been dealt with or you delete your account |
 
@@ -62,8 +64,17 @@ in the file, is removed before it's sent.
 
 ## Deleting your account
 
-In the iPhone and iPad app: Menu > Account > Delete Account. From any other
-app, write to the address below. People you've talked to keep the messages you
+In Tether, on any device: Settings > You > Delete Account. You type your
+username to confirm it, and it's done at once.
+
+If you can't use the app any more, write to the address below, from any email
+account, and say what your username is. You'll be asked for something that
+shows it's yours.
+
+Either way, your account goes with everything that's kept for it: your
+username, keys and devices, which conversations you're in, your pictures, your
+backup and the files you've sent. After about two weeks it's gone from the
+server's own backups too. People you've talked to keep the messages you
 already sent them.
 
 ## Children

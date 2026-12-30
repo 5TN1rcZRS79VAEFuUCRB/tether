@@ -20,8 +20,8 @@ Recovery Key when you open Tether, and enter your username and recovery key.
 Without a recovery key the account can't be recovered: nobody else has its
 keys, not even the server.
 
-**How do I delete my account?** On iPhone or iPad: Menu > Account > Delete
-Account. From another app, write to the address above.
+**How do I delete my account?** Settings > You > Delete Account. If you can't
+use the app any more, write to the address above and say what your username is.
 
 **What does the server know about me?** See the
 [privacy policy](PRIVACY.md).
