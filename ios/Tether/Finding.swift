@@ -224,7 +224,9 @@ private struct SharedPhotos: View {
                 ForEach(months) { month in
                     Section {
                         ForEach(month.places) { place in
-                            Button { viewing = place.sight } label: { SmallPicture(client: client, attachment: place.sight.attachment) }
+                            Button { show(place.sight) } label: {
+                                SmallPicture(client: client, attachment: place.sight.attachment).origin(of: place.id, corner: 5)
+                            }
                                 .buttonStyle(.plain)
                                 .contextMenu { SharedMenu(message: place.sight.message, onShow: onShow, onForward: onForward) }
                                 .task { await photos.showing(place.index) }
@@ -240,11 +242,13 @@ private struct SharedPhotos: View {
         .overlay { if photos.items?.isEmpty == true { NoneYet(kind: "Photos and Videos", sign: .images) } }
         .task { await photos.more() }
         .fullScreenCover(item: $viewing) { sight in
-            Viewer(client: client, sights: months.flatMap { $0.places.map(\.sight) }, start: sight, onForward: onForward) { viewing = nil }
+            Viewer(client: client, sights: months.flatMap { $0.places.map(\.sight) }, start: sight, onForward: onForward) { show(nil) }
         }
         // It would cover the call.
         .onChange(of: model.calls.active?.uuid) { viewing = nil }
     }
+
+    private func show(_ sight: Sight?) { withTransaction(.still) { viewing = sight } }
 }
 
 private struct SharedFiles: View {

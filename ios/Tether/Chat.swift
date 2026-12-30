@@ -133,7 +133,9 @@ struct ChatView: View {
         }
         .onChange(of: opened.error) { if let problem = opened.error { error = problem } }
         .fullScreenCover(item: $viewing) { sight in
-            Viewer(client: client, sights: sights(in: messages), start: sight, onForward: { forwarding = Forwarded(ids: [$0.id]) }) { viewing = nil }
+            Viewer(client: client, sights: sights(in: messages), start: sight, onForward: { forwarding = Forwarded(ids: [$0.id]) }) {
+                withTransaction(.still) { viewing = nil }
+            }
         }
         .sheet(item: $forwarding) { ForwardView(client: client, from: id, messages: $0.ids) { said = $0 } }
         .sheet(item: $reporting) { subject in
@@ -383,7 +385,7 @@ struct ChatView: View {
     /// closures of their own: those would count as new each time, and every
     /// message on screen be drawn again.
     private func prepare() {
-        looker.show = { viewing = $0 }
+        looker.show = { sight in withTransaction(.still) { viewing = sight } }
         actions.quote = { quoted in Task { await show(quoted) } }
         actions.react = { react($0, $1) }
         actions.save = { save($0, $1) }

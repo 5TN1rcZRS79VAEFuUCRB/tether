@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import Photos
 import SwiftUI
 
@@ -51,8 +52,15 @@ struct Viewer: View {
     /// Which one is showing.
     @State private var showing: String
     @State private var bars = true
-    /// How far it's been pulled down, on its way out.
-    @State private var pull: CGFloat = 0
+    @State private var flight = Flight()
+    @State private var grip = Grip()
+    @State private var way = Way.coming
+    /// The pages are made once it flies, as nothing waits for them then.
+    @State private var begun = false
+    @State private var pulled = false
+    /// It was sent away before it had arrived.
+    @State private var next: (() -> Void)?
+    @Environment(\.still) private var still
     @State private var sharing: SharedFile?
     @State private var lastShared: SharedFile?
     @State private var busy = false
@@ -68,42 +76,59 @@ struct Viewer: View {
         _showing = State(initialValue: start.id)
     }
 
+    /// On its way here, there, or on its way out.
+    private enum Way { case coming, here, going }
+
     private var sight: Sight { sights.first { $0.id == showing } ?? start }
 
     var body: some View {
-        let here = sights.firstIndex { $0.id == showing } ?? 0
+        let shows = bars && begun && !pulled && way != .going
         ZStack {
-            Color.black.opacity(1 - min(0.7, pull / 400)).ignoresSafeArea()
-            TabView(selection: $showing) {
-                ForEach(Array(sights.enumerated()), id: \.element.id) { index, sight in
-                    Group {
-                        if sight.attachment.isVideo {
-                            VideoPage(
-                                client: client, attachment: sight.attachment, current: showing == sight.id, atOnce: sight.id == start.id,
-                                bars: $bars, onPull: pulled, onLetGo: letGo
-                            )
-                        } else {
-                            PicturePage(
-                                client: client, attachment: sight.attachment, current: showing == sight.id, near: abs(index - here) <= 1,
-                                onTap: { bars.toggle() }, onPull: pulled, onLetGo: letGo
-                            )
-                        }
-                    }
-                    .tag(sight.id)
-                }
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .ignoresSafeArea()
-            .offset(y: pull)
+            FlightGround(flight: flight).ignoresSafeArea()
+            if begun { pages.ignoresSafeArea().modifier(TakenAlong(grip: grip)).opacity(way == .here ? 1 : 0) }
+            FlightAir(flight: flight, onSized: arrive).ignoresSafeArea().allowsHitTesting(way == .going)
         }
-        .overlay(alignment: .top) { if bars, pull == 0 { top.transition(.opacity) } }
-        .overlay(alignment: .bottom) { if bars, pull == 0, let caption = sight.attachment.caption, !sight.attachment.isVideo { words(caption) } }
-        .animation(.easeOut(duration: 0.15), value: bars)
-        .statusBarHidden(!bars)
+        // Only they fade: a picture on its way back must be gone from the pages at once.
+        .overlay {
+            VStack(spacing: 0) {
+                if shows { top.transition(.opacity) }
+                Spacer()
+                if shows, let caption = sight.attachment.caption, !sight.attachment.isVideo { words(caption) }
+            }
+            // On the way here once the chat behind it is dark.
+            .animation(.easeOut(duration: 0.15).delay(way == .coming ? 0.1 : 0), value: shows)
+        }
+        .statusBarHidden(!bars && way != .going)
         .presentationBackground(.clear)
+        .onAppear { (grip.onPull, grip.onLetGo) = (pull, letGo) }
+        .onChange(of: showing) { Origins.shared.away = showing }
+        .onDisappear { Origins.shared.away = nil }
         .environment(\.colorScheme, .dark)
         .sheet(item: $sharing, onDismiss: { lastShared?.delete() }) { ShareSheet(file: $0) }
         .saying($said)
+    }
+
+    private var pages: some View {
+        let here = sights.firstIndex { $0.id == showing } ?? 0
+        return TabView(selection: $showing) {
+            ForEach(Array(sights.enumerated()), id: \.element.id) { index, sight in
+                let current = showing == sight.id && way != .going
+                Group {
+                    if sight.attachment.isVideo {
+                        VideoPage(
+                            client: client, attachment: sight.attachment, current: current, atOnce: sight.id == start.id, bars: $bars, grip: grip
+                        )
+                    } else {
+                        PicturePage(
+                            client: client, attachment: sight.attachment, current: current, near: abs(index - here) <= 1,
+                            onTap: { bars.toggle() }, grip: grip
+                        )
+                    }
+                }
+                .tag(sight.id)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
     }
 
     /// Behind words on a picture, from the screen's edge on. It's still dark enough where the words end.
@@ -113,7 +138,7 @@ struct Viewer: View {
 
     private var top: some View {
         HStack(spacing: 6) {
-            SignButton("Done", .x, action: onDone)
+            SignButton("Done", .x) { leave() }
             VStack(alignment: .leading, spacing: 1) {
                 if let message = sight.message {
                     Text(message.outgoing ? "You" : message.senderUsername).font(.look(16, .bold)).foregroundStyle(.ink)
@@ -127,10 +152,11 @@ struct Viewer: View {
                 Button("Save to Photos", sign: .download, action: save)
                 if let onForward, let message = sight.message {
                     Button("Forward…", sign: .forward) {
-                        onDone()
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(600))
-                            onForward(message)
+                        leave {
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(200))
+                                onForward(message)
+                            }
                         }
                     }
                 }
@@ -162,10 +188,56 @@ struct Viewer: View {
             .transition(.opacity)
     }
 
-    private func pulled(_ far: CGFloat) { pull = max(0, far) }
+    // MARK: Coming and going
 
-    private func letGo(_ far: CGFloat) {
-        if far > 100 { onDone() } else { withAnimation(.snappy(duration: 0.25)) { pull = 0 } }
+    /// Out of its place in the chat, if that shows and what's to be seen is here.
+    private func arrive() {
+        guard !still, let image = Thumbnails.known(start.attachment), let origin = Origins.shared.find(start.id) else {
+            flight.appear()
+            return DispatchQueue.main.async {
+                (Origins.shared.away, begun) = (start.id, true)
+                withAnimation(.easeOut(duration: 0.2)) { way = .here }
+            }
+        }
+        flight.arrive(image, from: origin) {
+            way = .here
+            flight.arrived()
+            next?()
+        }
+        DispatchQueue.main.async { (Origins.shared.away, begun) = (start.id, true) }
+    }
+
+    /// Back into its place, which may be another one's by now.
+    private func leave(_ speed: CGPoint = .zero, then: @escaping () -> Void = {}) {
+        guard way == .here else {
+            if way == .coming { next = { leave(then: then) } }
+            return
+        }
+        let lifted = still ? nil : grip.view?.lifted
+        withAnimation(lifted == nil ? .easeOut(duration: 0.2) : nil) { way = .going }
+        flight.leave(lifted, to: Origins.shared.find(showing), speed: speed) {
+            Origins.shared.away = nil
+            // It has to be drawn in its place first.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                onDone()
+                then()
+            }
+        }
+    }
+
+    private func pull(_ far: CGSize) {
+        guard way == .here else { return }
+        grip.far = far
+        flight.pulled(far.height)
+        if !pulled { pulled = true }
+    }
+
+    private func letGo(_ far: CGSize, _ speed: CGPoint) {
+        guard way == .here else { return }
+        if far.height > 100 || speed.y > 900 { return leave(speed) }
+        flight.letGo()
+        withAnimation(.spring(duration: 0.3, bounce: 0)) { grip.far = .zero }
+        pulled = false
     }
 
     private func share() {
@@ -187,6 +259,29 @@ struct Viewer: View {
             do { try await what() } catch { said = error.text }
             busy = false
         }
+    }
+}
+
+/// Knows what it shows, for the way back into the chat.
+@MainActor
+private protocol Liftable: AnyObject { var lifted: Lifted? { get } }
+
+/// What's showing, and a finger that takes it along.
+@MainActor
+@Observable
+private final class Grip {
+    var far = CGSize.zero
+    @ObservationIgnored weak var view: (any Liftable)?
+    @ObservationIgnored var onPull: (CGSize) -> Void = { _ in }
+    @ObservationIgnored var onLetGo: (CGSize, CGPoint) -> Void = { _, _ in }
+}
+
+/// Follows the finger, and gets smaller the further it goes down.
+private struct TakenAlong: ViewModifier {
+    let grip: Grip
+
+    func body(content: Content) -> some View {
+        content.scaleEffect(1 - min(max(grip.far.height, 0) / 1000, 0.3)).offset(grip.far)
     }
 }
 
@@ -225,8 +320,7 @@ private struct PicturePage: View {
     /// those take tens of megabytes each.
     let near: Bool
     let onTap: () -> Void
-    let onPull: (CGFloat) -> Void
-    let onLetGo: (CGFloat) -> Void
+    let grip: Grip
     @State private var large: UIImage?
     @State private var small: UIImage?
     @State private var moving: Data?
@@ -235,7 +329,7 @@ private struct PicturePage: View {
     var body: some View {
         ZStack {
             if let image = large ?? small ?? Thumbnails.known(attachment) {
-                ZoomingPicture(image: image, moving: current ? moving : nil, current: current, onTap: onTap, onPull: onPull, onLetGo: onLetGo)
+                ZoomingPicture(image: image, moving: current ? moving : nil, current: current, onTap: onTap, grip: grip)
                     .accessibilityElement()
                     .accessibilityLabel(attachment.spoken)
                     .accessibilityAddTraits(.isImage)
@@ -273,22 +367,21 @@ private struct ZoomingPicture: UIViewRepresentable {
     let moving: Data?
     let current: Bool
     let onTap: () -> Void
-    let onPull: (CGFloat) -> Void
-    let onLetGo: (CGFloat) -> Void
+    let grip: Grip
 
     func makeUIView(context: Context) -> ZoomingView { ZoomingView() }
 
     func updateUIView(_ view: ZoomingView, context: Context) {
         view.show(image, moving: moving)
         view.onTap = onTap
-        view.pullDown.onPull = onPull
-        view.pullDown.onLetGo = onLetGo
+        view.pullDown.grip = grip
+        if current { grip.view = view }
         // Swiped away from: back to its whole size.
         if !current, view.zoomScale != 1 { view.zoomScale = 1 }
     }
 }
 
-private final class ZoomingView: UIScrollView, UIScrollViewDelegate {
+private final class ZoomingView: UIScrollView, UIScrollViewDelegate, Liftable {
     var onTap: () -> Void = {}
     let pullDown = PullDown()
     private let picture = MovingView()
@@ -343,6 +436,8 @@ private final class ZoomingView: UIScrollView, UIScrollViewDelegate {
         centre()
     }
 
+    var lifted: Lifted? { picture.image.map { Lifted(image: $0, frame: picture.convert(picture.bounds, to: nil)) } }
+
     /// In the middle, while there's room around it.
     private func centre() {
         let across = max(0, (bounds.width - contentSize.width) / 2)
@@ -369,8 +464,7 @@ private final class ZoomingView: UIScrollView, UIScrollViewDelegate {
 /// A drag down, which takes what's shown along and closes it.
 private final class PullDown: NSObject, UIGestureRecognizerDelegate {
     var allowed: () -> Bool = { true }
-    var onPull: (CGFloat) -> Void = { _ in }
-    var onLetGo: (CGFloat) -> Void = { _ in }
+    weak var grip: Grip?
 
     func watch(_ view: UIView) {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(moved))
@@ -381,11 +475,12 @@ private final class PullDown: NSObject, UIGestureRecognizerDelegate {
 
     @objc private func moved(_ pan: UIPanGestureRecognizer) {
         // In the window: the view itself moves along.
-        let far = pan.translation(in: pan.view?.window).y
+        let to = pan.translation(in: pan.view?.window)
+        let far = CGSize(width: to.x, height: to.y)
         switch pan.state {
-        case .began, .changed: onPull(far)
-        case .ended: onLetGo(pan.velocity(in: pan.view?.window).y > 900 ? .infinity : far)
-        case .cancelled, .failed: onLetGo(0)
+        case .began, .changed: grip?.onPull(far)
+        case .ended: grip?.onLetGo(far, pan.velocity(in: pan.view?.window))
+        case .cancelled, .failed: grip?.onLetGo(.zero, .zero)
         default: break
         }
     }
@@ -405,8 +500,7 @@ private struct VideoPage: View {
     let current: Bool
     let atOnce: Bool
     @Binding var bars: Bool
-    let onPull: (CGFloat) -> Void
-    let onLetGo: (CGFloat) -> Void
+    let grip: Grip
     @State private var player: AVPlayer?
     /// Its decrypted copy, for as long as it's shown.
     @State private var file: SharedFile?
@@ -421,8 +515,9 @@ private struct VideoPage: View {
 
     var body: some View {
         ZStack {
-            if !started, let poster = poster ?? Thumbnails.known(attachment) { Image(uiImage: poster).resizable().scaledToFit() }
-            PlayerView(player: player, onTap: { bars.toggle() }, onPull: onPull, onLetGo: onLetGo)
+            let poster = poster ?? Thumbnails.known(attachment)
+            if !started, let poster { Image(uiImage: poster).resizable().scaledToFit() }
+            PlayerView(player: player, poster: poster, current: current, onTap: { bars.toggle() }, grip: grip)
             TimelineView(.periodic(from: .now, by: 0.25)) { _ in controls }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -558,18 +653,60 @@ private struct VideoPage: View {
 /// Only the video: what's over it is drawn by the page it's on.
 private struct PlayerView: UIViewRepresentable {
     let player: AVPlayer?
+    /// Its first frame.
+    let poster: UIImage?
+    let current: Bool
     let onTap: () -> Void
-    let onPull: (CGFloat) -> Void
-    let onLetGo: (CGFloat) -> Void
+    let grip: Grip
 
-    final class Surface: UIView {
+    final class Surface: UIView, Liftable {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var onTap: () -> Void = {}
+        var poster: UIImage?
         let pullDown = PullDown()
+        private var output: AVPlayerItemVideoOutput?
+        /// Which way is up in its frames.
+        private var up = UIImage.Orientation.up
+        private static let drawing = CIContext()
 
         func start() {
             addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
             pullDown.watch(self)
+        }
+
+        func show(_ player: AVPlayer?) {
+            guard let layer = layer as? AVPlayerLayer, layer.player !== player else { return }
+            layer.player = player
+            guard let item = player?.currentItem else { return output = nil }
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+            item.add(output)
+            self.output = output
+            _ = Self.drawing
+            Task {
+                guard let track = try? await item.asset.loadTracks(withMediaType: .video).first,
+                      let turned = try? await track.load(.preferredTransform)
+                else { return }
+                up = switch (turned.a.rounded(), turned.b.rounded()) {
+                case (0, 1): .right
+                case (-1, 0): .down
+                case (0, -1): .left
+                default: .up
+                }
+            }
+        }
+
+        var lifted: Lifted? { (frameNow ?? poster).map { Lifted(image: $0, frame: convert(Flight.fit($0.size, in: bounds), to: nil)) } }
+
+        /// The one it's at.
+        private var frameNow: UIImage? {
+            guard let item = (layer as? AVPlayerLayer)?.player?.currentItem,
+                  let pixels = output?.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil)
+            else { return nil }
+            var frame = CIImage(cvPixelBuffer: pixels)
+            // No larger than the screen needs it for the moment it flies.
+            let scale = min(1600 / max(frame.extent.width, frame.extent.height, 1), 1)
+            frame = frame.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            return Self.drawing.createCGImage(frame, from: frame.extent).map { UIImage(cgImage: $0, scale: 1, orientation: up) }
         }
 
         @objc private func tapped() { onTap() }
@@ -582,9 +719,10 @@ private struct PlayerView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: Surface, context: Context) {
-        (view.layer as? AVPlayerLayer)?.player = player
+        view.show(player)
+        view.poster = poster
         view.onTap = onTap
-        view.pullDown.onPull = onPull
-        view.pullDown.onLetGo = onLetGo
+        view.pullDown.grip = grip
+        if current { grip.view = view }
     }
 }

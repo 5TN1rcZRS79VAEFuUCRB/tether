@@ -126,6 +126,7 @@ struct AttachmentView: View {
                     .chatSize(pixels)
                     .overlay { if let moving { MovingPicture(data: moving).id(attachment.fileId).allowsHitTesting(false).accessibilityHidden(true) } }
                     .clipShape(.rect(cornerRadius: 13))
+                    .origin(of: sight.id, corner: 13)
                     .modifier(Among(words: named))
                     // Else the moving picture over it is there once more.
                     .accessibilityElement()
@@ -336,7 +337,7 @@ struct AlbumView: View {
                             if sight.attachment.isVideo {
                                 VideoMessageView(client: client, sight: sight).frame(width: side, height: side).clipped()
                             } else {
-                                AlbumSquare(client: client, attachment: sight.attachment, side: side) { look?.show(sight) }
+                                AlbumSquare(client: client, sight: sight, side: side) { look?.show(sight) }
                             }
                         }
                         .tag(index)
@@ -368,11 +369,13 @@ struct AlbumView: View {
 /// One picture of an album, cut to a square; a tap shows it whole.
 private struct AlbumSquare: View {
     let client: TetherClient
-    let attachment: Attachment
+    let sight: Sight
     let side: CGFloat
     let onTap: () -> Void
     @State private var loaded: UIImage?
     @State private var moving: Data?
+
+    private var attachment: Attachment { sight.attachment }
 
     var body: some View {
         Group {
@@ -385,6 +388,7 @@ private struct AlbumSquare: View {
         }
         .frame(width: side, height: side)
         .clipShape(.rect(cornerRadius: 13))
+        .origin(of: sight.id, corner: 13)
         .contentShape(.rect)
         .accessibilityElement()
         .accessibilityLabel(attachment.spoken)
