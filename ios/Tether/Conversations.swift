@@ -22,6 +22,8 @@ struct ConversationsView: View {
     @FocusState private var searching: Bool
     /// Messages with what's searched for in them.
     @State private var hits: [Hit] = []
+    /// What was searched for last, and is done.
+    @State private var sought = ""
     @State private var typing: [String: [String]] = [:]
     /// False until the chats were read, so it doesn't say there are none first.
     @State private var loaded = false
@@ -195,17 +197,25 @@ struct ConversationsView: View {
         .scrollDismissesKeyboard(.immediately)
         .overlay { emptyList }
         .safeAreaInset(edge: .top, spacing: 0) { head }
-        // While searching the keyboard is there.
-        .safeAreaInset(edge: .bottom, spacing: 0) { if !searching { me } }
-        .background(.side)
+        .safeAreaInset(edge: .bottom, spacing: 0) { you.hidden() }
+        // Under the keyboard too: there may be a moment before that's drawn.
+        .background { Color.side.ignoresSafeArea() }
         // The keyboard of the chat beside it, or of the one that's just been left, isn't the list's.
         .ignoresSafeArea(.keyboard, edges: searching ? [] : .bottom)
+        // The one for searching slides over it.
+        .overlay {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                me.accessibilityHidden(searching)
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+        }
         .onChange(of: search) { startError = nil }
         .task(id: search) {
             // Not for every letter.
             guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
             let found = await messages(client, with: search)
-            if !Task.isCancelled { hits = found }
+            if !Task.isCancelled { (hits, sought) = (found, search) }
         }
     }
 
@@ -265,25 +275,27 @@ struct ConversationsView: View {
 
     /// You, and the way to everything about you.
     private var me: some View {
+        Button { sheet = .account } label: { you }
+            .buttonStyle(.dims)
+            .keyboardShortcut(",")
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("Account")
+            .background(.side)
+    }
+
+    private var you: some View {
         let account = client.account()
-        return Button { sheet = .account } label: {
-            HStack(spacing: 10) {
-                Avatar(name: account.username, size: 34, picture: model.picture(account.userId))
-                Text(account.username).font(.look(14.5, .semibold, like: .subheadline)).foregroundStyle(.ink).lineLimit(1)
-                Spacer(minLength: 0)
-                Image(sign: .settings2).across(21).foregroundStyle(.dim)
-            }
-            .padding(.leading, 18)
-            .padding(.trailing, 20)
-            .frame(minHeight: height == .compact ? 48 : 58)
-            .contentShape(.rect)
+        return HStack(spacing: 10) {
+            Avatar(name: account.username, size: 34, picture: model.picture(account.userId))
+            Text(account.username).font(.look(14.5, .semibold, like: .subheadline)).foregroundStyle(.ink).lineLimit(1)
+            Spacer(minLength: 0)
+            Image(sign: .settings2).across(21).foregroundStyle(.dim)
         }
-        .buttonStyle(.dims)
-        .keyboardShortcut(",")
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("Account")
-        .background(.side)
+        .padding(.leading, 18)
+        .padding(.trailing, 20)
+        .frame(minHeight: height == .compact ? 48 : 58)
+        .contentShape(.rect)
     }
 
     @ViewBuilder
@@ -292,7 +304,7 @@ struct ConversationsView: View {
             Nothing("No Chats Yet", .messagesSquare, "All you need is someone's username.") {
                 Button("Start a Chat") { sheet = .new }.buttonStyle(.tinted())
             }
-        } else if found.isEmpty, hits.isEmpty, !search.isEmpty, searchedUsername == nil {
+        } else if found.isEmpty, hits.isEmpty, !search.isEmpty, sought == search, searchedUsername == nil {
             Nothing("No Results for “\(search)”", .search, "Check the spelling or try something else.")
         }
     }
