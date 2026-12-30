@@ -63,8 +63,8 @@ android {
         applicationId = "xyz.t3500000.tether"
         minSdk = 26
         targetSdk = 36
-        versionCode = 66
-        versionName = "0.3.6"
+        versionCode = 67
+        versionName = "0.3.7"
         // Firebase starts itself from these.
         firebase.forEach { (name, value) -> resValue("string", name, value) }
     }
