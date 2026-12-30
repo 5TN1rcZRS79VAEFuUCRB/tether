@@ -1695,20 +1695,56 @@ private struct Composer: View {
     }
 
     var body: some View {
-        let account = client.account()
-        VStack(alignment: .leading, spacing: 0) {
-            // It comes out from behind the box, and goes back there.
-            VStack(alignment: .leading, spacing: 6) {
-                if let message = over.answered { answering(message) }
-                if let error = over.error { ErrorText(error).font(.look(13, like: .caption)) }
-                if over.picked { pickedRow }
-                if !over.meant.isEmpty { mentions }
+        writing
+            .fullScreenCover(isPresented: $takingPhoto) {
+                CameraView { photo in picks.add(made: [{ try Outgoing(photo: photo) }]) } onVideo: { picks.add(taken: $0) }
+                    .ignoresSafeArea()
             }
-            .padding(.leading, Strand.words)
-            .padding(.bottom, over == Over() ? 0 : 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .clipped()
-            .geometryGroup()
+            .fullScreenCover(item: $looking) { item in
+                PickedView(item: item) { looking = nil }
+            }
+            // It would cover the call.
+            .onChange(of: model.calls.active?.uuid) { takingPhoto = false }
+            .photosPicker(
+                isPresented: $choosingPhoto, selection: $photos, maxSelectionCount: 20, selectionBehavior: .ordered,
+                matching: .any(of: [.images, .videos])
+            )
+            .onChange(of: photos) {
+                guard !photos.isEmpty else { return }
+                picks.add(photos: photos)
+                photos = []
+            }
+            .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls): picks.add(files: urls)
+                case .failure(let failure): error = failure.localizedDescription
+                }
+            }
+    }
+
+    /// With what you were writing, which is still there when you come back.
+    private var writing: some View {
+        bar
+            .onChange(of: wanted, initial: true) { was, now in withAnimation(was == now ? nil : .box) { over = now } }
+            .onChange(of: replyingTo?.id) {
+                keepDraft()
+                if replyingTo != nil, answered == nil { draft.focus() }
+            }
+            .onAppear(perform: goOnWriting)
+            .onChange(of: id, goOnWriting)
+            .task(id: answered) { await findAnswered() }
+            .onDisappear {
+                recorder?.cancel()
+                keepDraft()
+                Drafts.save()
+                if !draft.empty { Task { try? await client.setTyping(conversationId: id, typing: false) } }
+            }
+    }
+
+    private var bar: some View {
+        let account = client.account()
+        return VStack(alignment: .leading, spacing: 0) {
+            above
             HStack(alignment: .bottom, spacing: 0) {
                 // You, at the end of the line.
                 Avatar(name: account.username, size: Self.you, picture: model.picture(account.userId))
@@ -1722,54 +1758,32 @@ private struct Composer: View {
         .padding(.trailing, 10)
         .padding(.top, 4)
         .padding(.bottom, 8)
-        .background(alignment: .topLeading) {
-            if begun {
-                Rectangle().fill(mine.line)
-                    .frame(width: Strand.thick)
-                    .padding(.leading, Strand.x - Strand.thick / 2)
-                    .padding(.bottom, 13 + Self.you / 2)
-            }
-        }
+        .background(alignment: .topLeading) { if begun { end } }
         .geometryGroup()
-        .onChange(of: wanted, initial: true) { was, now in withAnimation(was == now ? nil : .box) { over = now } }
-        .onChange(of: replyingTo?.id) {
-            keepDraft()
-            if replyingTo != nil, answered == nil { draft.focus() }
+    }
+
+    /// It comes out from behind the box, and goes back there.
+    private var above: some View {
+        let gap: CGFloat = over == Over() ? 0 : 6
+        return VStack(alignment: .leading, spacing: 6) {
+            if let message = over.answered { answering(message) }
+            if let error = over.error { ErrorText(error).font(.look(13, like: .caption)) }
+            if over.picked { pickedRow }
+            if !over.meant.isEmpty { mentions }
         }
-        // What you were writing is still there when you come back.
-        .onAppear(perform: goOnWriting)
-        .onChange(of: id, goOnWriting)
-        .task(id: answered) { await findAnswered() }
-        .onDisappear {
-            recorder?.cancel()
-            keepDraft()
-            Drafts.save()
-            if !draft.empty { Task { try? await client.setTyping(conversationId: id, typing: false) } }
-        }
-        .fullScreenCover(isPresented: $takingPhoto) {
-            CameraView { photo in picks.add(made: [{ try Outgoing(photo: photo) }]) } onVideo: { picks.add(taken: $0) }
-                .ignoresSafeArea()
-        }
-        .fullScreenCover(item: $looking) { item in
-            PickedView(item: item) { looking = nil }
-        }
-        // It would cover the call.
-        .onChange(of: model.calls.active?.uuid) { takingPhoto = false }
-        .photosPicker(
-            isPresented: $choosingPhoto, selection: $photos, maxSelectionCount: 20, selectionBehavior: .ordered,
-            matching: .any(of: [.images, .videos])
-        )
-        .onChange(of: photos) {
-            guard !photos.isEmpty else { return }
-            picks.add(photos: photos)
-            photos = []
-        }
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls): picks.add(files: urls)
-            case .failure(let failure): error = failure.localizedDescription
-            }
-        }
+        .padding(.leading, Strand.words)
+        .padding(.bottom, gap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .geometryGroup()
+    }
+
+    /// The line, down to your picture.
+    private var end: some View {
+        Rectangle().fill(mine.line)
+            .frame(width: Strand.thick)
+            .padding(.leading, Strand.x - Strand.thick / 2)
+            .padding(.bottom, 13 + Self.you / 2)
     }
 
     /// How large your picture is beside the box, and where the box begins.
