@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +49,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -78,6 +80,7 @@ import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.MainButton
+import xyz.t3500000.tether.look.OutFromBehind
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.RecordingDot
 import xyz.t3500000.tether.look.RowButton
@@ -86,6 +89,7 @@ import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Strand
+import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.saysButton
 import xyz.t3500000.tether.look.signOf
@@ -123,6 +127,8 @@ internal fun Composer(
     replyingTo: Message?,
     /** Goes up when Reply is chosen: the cursor comes here. */
     replies: Int,
+    /** What was sent isn't among the messages yet: until it is, nothing here gets lower. */
+    waits: () -> Boolean,
     onCancelReply: () -> Unit,
     /** Up on a keyboard, in an empty box: change your last message. */
     onEditLast: () -> Unit,
@@ -144,23 +150,23 @@ internal fun Composer(
     /** The microphone button is held down. Let go early, or slid up, it records by itself. */
     var held by remember { mutableStateOf(false) }
     var slid by remember { mutableFloatStateOf(0f) }
+    val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(replies) {
-        if (replies > 0) runCatching { focus.requestFocus() }
+        if (replies > 0) runCatching {
+            focus.requestFocus()
+            // It may have been put away while the cursor was here.
+            keyboard?.show()
+        }
     }
     Column(
         Modifier.fillMaxWidth().besideTheEdges().then(if (begun) Modifier.strandEnd(mine, 13f + YOU / 2) else Modifier)
             .padding(end = 10.dp, top = 4.dp, bottom = 8.dp),
-        Arrangement.spacedBy(6.dp),
     ) {
-        val beside = Modifier.padding(start = Strand.WORDS.dp)
-        if (replyingTo != null) Answering(client, replyingTo, beside, onCancelReply)
-        if (error != null) {
-            Text(error, beside.semantics { liveRegion = LiveRegionMode.Polite }, Shade.bad, style = errorWords)
-        }
-        if (recorder == null) {
-            if (picks.any) Box(beside) { PickedRow(picks, onLook) }
-            Mentions(tether, field, people, beside)
-        }
+        val beside = Modifier.padding(start = Strand.WORDS.dp, bottom = 6.dp)
+        OutFromBehind(replyingTo, waits()) { Answering(client, it, beside, onCancelReply) }
+        OutFromBehind(error) { Text(it, beside.semantics { liveRegion = LiveRegionMode.Polite }, Shade.bad, style = errorWords) }
+        OutFromBehind(picks.takeIf { recorder == null && it.any }, waits()) { Box(beside.height(PICKED.dp)) { PickedRow(it, onLook) } }
+        Mentions(tether, field, if (recorder == null) people else emptyList(), beside)
         Row(verticalAlignment = Alignment.Bottom) {
             Avatar(
                 you.username, YOU.dp, rememberPicture(tether, you.userId),
@@ -182,7 +188,7 @@ internal fun Composer(
                     ) {
                         BasicTextField(
                             field,
-                            Modifier.weight(1f).contentReceiver(rememberPasted(picks, field)).focusRequester(focus)
+                            Modifier.weight(1f).eased(waits).contentReceiver(rememberPasted(picks, field)).focusRequester(focus)
                                 .semantics { contentDescription = to?.let { "Message $it" } ?: "Message" }
                                 .onPreviewKeyEvent { event ->
                                     val up = event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp &&
@@ -275,34 +281,39 @@ private fun Answering(client: TetherClient, message: Message, modifier: Modifier
 /** "@" and the start of a name, right before the cursor: whom it could be. */
 @Composable
 private fun Mentions(tether: Tether, field: TextFieldState, people: List<Person>, modifier: Modifier) {
-    val draft = field.text.toString()
-    val typed = draft.take(field.selection.start)
-    val start = NAME_STARTS.find(typed)?.groupValues?.get(1)?.lowercase() ?: return
-    if (!field.selection.collapsed) return
-    val meant = people.filter { it.username.startsWith(start) && it.username != start }.take(5)
-    if (meant.isEmpty()) return
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Shade.higher)) {
-        meant.forEach { person ->
-            Row(
-                Modifier.fillMaxWidth().clickable(role = Role.Button) {
-                    val before = typed.dropLast(start.length) + person.username + " "
-                    field.edit {
-                        replace(0, length, before + draft.drop(typed.length).trimStart())
-                        selection = TextRange(before.length)
-                    }
-                }.heightIn(min = 44.dp).padding(horizontal = 10.dp),
-                Arrangement.spacedBy(10.dp),
-                Alignment.CenterVertically,
-            ) {
-                Avatar(person.username, 28.dp, rememberPicture(tether, person.userId))
-                Text(
-                    person.username, color = Hues.of(person.username).line, style = mentionWords, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+    val start = nameBegun(field)
+    val meant = if (start == null) emptyList() else people.filter { it.username.startsWith(start) && it.username != start }.take(5)
+    OutFromBehind(meant.takeIf { it.isNotEmpty() }) { those ->
+        Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Shade.higher).eased()) {
+            those.forEach { person ->
+                Row(
+                    Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                        val begun = nameBegun(field) ?: return@clickable
+                        val draft = field.text.toString()
+                        val typed = draft.take(field.selection.start)
+                        val before = typed.dropLast(begun.length) + person.username + " "
+                        field.edit {
+                            replace(0, length, before + draft.drop(typed.length).trimStart())
+                            selection = TextRange(before.length)
+                        }
+                    }.heightIn(min = 44.dp).padding(horizontal = 10.dp),
+                    Arrangement.spacedBy(10.dp),
+                    Alignment.CenterVertically,
+                ) {
+                    Avatar(person.username, 28.dp, rememberPicture(tether, person.userId))
+                    Text(
+                        person.username, color = Hues.of(person.username).line, style = mentionWords, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
 }
+
+/** What's written of a name so far. */
+private fun nameBegun(field: TextFieldState): String? =
+    if (field.selection.collapsed) NAME_STARTS.find(field.text.take(field.selection.start))?.groupValues?.get(1)?.lowercase() else null
 
 private val NAME_STARTS = Regex("(?:^|\\s)@([A-Za-z0-9_.]*)$")
 

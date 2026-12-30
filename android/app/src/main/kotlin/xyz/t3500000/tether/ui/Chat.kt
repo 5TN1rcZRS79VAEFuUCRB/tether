@@ -342,6 +342,12 @@ internal fun Chat(
     val rows = remember(messages, newFrom, asked) { made.of(messages, newFrom, asked) }
     /** On the way down to what just came in. */
     var following by remember { mutableStateOf(false) }
+    /** Sent, but not among the messages yet. Until then where it was written stays as high as it was: both are one movement. */
+    var onItsWay by remember(conversationId) { mutableStateOf(false) }
+    LaunchedEffect(onItsWay) {
+        if (onItsWay) delay(PATIENCE)
+        onItsWay = false
+    }
     // Well up from the newest message: past a few of them, or half a screen into a tall one.
     val away by remember {
         derivedStateOf {
@@ -444,6 +450,7 @@ internal fun Chat(
         }
         // Not while reading further up, unless you sent it.
         if (newest.outgoing) {
+            onItsWay = false
             newFrom = null
             following = true
         }
@@ -683,6 +690,7 @@ internal fun Chat(
                 people = if (group) current!!.members else emptyList(),
                 replyingTo = replyingTo,
                 replies = replies,
+                waits = { onItsWay },
                 onCancelReply = { replyingTo = null },
                 onEditLast = {
                     messages.firstOrNull { editable(it) }?.let { editing = it; replyingTo = null }
@@ -724,6 +732,7 @@ internal fun Chat(
                 onFile = { pickFile.launch("*/*") },
                 onSend = {
                     val text = field.text.trim().toString()
+                    onItsWay = text.isNotEmpty() || picks.ready.isNotEmpty()
                     if (picks.ready.isNotEmpty()) {
                         // What's written goes with them, as their caption.
                         val picked = picks.take()
@@ -955,6 +964,9 @@ private const val PAGE = 300u
 
 /** How long after a chat has come in everything else is done, in milliseconds. */
 private const val AFTER = 250L
+
+/** How long to wait for a message that was sent to be in the chat. It usually takes a twentieth of a second. */
+private const val PATIENCE = 500L
 
 /** At most this many photos and videos in one go. */
 private const val MAX_PICKED = 20

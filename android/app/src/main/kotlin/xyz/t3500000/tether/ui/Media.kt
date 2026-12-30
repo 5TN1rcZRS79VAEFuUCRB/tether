@@ -530,12 +530,15 @@ private val siteWords = look(12.5)
 private val linkTitle = look(15.0, FontWeight.SemiBold)
 private val linkWords = look(13.5)
 
+/** How large what's picked is shown above the box. */
+internal const val PICKED = 72
+
 /** What's picked to send, waiting above the box: tap one to see it, or × to take it out. */
 @Composable
 fun PickedRow(picks: Picks, onLook: (Outgoing) -> Unit) {
     LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(picks.ready) { item ->
-            Box(Modifier.size(72.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up).clickable { onLook(item) }, Alignment.Center) {
+            Box(Modifier.size(PICKED.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up).clickable { onLook(item) }, Alignment.Center) {
                 val preview = item.preview
                 if (preview != null) {
                     Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -555,7 +558,7 @@ fun PickedRow(picks: Picks, onLook: (Outgoing) -> Unit) {
             }
         }
         items(picks.preparing) { item ->
-            Box(Modifier.size(72.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up), Alignment.Center) {
+            Box(Modifier.size(PICKED.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up), Alignment.Center) {
                 FetchRing(item.part, Modifier.size(36.dp), Shade.dim)
                 TakeOut("Stop", Modifier.align(Alignment.TopEnd)) { item.stop() }
             }
