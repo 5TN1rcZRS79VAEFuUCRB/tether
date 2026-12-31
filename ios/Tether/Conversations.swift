@@ -462,6 +462,7 @@ struct ConversationsView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .frame(minHeight: 66)
             .contentShape(.rect)
         }
@@ -605,6 +606,8 @@ private struct ConversationRow: View {
             }
         }
         .padding(.horizontal, 10)
+        // With large letters they'd stand right under one another.
+        .padding(.vertical, 8)
         .frame(minHeight: 66)
         .background(lit ? hue.middle : .clear, in: .rect(cornerRadius: 14))
         .contentShape(.rect(cornerRadius: 14))
