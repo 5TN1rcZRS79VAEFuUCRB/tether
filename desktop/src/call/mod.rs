@@ -10,6 +10,7 @@ pub mod engine;
 pub mod hearing;
 pub mod keys;
 pub mod loud;
+mod mixer;
 mod network;
 pub mod pixels;
 pub mod priority;

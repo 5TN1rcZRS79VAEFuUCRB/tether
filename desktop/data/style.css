@@ -1359,6 +1359,36 @@ box.absent.rung > button {
     border-radius: 9999px;
     background-color: var(--up3);
 }
+/* How loud they are, and the screen they share. */
+popover.mixer > contents {
+    padding: 7px 8px 2px 8px;
+}
+/* What the ring of whatever has the focus needs isn't cut off. */
+popover.mixer .rows {
+    padding: 6px 6px 4px 6px;
+}
+popover.mixer .name {
+    color: var(--c);
+    font-weight: 620;
+}
+popover.mixer .numeric {
+    font-weight: 620;
+}
+popover.mixer button.reset {
+    min-height: 0;
+    margin: -4px 0;
+    padding: 4px 8px;
+    border-radius: 8px;
+    font-size: 0.92em;
+    font-weight: 620;
+    background: none;
+}
+popover.mixer button.reset:hover {
+    background-color: var(--up3);
+}
+popover.mixer scale > trough > highlight {
+    background-color: var(--c);
+}
 .call-controls {
     border-spacing: 22px;
 }
