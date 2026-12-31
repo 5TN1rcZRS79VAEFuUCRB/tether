@@ -160,6 +160,8 @@ final class RowsView: UIScrollView {
     private var grabbed = false
     /// Until then the display takes it to where it's going, by itself.
     private var glides: CFTimeInterval = 0
+    /// And until then something comes or goes over what's being written.
+    fileprivate var rises: CFTimeInterval = 0
     /// When it last moved, and whether it's going to look again soon if it still does.
     private var movedAt: CFTimeInterval = 0
     private var looksAgain = false
@@ -310,6 +312,7 @@ final class RowsView: UIScrollView {
 
         // The window, as it is by now.
         scrolling.soon = soon
+        scrolling.rises = now < rises
         if bounds.width == wide {
             scrolling.window(top: contentOffset.y, high: bounds.height, held: isDragging, coasting: isDecelerating)
         } else {
@@ -698,6 +701,7 @@ private final class Host<Input: Equatable, Row: View>: RowHost {
         let shell = UIHostingConfiguration { Shell(held: held, row: row) }.margins(.all, 0).minSize(width: 0, height: 0)
         super.init(shell.makeContentView())
         held.told = { [weak self] in self?.told($0) }
+        held.inRow.host = self
     }
 
     /// Whether that's something else than before.
@@ -709,10 +713,31 @@ private final class Host<Input: Equatable, Row: View>: RowHost {
     }
 }
 
+/// What a row's content has to do with the list it's in.
+@MainActor
+final class InRow {
+    fileprivate weak var host: RowHost?
+
+    /// How high the part of the list is that shows.
+    var window: CGFloat { host?.list?.bounds.height ?? .infinity }
+
+    /// Something comes or goes now over what's being written in it, bit by bit. The rows beside it go along with every bit, so
+    /// they don't ease as well.
+    func rises() {
+        host?.filled = (CACurrentMediaTime(), false)
+        host?.list?.rises = CACurrentMediaTime() + 0.5
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var inRow: InRow?
+}
+
 @MainActor @Observable
 private final class Held<Input> {
     var input: Input
     @ObservationIgnored var told: (CGSize) -> Void = { _ in }
+    @ObservationIgnored let inRow = InRow()
 
     init(_ input: Input) { self.input = input }
 }
@@ -724,6 +749,7 @@ private struct Shell<Input, Row: View>: View {
     var body: some View {
         AtTheTop {
             row(held.input)
+                .environment(\.inRow, held.inRow)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { held.told($0) }
         }

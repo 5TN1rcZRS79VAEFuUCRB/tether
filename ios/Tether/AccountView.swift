@@ -136,6 +136,7 @@ struct AccountView: View {
                 Label("Change Username", sign: .pencil)
             }
             .buttonStyle(.row(goes: true))
+            NavigationLink { YourEmojis() } label: { Label("Your Emojis", sign: .sticker) }.buttonStyle(.row(goes: true))
             ShareLink(item: client.invitation()) { Label("Invite a Friend", sign: .userRoundPlus) }.buttonStyle(.row)
             NavigationLink { BlockedView(client: client) } label: { Label("Blocked People", sign: .ban) }.buttonStyle(.row(goes: true))
         }
@@ -380,13 +381,14 @@ private struct Paper: View {
     }
 }
 
-/// Whose work the look is made with, and on what terms.
+/// Whose work is in here, and on what terms.
 private struct CreditsView: View {
     var body: some View {
         Page("Credits", .back) {
             Rows {
                 terms("Bricolage Grotesque, the typeface", "OFL")
                 terms("Lucide, the small signs", "LICENSE-Lucide")
+                terms("Emojibase, the names of the emojis", "LICENSE-Emojibase")
             }
         }
     }

@@ -21,6 +21,8 @@ struct RowPlaces {
         case window
         /// The end of the last one that's made.
         case end
+        /// The end of this one, but if that's under the window.
+        case row(String)
     }
 
     /// Somewhere in the list.
@@ -200,22 +202,26 @@ struct RowPlaces {
     /// here to there. When none of those that were made is left, nothing is any more.
     mutating func settle(_ hold: Hold, _ from: CGFloat, _ to: CGFloat, _ measure: Measure) {
         let before = made.filter { numbers[$0.id] != nil }
-        let stays = switch hold {
+        let ends: Place? = switch hold {
         case .end: before.last
-        // None of them begins in it when one takes up all of it.
-        case .window: before.first { $0.top >= from - 0.5 && $0.top < to } ?? before.last { $0.top < from } ?? before.first
+        case .row(let id): before.first { $0.id == id && $0.end <= to }
+        case .window: nil
         }
+        // None of them begins in it when one takes up all of it.
+        let stays = ends ?? before.first { $0.top >= from - 0.5 && $0.top < to } ?? before.last { $0.top < from } ?? before.first
         guard let stays, let number = numbers[stays.id] else {
             (made, first) = ([], 0)
             return count()
         }
         let had = Set(before.map(\.id))
         let high = measure(number)
-        let place = switch hold {
-        case .end: stays.end - high
-        // None begins in it, so this one is what shows. When it gets a lot lower, it's not to be somewhere over the window.
-        case .window where stays.top < from - 0.5: max(stays.top, min(stays.end, to) - high)
-        case .window: stays.top
+        let place = if ends != nil {
+            stays.end - high
+        } else if stays.top < from - 0.5 {
+            // None begins in it, so this one is what shows. When it gets a lot lower, it's not to be somewhere over the window.
+            max(stays.top, min(stays.end, to) - high)
+        } else {
+            stays.top
         }
         var rows = [Place(id: stays.id, top: place, high: high)]
         var next = number + 1
@@ -283,6 +289,8 @@ struct Scrolling {
     private var coasting = false
     /// A row that stays in view while it's in there: the one that's being changed.
     private(set) var kept: String?
+    /// Something comes or goes in there over what's being written, which stays where it is.
+    var rises = false
     /// The list was at its end when that began, and no finger has moved it since.
     private var returns = false
     /// Your own message is on its way, or it's here and glides in. Where you write gets lower meanwhile, as that's empty
@@ -413,7 +421,8 @@ struct Scrolling {
             rows.settle(over ? .window : .end, begins.top, ends.end, measure)
             makeRoom()
         } else {
-            rows.settle(follows && going == nil && !new && !room ? .end : .window, top, top + high, measure)
+            let hold: RowPlaces.Hold = if follows, going == nil, !new, !room { .end } else if rises, let kept { .row(kept) } else { .window }
+            rows.settle(hold, top, top + high, measure)
         }
         guard !rows.made.isEmpty else { return open(at: .end, measure) }
         if let going, !rows.has(going) { arrive() }

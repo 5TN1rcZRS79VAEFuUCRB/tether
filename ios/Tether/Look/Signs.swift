@@ -68,6 +68,7 @@ enum Sign: String, CaseIterable {
     case keyRound = "key-round"
     case settings2 = "settings-2"
     case palette
+    case sticker
     case laptop
     case tablet
     case qrCode = "qr-code"

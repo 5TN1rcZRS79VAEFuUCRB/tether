@@ -10,22 +10,25 @@ let reactionPictures: [String: Image] = Dictionary(uniqueKeysWithValues: commonR
     return (emoji, Image(uiImage: picture.withRenderingMode(.alwaysOriginal)))
 })
 
-/// Pick a reaction: a few common ones, or any from the emoji keyboard.
+/// Pick a reaction: one of the emojis you made, a few common ones, or any from the emoji keyboard.
 struct ReactionPicker: View {
     let mine: String?
     let onPick: (String) -> Void
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.mine) private var hue
 
     var body: some View {
+        let own = model.emojis.own
         VStack(spacing: 14) {
+            if !own.isEmpty { yours(own) }
             HStack(spacing: 0) {
                 ForEach(commonReactions, id: \.self) { emoji in
                     Button(emoji) { pick(emoji) }
                         .font(.system(size: 30))
                         .buttonStyle(.dims)
                         .frame(width: 48, height: 48)
-                        .background(emoji == mine ? hue.mine : .clear, in: .rect(cornerRadius: 12))
+                        .background(emoji.isSame(emoji: mine) ? hue.mine : .clear, in: .rect(cornerRadius: 12))
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -38,8 +41,29 @@ struct ReactionPicker: View {
         .padding(.top, 22)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(.up)
-        .presentationDetents([.height(170)])
-        .presentationCornerRadius(20)
+        .window(.window, [.height(own.isEmpty ? 170 : 238)])
+    }
+
+    /// They scroll from one edge to the other.
+    private func yours(_ own: [CustomEmoji]) -> some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 1) {
+                ForEach(own) { one in
+                    Button { pick(one.id) } label: {
+                        Emoji(model.emojis.look(one.id), 42)
+                            .frame(width: 54, height: 54)
+                            .background(one.id == mine ? hue.mine : .clear, in: .rect(cornerRadius: 12))
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.dims)
+                    .accessibilityLabel(one.spoken)
+                }
+            }
+            .padding(.horizontal, 10)
+        }
+        .scrollIndicators(.hidden)
+        .frame(height: 54)
+        .padding(.horizontal, -16)
     }
 
     private func pick(_ emoji: String) {
@@ -89,13 +113,5 @@ extension Character {
         guard let first = unicodeScalars.first else { return false }
         // Digits and # count as emoji too, unless something follows them.
         return first.properties.isEmojiPresentation || (first.properties.isEmoji && unicodeScalars.count > 1)
-    }
-}
-
-extension String {
-    /// One to three emoji and nothing else: shown big.
-    var isFewEmoji: Bool {
-        let shown = filter { !$0.isWhitespace }
-        return (1...3).contains(shown.count) && shown.allSatisfy(\.isEmoji)
     }
 }

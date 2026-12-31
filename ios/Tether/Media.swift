@@ -84,20 +84,24 @@ extension EnvironmentValues {
     @Entry var people: [String] = []
 }
 
-/// A message's text, formatted (see `formatText`), with its links tappable.
+/// A message's text, formatted (see `formatText`), with its links tappable, and the emojis that somebody made in place of
+/// their names.
 struct FormattedText: View {
     let text: String
+    let emojis: [CustomEmoji]
     @Environment(\.people) private var people
     @Environment(\.mine) private var mine
+    @Environment(AppModel.self) private var model: AppModel?
+    @ScaledMetric(relativeTo: .body) private var letters = 16.0
 
-    init(_ text: String) { self.text = text }
+    init(_ text: String, _ emojis: [CustomEmoji]) { (self.text, self.emojis) = (text, emojis) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(formatText(text: text, people: people).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(formatText(text: text, people: people, emojis: emojis).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .paragraph(let spans):
-                    Text(styled(spans))
+                    words(spans)
                 case .code(let text):
                     Text(text)
                         .font(.system(.callout, design: .monospaced))
@@ -108,13 +112,13 @@ struct FormattedText: View {
                 case .quote(let spans):
                     HStack(spacing: 10) {
                         RoundedRectangle(cornerRadius: 1.5).fill(.highest).frame(width: 3)
-                        Text(styled(spans)).foregroundStyle(.dim)
+                        words(spans).foregroundStyle(.dim)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 case .item(let marker, let indent, let spans):
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(marker).foregroundStyle(.dim).monospacedDigit()
-                        Text(styled(spans))
+                        words(spans)
                     }
                     .padding(.leading, CGFloat(indent) * 16)
                 }
@@ -126,6 +130,15 @@ struct FormattedText: View {
         // Always its whole height: measured short while the chat is still
         // opening, a long message ran on past the end the chat scrolls to.
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func words(_ spans: [TextSpan]) -> some View {
+        if let model, model.emojis.any(of: spans) {
+            WordsWithEmojis(spans: spans, letters: letters, emojis: model.emojis, styled: styled)
+        } else {
+            Text(styled(spans))
+        }
     }
 
     private func styled(_ spans: [TextSpan]) -> AttributedString {

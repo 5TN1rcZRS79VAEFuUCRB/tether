@@ -23,6 +23,7 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var calls = Calls(model: self)
     @ObservationIgnored private(set) lazy var notifications = Notifications(model: self)
     @ObservationIgnored private(set) lazy var sendLater = SendLater(model: self)
+    @ObservationIgnored private(set) lazy var emojis = Emojis { [weak self] in self?.client }
     @ObservationIgnored private var opening: Task<Void, Never>?
     /// The conversation that's open. It needs no notifications, unless a call
     /// is over it.
@@ -284,6 +285,7 @@ final class AppModel {
         (picked, partOf) = ([:], [:])
         Outgoing.clear()
         pictures = [:]
+        emojis.forget()
         DatabaseKey.delete()
         try? FileManager.default.removeItem(at: Self.folder)
         notifications.clearAll()
@@ -299,6 +301,7 @@ final class AppModel {
         // Whatever comes first already has its colours.
         if let chats = try? client.conversations() { Hues.shared.know(Hues.given(chats, client)) }
         self.client = client
+        Task { await emojis.readOwn() }
         useChanged()
         if active || calls.busy { client.connect() }
         registerPush()
@@ -320,6 +323,8 @@ final class AppModel {
             signedOut = true
             calls.hangUp()
             notifications.clearAll()
+        case .emojiChanged(let id): emojis.changed(id)
+        case .ownEmojisChanged: Task { await emojis.readOwn() }
         case .message: notifications.count()
         case .announced(let announcement):
             if isNews(announcement) { notifications.announce(announcement, late: !isFresh(announcement)) }

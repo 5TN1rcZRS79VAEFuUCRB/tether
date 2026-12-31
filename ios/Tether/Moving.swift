@@ -9,9 +9,14 @@ func moves(_ data: Data) -> Bool {
     return [UTType.gif.identifier, UTType.webP.identifier].contains(kind) && CGImageSourceGetCount(source) > 1
 }
 
-/// Whether the person lets them.
-private var picturesMayMove: Bool {
+/// Whether the person lets them,
+var picturesMayMove: Bool {
     if #available(iOS 18, *) { AccessibilitySettings.animatedImagesEnabled } else { !UIAccessibility.isReduceMotionEnabled }
+}
+
+/// and what says that this has changed.
+var picturesMayMoveChanges: [Notification.Name] {
+    if #available(iOS 18, *) { [AccessibilitySettings.animatedImagesEnabledDidChangeNotification] } else { [UIAccessibility.reduceMotionStatusDidChangeNotification] }
 }
 
 extension Attachment {

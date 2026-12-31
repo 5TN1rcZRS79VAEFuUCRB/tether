@@ -165,7 +165,7 @@ struct AttachmentView: View {
                 .modifier(Among(words: true))
                 .accessibilityHint("Opens it")
             }
-            if let caption = attachment.caption { FormattedText(caption).lands(.words) }
+            if let caption = attachment.caption { FormattedText(caption, attachment.emojis).lands(.words) }
         }
         .task(id: attachment.fileId) {
             guard picture else { return }
@@ -383,7 +383,9 @@ struct AlbumView: View {
             ForEach(all.filter { !$0.attachment.viewable }) { other in
                 AttachmentView(client: client, sight: Sight(attachment: other.attachment.withoutCaption, message: other.message), named: true)
             }
-            ForEach(Array(all.compactMap(\.attachment.caption).enumerated()), id: \.offset) { FormattedText($0.element).lands(.words) }
+            ForEach(all.filter { $0.attachment.caption != nil }) { said in
+                FormattedText(said.attachment.caption ?? "", said.attachment.emojis).lands(.words)
+            }
         }
     }
 }
@@ -443,12 +445,12 @@ extension Attachment {
     var made: Bool { key.isEmpty }
 
     /// One that has only just been picked, for the message with that id.
-    init(made picked: Picks.Ready, for id: String, caption: String?, album: Album?) {
+    init(made picked: Picks.Ready, for id: String, caption: String?, _ emojis: [CustomEmoji], album: Album?) {
         let seen = picked.preview.map { ($0.size.width * $0.scale, $0.size.height * $0.scale) }
         self.init(
             blobId: "", key: Data(), sha256: Data(id.utf8), size: UInt64((try? FileManager.default.size(of: picked.file.url)) ?? 0),
             mime: picked.file.mime, name: picked.file.name, caption: caption, voice: false, durationMs: nil, loudness: Data(),
-            width: seen.map { UInt32($0.0) }, height: seen.map { UInt32($0.1) }, album: album
+            width: seen.map { UInt32($0.0) }, height: seen.map { UInt32($0.1) }, album: album, emojis: caption == nil ? [] : emojis
         )
     }
 }

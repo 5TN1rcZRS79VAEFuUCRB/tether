@@ -610,6 +610,48 @@ final class ScrollingTests: XCTestCase {
         XCTAssertEqual(list.at("50")! + 240, 242, accuracy: 0.001)
     }
 
+    /// What the name of an emoji could be comes over the box, and goes.
+    func testWhatsWrittenStaysWhileSomethingComesOverIt() {
+        for (id, spot) in [("55", .middle("50")), ("99", .end)] as [(String, Scrolling.Spot)] {
+            let list = List(100, opensAt: spot)
+            list.scrolling.keep(id, list.measure)
+            list.window(400)
+            list.scrolling.hurry()
+            list.glide()
+            let end = list.at(id)! + 50
+            list.scrolling.rises = true
+            for high in [60, 100, 170, 250, 200, 90, 50] as [CGFloat] {
+                list.grow(id, to: high)
+                XCTAssertNil(list.scrolling.going)
+                XCTAssertEqual(list.at(id)! + high, end, accuracy: 0.001, "\(id) \(high)")
+            }
+            // What gets higher under it doesn't push it up. At the end of the chat there's no room for that.
+            list.scrolling.rises = false
+            guard id == "55" else { continue }
+            list.grow("54", to: 40)
+            list.grow(id, to: 70)
+            XCTAssertEqual(list.at(id)! + 50, end - 10, accuracy: 0.001)
+        }
+        // At the window's upper edge there's no room for it: then it gets that, and only as much as it takes.
+        let list = List(100, opensAt: .upper("50"))
+        list.scrolling.keep("50", list.measure)
+        XCTAssertEqual(list.at("50")!, 72, accuracy: 0.001)
+        list.scrolling.rises = true
+        list.grow("50", to: 250)
+        list.glide()
+        XCTAssertEqual(list.at("50")!, 8, accuracy: 0.4)
+        // Further up or down than what shows, it's only another row that changes.
+        for (far, id) in [(1000.0, "30"), (-1000, "70")] {
+            let list = List(100, opensAt: .middle("50"))
+            list.scrolling.keep("50", list.measure)
+            list.pull(far)
+            let at = list.at(id)!
+            list.scrolling.rises = true
+            list.grow("50", to: 250)
+            XCTAssertEqual(list.at(id)!, at, accuracy: 0.001)
+        }
+    }
+
     func testTheChangedOneIsGlidedToAsFarAsNeeded() {
         let list = List(100, opensAt: .middle("50"))
         let at = list.at("55")!

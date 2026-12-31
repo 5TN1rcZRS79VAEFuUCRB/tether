@@ -20,6 +20,14 @@ final class Writing {
     fileprivate(set) var writing = false
     /// The start of an @name being typed, without its @.
     fileprivate(set) var mention: String?
+    /// The start of an emoji's name being typed, without its colon,
+    private(set) var named: String?
+    /// and which ones it could be.
+    private(set) var offers: [OfferedEmoji] = []
+    /// A new one is being made, to be put here.
+    var makes = false
+    /// There's to be a list of what a name could be. (A chat that's opened to be read has none, whatever is half-written there.)
+    var names: Bool { writing || makes }
     /// Every time the box has to get higher or lower for what's written, this is another.
     private(set) var turn = 0
     /// What a message said until now that's changed where it is. None for a new one.
@@ -27,12 +35,19 @@ final class Writing {
     @ObservationIgnored fileprivate lazy var view = GrowingTextView(changing: sent)
     /// Put there, and not written in since.
     @ObservationIgnored private var restored = false
+    @ObservationIgnored private var emojis: Emojis?
+    @ObservationIgnored private var finding: Task<Void, Never>?
+    /// What was written before the last change,
+    @ObservationIgnored private var before = ""
+    /// and in what colour the names of your emojis are.
+    @ObservationIgnored private var colour = UIColor.clear
 
     init(changing sent: String? = nil) { self.sent = sent }
 
-    var text: String { view.written }
+    /// What's written, without what the keyboard only guesses that's next.
+    var text: String { view.written(guessed: false) }
 
-    /// What's written, with any pending correction applied.
+    /// The same, with that, and with any pending correction applied: what goes out is what's to be seen.
     func finish() -> String {
         // Says the cursor moved, which makes the keyboard finish the word.
         view.inputDelegate?.selectionWillChange(view)
@@ -52,6 +67,7 @@ final class Writing {
 
     func put(_ text: String, eased: Bool = false) {
         view.put(text)
+        before = text
         restored = !text.isEmpty
         cursorToEnd()
         changed(eased: eased)
@@ -88,28 +104,92 @@ final class Writing {
         if view.window == nil { view.wanted = true } else { view.becomeFirstResponder() }
     }
 
-    /// The whole name in place of its start.
-    func finishMention(_ username: String) {
-        guard let mention else { return }
-        let end = view.selectedRange.location
-        // Letters, digits, dots and underscores: one unit each.
-        guard let from = view.position(from: view.beginningOfDocument, offset: end - mention.count),
-              let to = view.position(from: view.beginningOfDocument, offset: end),
+    /// The whole name in place of its start. (Letters, digits, dots and underscores: one unit each.)
+    func finishMention(_ username: String) { if let mention { replace(mention.utf16.count, with: username + " ") } }
+
+    /// An emoji, or the name of one of yours, in place of what's written of it and the colon before that.
+    func finishEmoji(_ emoji: String) { if let named { replace(named.utf16.count + 1, with: emoji + " ") } }
+
+    /// That many letters before the cursor go, and this comes in their place. A blank that's there already is enough.
+    private func replace(_ letters: Int, with new: String) {
+        view.forget()
+        let (whole, end) = ((view.text ?? "") as NSString, view.selectedRange.location)
+        let more = new.hasSuffix(" ") && end < whole.length && whole.character(at: end) == 32 ? 1 : 0
+        guard let from = view.position(from: view.beginningOfDocument, offset: end - letters),
+              let to = view.position(from: view.beginningOfDocument, offset: end + more),
               let range = view.textRange(from: from, to: to) else { return }
-        view.replace(range, withText: username + " ")
+        // The keyboard may have a word in mind there that it's about to put right.
+        view.inputDelegate?.textWillChange(view)
+        view.replace(range, withText: new)
+        view.inputDelegate?.textDidChange(view)
         changed()
     }
 
-    fileprivate func look() {
-        let mention = mentionNow()
-        if self.mention != mention { self.mention = mention }
+    /// Whose emojis they are, and how their names stand out here.
+    fileprivate func know(_ emojis: Emojis, _ colour: UIColor) {
+        self.emojis = emojis
+        guard colour != self.colour || !emojis.own.isEmpty else { return }
+        self.colour = colour
+        mark()
     }
 
-    private func mentionNow() -> String? {
+    private func mark() {
+        let (whole, own) = (view.text ?? "", emojis?.own ?? [])
+        let places = own.isEmpty || !whole.contains(":") ? [] : emojiPlaces(text: whole, known: own)
+        view.mark(places.map { NSRange(location: Int($0.start), length: Int($0.end - $0.start)) }, colour)
+    }
+
+    /// A name whose second colon has only just been written turns into its emoji. What was pasted, or only comes to light again,
+    /// stays as it is.
+    private func finishNamed() {
+        let (was, now, cursor) = (before as NSString, text as NSString, view.selectedRange.location)
+        before = now as String
+        guard !view.composes, view.selectedRange.length == 0, cursor >= 2, cursor <= now.length,
+              now.character(at: cursor - 1) == 58 else { return }
+        let first = now.range(of: ":", options: .backwards, range: NSRange(location: 0, length: cursor - 1)).location
+        guard first != NSNotFound, was.length > first, was.substring(to: first + 1) == now.substring(to: first + 1),
+              was.length < cursor || was.substring(to: cursor) != now.substring(to: cursor),
+              let named = emojiInPlace(text: now.substring(with: NSRange(location: first, length: cursor - first)), own: emojis?.own ?? []),
+              named.emoji.isDrawnAsEmoji else { return }
+        // Not a time, or whatever else has a letter right before its first colon.
+        guard let typed, emojiBefore(text: String(typed.dropLast())) != nil else { return }
+        replace(Int(named.letters), with: named.emoji)
+    }
+
+    /// It's what's written of a name, which the keyboard would turn into a word it knows.
+    fileprivate func isNamed(_ range: NSRange) -> Bool {
+        guard let start = named ?? mention, !start.isEmpty else { return false }
+        return range.length == start.utf16.count && NSMaxRange(range) == view.selectedRange.location
+    }
+
+    fileprivate func look() {
+        let typed = typed
+        let mention = typed.flatMap(mention(in:))
+        if self.mention != mention { self.mention = mention }
+        // No name is longer than that.
+        let named = typed.flatMap { emojiBefore(text: String($0.suffix(80))) }
+        guard self.named != named else { return }
+        self.named = named
+        finding?.cancel()
+        guard let named, let emojis else {
+            if !offers.isEmpty { offers = [] }
+            return
+        }
+        finding = Task {
+            let found = await emojis.find(named)
+            if !Task.isCancelled, offers != found { offers = found }
+        }
+    }
+
+    /// What's written before the cursor, if nothing's selected.
+    private var typed: Substring? {
         let whole = text
-        guard view.selectedRange.length == 0,
-              let range = Range(NSRange(location: 0, length: view.selectedRange.location), in: whole) else { return nil }
-        let typed = whole[range]
+        guard view.selectedRange.length == 0, let range = Range(NSRange(location: 0, length: view.selectedRange.location), in: whole)
+        else { return nil }
+        return whole[range]
+    }
+
+    private func mention(in typed: Substring) -> String? {
         guard let at = typed.lastIndex(of: "@"),
               at == typed.startIndex || typed[typed.index(before: at)].isWhitespace else { return nil }
         let name = typed[typed.index(after: at)...]
@@ -117,9 +197,16 @@ final class Writing {
         return name.lowercased()
     }
 
+    /// The person has written something.
+    fileprivate func wrote() {
+        finishNamed()
+        changed()
+    }
+
     fileprivate func changed(eased: Bool = true) {
         look()
-        let text = text
+        mark()
+        let text = view.written()
         let (empty, blank, turns) = (text.isEmpty, text.allSatisfy(\.isWhitespace), view.turns())
         // Nothing around the box has to know of every letter.
         guard empty != self.empty || blank != self.blank || turns else { return }
@@ -211,6 +298,9 @@ struct MessageField: UIViewRepresentable {
     let draft: Writing
     /// The draft's own: when it's another, the box asks for its height anew.
     let turn: Int
+    let emojis: Emojis
+    /// Those are known by now.
+    let own: [CustomEmoji]
     let onEdit: () -> Void
     /// Up arrow on a keyboard while the box is empty.
     var onUp: () -> Void = {}
@@ -237,6 +327,7 @@ struct MessageField: UIViewRepresentable {
         view.onEscape = onEscape
         view.onPasted = onPasted
         view.isEditable = context.environment.isEnabled
+        draft.know(emojis, UIColor(context.environment.mine.line))
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: GrowingTextView, context: Context) -> CGSize? {
@@ -259,6 +350,7 @@ struct MessageField: UIViewRepresentable {
         /// What's too long for a message goes as a file, wherever it's pasted
         /// from, and one that's dropped here too.
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText pasted: String) -> Bool {
+            if !pasted.isEmpty, view.selectedRange.length == 0, draft?.isNamed(range) == true { return false }
             guard let onPasted = (view as? GrowingTextView)?.onPasted, pasted.utf16.count > 1 else { return true }
             let text = view.text as NSString
             let replaced = NSIntersectionRange(range, NSRange(location: 0, length: text.length))
@@ -270,7 +362,7 @@ struct MessageField: UIViewRepresentable {
         }
 
         func textViewDidChange(_ view: UITextView) {
-            draft?.changed()
+            draft?.wrote()
             onEdit()
         }
 
@@ -306,7 +398,7 @@ final class GrowingTextView: UITextView {
     /// Shift, Return starts a new line as ever.
     override var keyCommands: [UIKeyCommand]? {
         // While writing Japanese, say, they choose among the suggestions.
-        guard markedTextRange == nil else { return super.keyCommands }
+        guard !composes else { return super.keyCommands }
         var mine = [UIKeyCommand(title: "Send", action: #selector(returned), input: "\r")]
         if onEscape != nil { mine.append(UIKeyCommand(title: "Cancel", action: #selector(escaped), input: UIKeyCommand.inputEscape)) }
         for command in mine { command.wantsPriorityOverSystemBehavior = true }
@@ -383,9 +475,26 @@ final class GrowingTextView: UITextView {
         return min(all, most)
     }
 
+    /// What the keyboard only guesses that's next is in here, too: grey, and right after the cursor.
+    private var guess: UITextRange? {
+        guard let marked = markedTextRange, !marked.isEmpty, let cursor = selectedTextRange, cursor.isEmpty,
+              compare(cursor.start, to: marked.start) == .orderedSame else { return nil }
+        return marked
+    }
+
+    /// Something is still being put together, in Japanese, say. The cursor is at its end then.
+    var composes: Bool { markedTextRange != nil && guess == nil }
+
+    /// Whatever is guessed goes.
+    func forget() { if guess != nil { setMarkedText(nil, selectedRange: NSRange(location: 0, length: 0)) } }
+
     /// What's in here, but for what's been sent.
-    var written: String {
-        let all = text ?? ""
+    func written(guessed: Bool = true) -> String {
+        var all = text ?? ""
+        if !guessed, let guess {
+            let place = NSRange(location: offset(from: beginningOfDocument, to: guess.start), length: offset(from: guess.start, to: guess.end))
+            all = (all as NSString).replacingCharacters(in: place, with: "")
+        }
         guard let left else { return all }
         return all.hasPrefix(left) ? String(all.dropFirst(left.count)) : ""
     }
@@ -397,7 +506,7 @@ final class GrowingTextView: UITextView {
         alpha = 0
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
             guard let self, left != nil else { return }
-            put(written)
+            put(written())
             _ = turns()
         }
     }
@@ -406,6 +515,24 @@ final class GrowingTextView: UITextView {
         text = words
         left = nil
         alpha = 1
+    }
+
+    /// Whether any of it stands out.
+    private var marked = false
+
+    /// Only those parts of it have that colour.
+    func mark(_ places: [NSRange], _ colour: UIColor) {
+        // What's still being put together, in Japanese, say, looks as the keyboard wants it.
+        guard marked || !places.isEmpty, markedTextRange == nil else { return }
+        marked = !places.isEmpty
+        textStorage.beginEditing()
+        textStorage.addAttribute(.foregroundColor, value: Tone.ink.ui, range: NSRange(location: 0, length: textStorage.length))
+        for place in places where NSMaxRange(place) <= textStorage.length {
+            textStorage.addAttribute(.foregroundColor, value: colour, range: place)
+        }
+        textStorage.endEditing()
+        // The next letter would look like the one before it.
+        typingAttributes[.foregroundColor] = Tone.ink.ui
     }
 
     /// Where what's in here sets out from.
