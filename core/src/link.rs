@@ -54,7 +54,7 @@ pub fn links(text: &str) -> Vec<Range<usize>> {
 }
 
 fn next_link(text: &str, from: usize) -> Option<usize> {
-    text.char_indices().map(|(at, _)| at).filter(|at| *at >= from).find(|&at| {
+    text[from..].char_indices().map(|(at, _)| from + at).find(|&at| {
         let starts = |scheme: &str| {
             text.as_bytes()[at..].get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme.as_bytes()))
         };
@@ -65,14 +65,19 @@ fn next_link(text: &str, from: usize) -> Option<usize> {
 /// Punctuation after a link belongs to the sentence, and so does a closing
 /// bracket that wasn't opened inside it.
 fn trim_link(mut link: &str) -> &str {
+    let mut unopened = [(')', '('), (']', '[')].map(|(closes, opens)| {
+        let count = |bracket: char| link.matches(bracket).count();
+        (closes, count(closes).saturating_sub(count(opens)))
+    });
     loop {
         let Some(last) = link.chars().next_back() else { return link };
-        let count = |wanted: char| link.chars().filter(|character| *character == wanted).count();
-        let extra = match last {
-            '.' | ',' | '!' | '?' | ':' | ';' | '\'' | '*' | '…' | '’' | '”' => true,
-            ')' => count(')') > count('('),
-            ']' => count(']') > count('['),
-            _ => false,
+        let extra = match unopened.iter_mut().find(|(closes, _)| *closes == last) {
+            Some((_, many)) if *many > 0 => {
+                *many -= 1;
+                true
+            }
+            Some(_) => false,
+            None => matches!(last, '.' | ',' | '!' | '?' | ':' | ';' | '\'' | '*' | '…' | '’' | '”'),
         };
         if !extra {
             return link;
@@ -395,7 +400,7 @@ fn unescape(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         plain.push_str(&rest[..at]);
         rest = &rest[at..];
-        let known = rest.find(';').filter(|end| *end <= 10).and_then(|end| {
+        let known = rest.bytes().take(11).position(|byte| byte == b';').and_then(|end| {
             let character = match &rest[1..end] {
                 "amp" => '&',
                 "lt" => '<',
@@ -538,6 +543,10 @@ mod tests {
             found("é https://a.example/é… and <https://b.example>"),
             ["https://a.example/é", "https://b.example"]
         );
+        assert_eq!(
+            found("(https://a.example/[b]]).) https://c.example/(d)) https://e.example/)("),
+            ["https://a.example/[b]", "https://c.example/(d)", "https://e.example/)(",]
+        );
         assert!(found("https:// xhttps://a.example ftp://b.example javascript:alert(1) https://").is_empty());
     }
 
@@ -585,7 +594,13 @@ mod tests {
         assert_eq!(page.first(&["og:title"]), Some("It's \"here\" > there"));
         assert_eq!(page.first(&["description"]).and_then(|text| tidy(text, 5)).as_deref(), Some("One…"));
         assert_eq!(page.first(&["og:image"]), Some("/a.png"));
-        // Cut off or malformed anywhere, it still ends.
+        // However it's made, it takes no time (a second here, but a computer may be busy),
+        let began = std::time::Instant::now();
+        for part in ["&", "<title>&", "<meta x='&", "<!--", "</title", "&amp;"] {
+            Page::parse(&("<title>".to_owned() + &part.repeat(MAX_PAGE / part.len())));
+            assert!(began.elapsed() < Duration::from_secs(30), "{part}");
+        }
+        // and cut off or malformed anywhere, it still ends.
         let whole = "<title>a</title><meta property=\"og:title\" content='é &amp; &#x1F600; &bad; &'><script>é</script><!-- -->";
         for (at, _) in whole.char_indices() {
             Page::parse(&whole[..at]);

@@ -9,10 +9,19 @@
 //! It errs on the side of plain text: a marker only counts at the edge of a
 //! word, and only when it's closed on the same line, so `snake_case`,
 //! `2*3*4` and a lone `*` stay as typed. A backslash keeps a marker as it is.
+//!
+//! Anybody can write anything, so a text that's twice as long takes twice the
+//! time and no more, whatever is in it, and none falls into more parts than an
+//! app can show at once.
 
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 use crate::link::links;
+
+/// So many stretches of a message can differ from the text around them,
+const MOST_SPANS: usize = 1000;
+/// and so many blocks can it have. Whatever comes after that stays as typed.
+const MOST_BLOCKS: usize = 300;
 
 /// A stretch of text with one style.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -26,6 +35,16 @@ pub struct Span {
     pub link: Option<String>,
     /// An `@username` of someone in the conversation.
     pub mention: bool,
+}
+
+impl Span {
+    /// It's a part of the same stretch, if they're neighbours.
+    fn looks_like(&self, other: &Self) -> bool {
+        let Self { text: _, bold, italic, strike, code, link, mention } = self;
+        (*bold, *italic, *strike, *code, *mention)
+            == (other.bold, other.italic, other.strike, other.code, other.mention)
+            && *link == other.link
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +61,14 @@ pub enum Block {
 
 /// The text, formatted.
 pub fn format(text: &str) -> Vec<Block> {
+    blocks(text, &Cell::new(MOST_SPANS))
+}
+
+/// `left`: how many stretches of it may still look different.
+fn blocks(text: &str, left: &Cell<usize>) -> Vec<Block> {
+    let inline = |text: &str| inline(text, left);
     let lines: Vec<&str> = text.split('\n').collect();
+    let fenced = lines.iter().rposition(|line| line.trim_end().ends_with("```")).unwrap_or(0);
     let mut blocks = Vec::new();
     let mut paragraph: Vec<&str> = Vec::new();
     let mut quote: Vec<&str> = Vec::new();
@@ -58,8 +84,15 @@ pub fn format(text: &str) -> Vec<Block> {
     };
     let mut index = 0;
     while index < lines.len() {
+        if blocks.len() >= MOST_BLOCKS {
+            if !quote.is_empty() {
+                flush(&mut blocks, &mut paragraph, &mut quote);
+            }
+            paragraph.extend(&lines[index..]);
+            break;
+        }
         let line = lines[index];
-        if let Some((code, next)) = fence(&lines, index) {
+        if let Some((code, next)) = fence(&lines, index, fenced) {
             flush(&mut blocks, &mut paragraph, &mut quote);
             blocks.push(Block::Code(code));
             index = next;
@@ -87,12 +120,13 @@ pub fn format(text: &str) -> Vec<Block> {
 
 /// The text, formatted, with the `@username`s of these people marked.
 pub fn format_for(text: &str, people: &[String]) -> Vec<Block> {
-    let mut blocks = format(text);
+    let left = Cell::new(MOST_SPANS);
+    let mut blocks = blocks(text, &left);
     if !people.is_empty() && text.contains('@') {
         for block in &mut blocks {
             match block {
                 Block::Paragraph(spans) | Block::Quote(spans) | Block::Item { spans, .. } => {
-                    *spans = std::mem::take(spans).into_iter().flat_map(|span| mark(span, people)).collect();
+                    *spans = std::mem::take(spans).into_iter().flat_map(|span| mark(span, people, &left)).collect();
                 }
                 Block::Code(_) => {}
             }
@@ -102,15 +136,17 @@ pub fn format_for(text: &str, people: &[String]) -> Vec<Block> {
 }
 
 /// One span, cut up where it mentions someone.
-fn mark(span: Span, people: &[String]) -> Vec<Span> {
+fn mark(span: Span, people: &[String], left: &Cell<usize>) -> Vec<Span> {
     if span.code || span.link.is_some() {
         return vec![span];
     }
     let mut found: Vec<Range<usize>> = people.iter().flat_map(|name| mentions(&span.text, name)).collect();
+    found.sort_by_key(|range| range.start);
+    found.truncate(left.get());
     if found.is_empty() {
         return vec![span];
     }
-    found.sort_by_key(|range| range.start);
+    left.set(left.get() - found.len());
     let mut spans = Vec::new();
     let mut done = 0;
     let mut push = |range: Range<usize>, mention: bool| {
@@ -171,8 +207,8 @@ fn without_markers(text: &str) -> String {
 }
 
 /// A code block starting at `lines[start]`: its text and the line after it.
-/// Unclosed, it isn't one.
-fn fence(lines: &[&str], start: usize) -> Option<(String, usize)> {
+/// Unclosed, it isn't one. `last`: the last line that could close it.
+fn fence(lines: &[&str], start: usize, last: usize) -> Option<(String, usize)> {
     let opening = lines[start].trim_start().strip_prefix("```")?;
     // All on one line: ```like this```.
     if let Some(inside) = opening.strip_suffix("```")
@@ -181,7 +217,7 @@ fn fence(lines: &[&str], start: usize) -> Option<(String, usize)> {
     {
         return Some((inside.to_owned(), start + 1));
     }
-    if opening.contains("```") {
+    if opening.contains("```") || last <= start {
         return None;
     }
     // A single word after the fence names the language; anything else is code.
@@ -248,19 +284,18 @@ impl Kept {
     }
 }
 
-fn inline(text: &str) -> Vec<Span> {
-    let kept = kept(text);
+fn inline(text: &str, left: &Cell<usize>) -> Vec<Span> {
+    let mut kept = kept(text);
+    kept.truncate(left.get());
+    left.set(left.get() - kept.len());
     let mut spans = Vec::new();
-    Inline { text, kept: &kept, spans: &mut spans }.run(0..text.len(), &Span::default());
+    Inline { text, kept: &kept, left, unclosed: Default::default(), spans: &mut spans }
+        .run(0..text.len(), &Span::default());
     // Neighbours alike are one.
     let mut merged: Vec<Span> = Vec::new();
     for span in spans.into_iter().filter(|span| !span.text.is_empty()) {
         match merged.last_mut() {
-            Some(last)
-                if Span { text: String::new(), ..last.clone() } == Span { text: String::new(), ..span.clone() } =>
-            {
-                last.text += &span.text
-            }
+            Some(last) if last.looks_like(&span) => last.text += &span.text,
             _ => merged.push(span),
         }
     }
@@ -309,25 +344,26 @@ fn kept(text: &str) -> Vec<Kept> {
             _ => at += run,
         }
     }
-    let code: Vec<Range<usize>> = kept.iter().map(|kept| kept.whole().clone()).collect();
-    for link in links(text) {
-        if !code.iter().any(|code| code.start < link.end && link.start < code.end) {
-            kept.push(Kept::Link(link));
-        }
-    }
+    // Those in code don't matter: nothing looks for them there.
+    kept.extend(links(text).into_iter().map(Kept::Link));
     kept.sort_by_key(|kept| kept.whole().start);
     kept
 }
 
 struct Inline<'a> {
     text: &'a str,
+    /// In order.
     kept: &'a [Kept],
+    left: &'a Cell<usize>,
+    /// Up to where nothing closes a marker: for each of `*`, `_` and `~`, by
+    /// how long it is.
+    unclosed: [[usize; 3]; 3],
     spans: &'a mut Vec<Span>,
 }
 
 impl<'a> Inline<'a> {
     fn kept_at(&self, at: usize) -> Option<&'a Kept> {
-        self.kept.iter().find(|kept| kept.whole().start == at)
+        self.kept.binary_search_by_key(&at, |kept| kept.whole().start).ok().map(|found| &self.kept[found])
     }
 
     fn push(&mut self, text: &str, style: &Span) {
@@ -372,8 +408,10 @@ impl<'a> Inline<'a> {
                 continue;
             }
             if matches!(character, '*' | '_' | '~')
+                && self.left.get() > 0
                 && let Some((length, close)) = self.closing(at, range.end, character)
             {
+                self.left.set(self.left.get() - 1);
                 self.push(&text[plain..at], style);
                 let mut inner = style.clone();
                 match (character, length) {
@@ -399,12 +437,13 @@ impl<'a> Inline<'a> {
 
     /// Whether the run of `marker` at `at` opens something closed before
     /// `end` on the same line: its length, and where the closing run starts.
-    fn closing(&self, at: usize, end: usize, marker: char) -> Option<(usize, usize)> {
+    fn closing(&mut self, at: usize, end: usize, marker: char) -> Option<(usize, usize)> {
         let text = self.text;
         let length = text[at..end].chars().take_while(|c| *c == marker).count();
-        let fits = match marker {
-            '~' => length <= 2,
-            _ => length <= 3,
+        let (kind, fits) = match marker {
+            '*' => (0, length <= 3),
+            '_' => (1, length <= 3),
+            _ => (2, length <= 2),
         };
         let before = text[..at].chars().next_back();
         let after = text[at + length..end].chars().next();
@@ -413,18 +452,22 @@ impl<'a> Inline<'a> {
         {
             return None;
         }
+        // One before it has looked already.
+        if at < self.unclosed[kind][length - 1] {
+            return None;
+        }
         let mut search = at + length;
         while search < end {
             if let Some(kept) = self.kept_at(search) {
                 if kept.whole().end > end {
-                    return None;
+                    break;
                 }
                 search = kept.whole().end;
                 continue;
             }
             let character = text[search..].chars().next()?;
             if character == '\n' {
-                return None;
+                break;
             }
             if character == '\\' {
                 search += 1 + text[search + 1..].chars().next().map_or(0, char::len_utf8);
@@ -446,6 +489,7 @@ impl<'a> Inline<'a> {
             }
             search += character.len_utf8();
         }
+        self.unclosed[kind][length - 1] = search;
         None
     }
 }
@@ -547,6 +591,86 @@ mod tests {
     }
 
     #[test]
+    fn what_never_closes_keeps_nothing_else_from_it() {
+        let italic = |text: &str| Span { italic: true, ..span(text) };
+        for (text, spans) in [
+            ("*a\n*b*", vec![span("*a\n"), italic("b")]),
+            ("**a *b* c", vec![span("**a "), italic("b"), span(" c")]),
+            ("_a *b* c", vec![span("_a "), italic("b"), span(" c")]),
+            ("*a **b* **c**", vec![italic("a **b"), span(" "), Span { bold: true, ..span("c") }]),
+            ("*a *b `c", vec![span("*a *b `c")]),
+            ("~a ~~b c~", vec![Span { strike: true, ..span("a ~~b c") }]),
+            ("_a *b_ *c_ d*", vec![italic("a *b"), span(" "), italic("c_ d")]),
+        ] {
+            assert_eq!(one(text), spans, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_is_too_much_stays_as_typed() {
+        let spans = one(&"*a* ".repeat(MOST_SPANS + 2));
+        assert_eq!(spans.iter().filter(|span| span.italic).count(), MOST_SPANS);
+        assert_eq!(spans.last(), Some(&span(" *a* *a* ")));
+        // Whatever it is that looks different, all through a message.
+        let text = "- https://a.example\n`b` @bob @bob\n".repeat(MOST_BLOCKS);
+        let blocks = format_for(&text, &["bob".into()]);
+        let spans = blocks.iter().flat_map(|block| match block {
+            Block::Paragraph(spans) | Block::Item { spans, .. } => spans.as_slice(),
+            _ => panic!("{block:?}"),
+        });
+        let (mut links, mut codes, mut people) = (0, 0, 0);
+        for span in spans {
+            links += usize::from(span.link.is_some());
+            codes += usize::from(span.code);
+            people += usize::from(span.mention);
+        }
+        assert_eq!((links, codes, people), (MOST_BLOCKS, MOST_BLOCKS, MOST_SPANS - 2 * MOST_BLOCKS));
+
+        let mut blocks = format(&"- a\n".repeat(MOST_BLOCKS + 2));
+        assert_eq!(blocks.pop(), Some(Block::Paragraph(vec![span("- a\n- a\n")])));
+        assert_eq!(blocks.len(), MOST_BLOCKS);
+        for text in ["a\n> b\n", "> a\nb\n", "- a\n> b\n", "```\na\n```\nb\n"] {
+            let blocks = format(&text.repeat(MOST_BLOCKS));
+            assert!(blocks.len() <= MOST_BLOCKS + 2, "{text:?}: {}", blocks.len());
+            let words = |spans: &[Span]| spans.iter().map(|span| span.text.as_str()).collect::<String>();
+            let all: String = blocks
+                .iter()
+                .map(|block| match block {
+                    Block::Paragraph(spans) | Block::Quote(spans) | Block::Item { spans, .. } => words(spans),
+                    Block::Code(text) => text.clone(),
+                })
+                .collect();
+            assert_eq!((all.matches('a').count(), all.matches('b').count()), (MOST_BLOCKS, MOST_BLOCKS), "{text:?}");
+        }
+    }
+
+    /// Whatever somebody writes: nobody's app is held up by it.
+    #[test]
+    fn the_longest_ones_take_no_time() {
+        let full = |part: &str| part.repeat(crate::MAX_TEXT_SIZE / part.len());
+        let began = std::time::Instant::now();
+        for text in [
+            full("*a "),
+            full("***a **b *c ~~d ~e "),
+            full("*a `b` "),
+            full("*a https://b.example "),
+            full("`a` https://b.example "),
+            full("*a_"),
+            full("\\*"),
+            full("```a b\n"),
+            full("@bob "),
+            full("- *a\n"),
+            "*a ".repeat(10_000) + &"b* ".repeat(10_000),
+            "https://a.example/".to_owned() + &")".repeat(65_000),
+        ] {
+            format_for(&text, &["bob".into()]);
+            plain(&text);
+            // (Half a second for all of them here, but a computer may be busy.)
+            assert!(began.elapsed() < std::time::Duration::from_secs(30), "{:.40}", text);
+        }
+    }
+
+    #[test]
     fn leaves_ordinary_text_alone() {
         for text in [
             "snake_case_name",
@@ -579,6 +703,11 @@ mod tests {
         assert_eq!(one(&format!("see {link}")), [span("see "), Span { link: Some(link.into()), ..span(link) }]);
         assert_eq!(one(&format!("**{link}**")), [Span { bold: true, link: Some(link.into()), ..span(link) }]);
         assert_eq!(one("`https://a.example`"), [Span { code: true, ..span("https://a.example") }]);
+        let code = |text: &str| Span { code: true, ..span(text) };
+        assert_eq!(
+            one(&format!("`a`{link}`b`")),
+            [code("a"), Span { link: Some(link.into()), ..span(link) }, code("b")]
+        );
     }
 
     #[test]
