@@ -61,6 +61,28 @@ const SIGNED_OUT_CHECK_EVERY: Duration = Duration::from_secs(600);
 const STREAM_CHECK_EVERY: Duration = Duration::from_secs(300);
 /// How long a call has to join, before nobody being in it means it's over.
 const CALL_STARTS_WITHIN_MS: i64 = 2 * 60 * 1000;
+/// How long a notification waits for the new picture of whoever wrote.
+const LOOKS_WITHIN: Duration = Duration::from_secs(3);
+
+/// Do something, and keep trying while the server can't be reached: the notice
+/// for it doesn't come twice.
+async fn keep_trying<F>(what: &str, notice: &tokio::sync::Notify, does: impl Fn() -> F)
+where
+    F: Future<Output = Result<()>>,
+{
+    let mut backoff = Duration::from_secs(1);
+    while let Err(error) = does().await {
+        tracing::warn!("{what} failed: {error}");
+        if !error.is_temporary() {
+            return;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(backoff) => {}
+            _ = notice.notified() => {}
+        }
+        backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
 
 /// Change what a message says. `at` is the server's time of that, `None` for
 /// a change made here: the last one counts, in the server's order, so every
@@ -280,12 +302,30 @@ pub(crate) fn username_or(connection: &Connection, user_id: &str, fallback: &str
 }
 
 impl Client {
-    /// Fetch and apply everything waiting on the server, then do what it
-    /// calls for (such as adding a new device to conversations).
+    /// Fetch and apply everything waiting on the server, and do everything it
+    /// calls for.
     pub async fn sync(&self) -> Result<()> {
+        let result = self.fetch_messages().await?;
+        let looked = self.fetch_looks().await;
+        self.share_history(false).await;
+        result.and(looked)
+    }
+
+    /// Fetch and apply everything waiting on the server, then do what it
+    /// calls for (such as adding a new device to conversations), but for what
+    /// takes its time on a slow line: whoever waits for messages doesn't wait
+    /// for that. The live connection sees to it by itself.
+    pub async fn sync_messages(&self) -> Result<()> {
+        self.fetch_messages().await?
+    }
+
+    /// See `sync_messages`. The inner result is about what they call for.
+    async fn fetch_messages(&self) -> Result<Result<()>> {
         let result = {
             let _op = self.inner.op.lock().await;
             self.sync_inbox_locked().await?;
+            self.inner.looks.notify_one();
+            self.inner.history.notify_one();
             let result = self.run_follow_ups().await;
             self.merge_duplicates();
             result
@@ -294,10 +334,24 @@ impl Client {
             tracing::info!("messages are still waiting: {error}");
             self.inner.outbox.notify_one();
         }
-        // Outside the lock: sending goes on meanwhile.
-        let looked = self.run_tasks(&[&[Task::Name], &[Task::Picture]], None).await;
-        self.share_history(false).await;
-        result.and(looked)
+        Ok(result)
+    }
+
+    /// Catch up, and see what those who wrote look like: for the iPhone's
+    /// notification extension. It has little time, and shows nothing before
+    /// this is done.
+    pub async fn sync_for_notifications(&self) -> Result<()> {
+        let result = self.fetch_messages().await?;
+        // Else the app fetches them.
+        let _ = tokio::time::timeout(LOOKS_WITHIN, self.fetch_looks()).await;
+        result
+    }
+
+    /// What people are called and look like, if that's new.
+    pub async fn fetch_looks(&self) -> Result<()> {
+        // Nothing twice.
+        let _one = self.inner.looking.lock().await;
+        self.run_tasks(&[&[Task::Name], &[Task::Picture]], None).await
     }
 
     /// Show a second direct conversation with the same person as one.
@@ -1480,6 +1534,8 @@ impl Client {
             tokio::join!(
                 go_on("the live connection", |_| client.stay_connected()),
                 go_on("fetching what's new", |_| client.fetch_news()),
+                go_on("names and pictures", |_| client.keep_looking()),
+                go_on("sharing the history", |_| client.keep_sharing()),
                 go_on("sending", |_| client.keep_sending()),
                 go_on("checking on calls", |_| client.watch_calls()),
                 go_on("who's in a call", |_| client.follow_calls()),
@@ -1520,18 +1576,22 @@ impl Client {
                 tokio::time::sleep(Duration::from_millis(100 * (in_vain - 10)).min(Duration::from_secs(3))).await;
             }
             (looked, seen) = (tokio::time::Instant::now(), here);
-            let mut backoff = Duration::from_secs(1);
-            while let Err(error) = self.sync().await {
-                tracing::warn!("sync failed: {error}");
-                if !error.is_temporary() {
-                    break;
-                }
-                tokio::select! {
-                    _ = tokio::time::sleep(backoff) => {}
-                    _ = news.notified() => {}
-                }
-                backoff = (backoff * 2).min(Duration::from_secs(30));
-            }
+            keep_trying("sync", news, || self.sync_messages()).await;
+        }
+    }
+
+    async fn keep_looking(&self) {
+        let looks = &self.inner.looks;
+        loop {
+            looks.notified().await;
+            keep_trying("fetching names and pictures", looks, || self.fetch_looks()).await;
+        }
+    }
+
+    async fn keep_sharing(&self) {
+        loop {
+            self.inner.history.notified().await;
+            self.share_history(false).await;
         }
     }
 

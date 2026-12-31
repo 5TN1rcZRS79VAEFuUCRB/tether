@@ -107,6 +107,12 @@ pub(crate) struct Inner {
     pub outbox: tokio::sync::Notify,
     /// Something has arrived, or is to be told (see todo.rs).
     pub news: tokio::sync::Notify,
+    /// Messages were fetched, and names and pictures may have to be.
+    pub looks: tokio::sync::Notify,
+    /// Held while fetching those.
+    pub looking: tokio::sync::Mutex<()>,
+    /// Messages were fetched, and the history may be due (see backup.rs).
+    pub history: tokio::sync::Notify,
     /// Held while uploading a waiting message's file.
     pub uploading: tokio::sync::Mutex<()>,
     /// The message whose file is being uploaded, and how many percent of it
@@ -442,6 +448,9 @@ impl Client {
                 kept: crate::attachments::Kept::new(data_dir),
                 applied: row.inbox_seq.into(),
                 news: tokio::sync::Notify::new(),
+                looks: tokio::sync::Notify::new(),
+                looking: tokio::sync::Mutex::default(),
+                history: tokio::sync::Notify::new(),
                 outbox: tokio::sync::Notify::new(),
                 uploading: tokio::sync::Mutex::default(),
                 uploaded: Mutex::default(),
@@ -682,7 +691,7 @@ impl Client {
             transaction.commit()?;
         }
         // The rename is done; telling everyone is retried with later syncs.
-        if let Err(error) = self.sync().await {
+        if let Err(error) = self.sync_messages().await {
             tracing::warn!("couldn't announce the new username yet: {error}");
         }
         Ok(())

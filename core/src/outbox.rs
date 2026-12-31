@@ -182,7 +182,7 @@ impl Client {
     /// Catch up and send everything that's waiting, once: for an app that's
     /// left, or was started in the background for it. Whether that was all.
     pub async fn finish_sending(&self) -> Result<bool> {
-        self.sync().await?;
+        self.sync_messages().await?;
         self.send_waiting().await?;
         Ok(!self.anything_to_send()?)
     }

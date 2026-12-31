@@ -254,6 +254,7 @@ pub struct BadConnection {
     /// How many seconds the server's clock is behind.
     behind: std::sync::Arc<std::sync::atomic::AtomicU64>,
     decide: std::sync::Arc<std::sync::Mutex<Option<Decide>>>,
+    held: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// An answer, dated by a clock that's so many seconds behind.
@@ -286,6 +287,7 @@ impl BadConnection {
             older: Default::default(),
             behind: Default::default(),
             decide: Default::default(),
+            held: Default::default(),
         };
         let (this, upstream) = (connection.clone(), server.url.trim_start_matches("http://").to_owned());
         tokio::spawn(async move {
@@ -336,6 +338,20 @@ impl BadConnection {
     /// Have a function say what becomes of each request, before anything else.
     pub fn set_decide(&self, decide: Decide) {
         *self.decide.lock().unwrap() = Some(decide);
+    }
+
+    /// Keep requests under this path waiting until `let_go`, as something large
+    /// does on a very slow line.
+    pub fn hold(&self, path: &str) {
+        *self.held.lock().unwrap() = Some(path.to_owned());
+    }
+
+    pub fn let_go(&self) {
+        *self.held.lock().unwrap() = None;
+    }
+
+    fn holds(&self, path: &str) -> bool {
+        self.held.lock().unwrap().as_ref().is_some_and(|held| path.starts_with(held.as_str()))
     }
 
     /// How many bytes of answers have come through.
@@ -391,6 +407,9 @@ impl BadConnection {
         };
         let path = head.split_whitespace().nth(1)?;
         self.asked.lock().unwrap().push(path.to_owned());
+        while self.holds(path) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let fate = self.fate(path);
         if fate == Some(Lost::Request) {
             return None;

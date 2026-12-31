@@ -417,6 +417,15 @@ class Tether(private val app: Application) {
             .isSuccess
     }
 
+    /** Fetch people's new names and pictures, in the background. A live connection sees to them by itself. */
+    suspend fun fetchLooks() {
+        val client = awaitClient() ?: return
+        runCatching { client.fetchLooks() }.onFailure {
+            if (it is CancellationException) throw it
+            Log.i("Tether", "couldn't fetch names and pictures", it)
+        }
+    }
+
     /** Tell the server where to push, if this build has Firebase. */
     fun registerPush(token: String? = null) {
         val client = clientState.value ?: return

@@ -32,6 +32,8 @@ class PushService : FirebaseMessagingService() {
             // Let the app react to what arrived (ring, notify) before Android
             // may put the process back to sleep.
             withTimeoutOrNull(6_000) { tether.notifications.settled() }
+            // For the next one.
+            withTimeoutOrNull(4_000) { tether.fetchLooks() }
         }
     }
 

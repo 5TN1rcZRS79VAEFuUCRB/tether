@@ -1008,3 +1008,88 @@ async fn accepting_a_request_offline_reads_only_what_was_there() {
         assert_eq!(client.conversation(&dm).unwrap().unread, 1);
     }
 }
+
+/// Until something is so, for as long as somebody would wait.
+async fn soon(what: impl Fn() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        if what() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+/// On a slow line somebody's new picture takes its time, and so does the
+/// history that an account's devices share.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_dont_wait_for_pictures_or_the_history() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    let has = |alice: &Client, text: &str| texts(alice, &dm).contains(&format!("bob: {text}"));
+    let asked = |path: &str| line.take_asked().iter().any(|asked| asked.starts_with(path));
+
+    let stream = alice.spawn_stream();
+    line.hold("/v1/blobs/");
+    bob.set_picture(Some(b"bob's picture"), "image/png").await.unwrap();
+    assert!(soon(|| asked("/v1/blobs/")).await);
+    bob.send_text(&dm, "how do I look?").await.unwrap();
+    assert!(soon(|| has(&alice, "how do I look?")).await, "it waits for the picture");
+    assert_eq!(alice.picture(&bob.account().user_id).unwrap(), None);
+    line.let_go();
+    assert!(soon(|| alice.picture(&bob.account().user_id).unwrap().is_some()).await);
+    stream.abort();
+    drop(alice);
+
+    let config = ClientConfig { server_url: line.url.clone(), ..server.client_config("alice-laptop") };
+    let alice = Client::open(config).await.unwrap();
+    line.take_asked();
+    line.hold("/v1/account/backup");
+    let stream = alice.spawn_stream();
+    bob.send_text(&dm, "are you there?").await.unwrap();
+    assert!(soon(|| asked("/v1/account/backup")).await);
+    bob.send_text(&dm, "hello?").await.unwrap();
+    assert!(soon(|| has(&alice, "hello?")).await, "it waits for the history");
+    line.let_go();
+    stream.abort();
+}
+
+/// Nor does what's still to be sent when an app is left, or a notification.
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_and_the_history_are_not_waited_for_in_the_background() {
+    let server = server("").await;
+    let (line, alice, bob, dm) = alice_and_bob(&server).await;
+    drop(alice);
+    let config = || ClientConfig { server_url: line.url.clone(), ..server.client_config("alice-laptop") };
+    let alice = Client::open(config()).await.unwrap();
+    line.set_offline(true);
+    alice.send_text(&dm, "see you there").await.unwrap();
+    bob.set_picture(Some(b"bob's picture"), "image/png").await.unwrap();
+    bob.send_text(&dm, "how do I look?").await.unwrap();
+    line.set_offline(false);
+    line.hold("/v1/blobs/");
+    let sent = tokio::time::timeout(Duration::from_secs(5), alice.finish_sending()).await;
+    assert!(sent.expect("it waits for the picture").unwrap());
+    bob.sync().await.unwrap();
+    assert!(texts(&bob, &dm).contains(&"alice: see you there".to_owned()));
+    assert!(texts(&alice, &dm).contains(&"bob: how do I look?".to_owned()));
+    drop(alice);
+
+    // A notification waits for the picture, but not for long.
+    let alice = Client::open(config()).await.unwrap();
+    bob.send_text(&dm, "well?").await.unwrap();
+    line.take_asked();
+    tokio::time::timeout(Duration::from_secs(5), alice.sync_for_notifications()).await.expect("too long").unwrap();
+    assert!(texts(&alice, &dm).contains(&"bob: well?".to_owned()));
+    let asked = line.take_asked();
+    assert!(asked.iter().any(|path| path.starts_with("/v1/blobs/")), "{asked:?}");
+    line.let_go();
+    alice.sync_for_notifications().await.unwrap();
+    assert!(alice.picture(&bob.account().user_id).unwrap().is_some());
+    let asked = [asked, line.take_asked()].concat();
+    assert!(!asked.iter().any(|path| path.starts_with("/v1/account/backup")), "{asked:?}");
+    // The app does that.
+    alice.sync().await.unwrap();
+    assert!(line.take_asked().iter().any(|path| path.starts_with("/v1/account/backup")));
+}

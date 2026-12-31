@@ -282,9 +282,16 @@ impl TetherClient {
         }
     }
 
-    /// Catch up with everything waiting on the server.
+    /// Catch up with everything waiting on the server. What takes its time on
+    /// a slow line isn't waited for: a live connection sees to it by itself.
     pub async fn sync(&self) -> Result<(), TetherError> {
-        call!(self, |client| client.sync())
+        call!(self, |client| client.sync_messages())
+    }
+
+    /// Fetch people's new names and pictures. For when there's no live
+    /// connection: in the background.
+    pub async fn fetch_looks(&self) -> Result<(), TetherError> {
+        call!(self, |client| client.fetch_looks())
     }
 
     /// Whether something said here (or done to a message) still has to reach
@@ -304,7 +311,7 @@ impl TetherClient {
     /// fails halfway, what came is told.
     pub async fn sync_for_notifications(&self) -> Result<News, TetherError> {
         let mut events = self.client.events();
-        let result = call!(self, |client| client.sync());
+        let result = call!(self, |client| client.sync_for_notifications());
         let mut news = News { announced: Vec::new(), changed: Vec::new(), gone: Vec::new() };
         let mut rings = Vec::new();
         loop {
