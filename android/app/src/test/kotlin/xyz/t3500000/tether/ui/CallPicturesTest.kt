@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,6 +50,20 @@ class CallPicturesTest {
         }
         // It's not made longer by whoever comes later.
         assertFalse(look(3500, off("bob"), off("kim")).pictures)
+    }
+
+    /** Also without a camera of theirs: it's the same face on the page, which has to look again all the same. */
+    @Test
+    fun whoeverIsRungOnlyCountsOnceTheyCome() {
+        val rung = off("bob").copy(there = false)
+        look(0, rung).let {
+            assertTrue(it.pictures)
+            assertNull(it.until)
+        }
+        assertTrue(look(60_000, rung).pictures)
+        assertNotEquals("the page only looks again at what's different", rung, off("bob"))
+        assertEquals(63_000L, look(61_000, off("bob")).until)
+        assertFalse(look(63_000, off("bob")).pictures)
     }
 
     @Test

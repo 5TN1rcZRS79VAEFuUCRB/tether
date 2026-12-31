@@ -135,8 +135,8 @@ internal class Cameras(
 
 /** Finds that out, and keeps whose camera was on over moments in which there's nothing to see of them. Times are in milliseconds. */
 internal class Eyes {
-    /** Somebody's camera, and its [shape] once the first picture has come. */
-    data class Eye(val id: String, val shape: Float?, val on: Boolean = shape != null)
+    /** Somebody's camera, and its [shape] once the first picture has come. Whoever is only being rung isn't [there]. */
+    data class Eye(val id: String, val shape: Float?, val on: Boolean = shape != null, val there: Boolean = true)
 
     private var shapes = emptyMap<String, Float>()
 
@@ -147,7 +147,8 @@ internal class Eyes {
     private var company: Long? = null
 
     /** With [lost], the connection is being got back: their videos are gone with the old one, but not they. */
-    fun look(others: List<Eye>, you: Eye, lost: Boolean, now: Long): Cameras {
+    fun look(all: List<Eye>, you: Eye, lost: Boolean, now: Long): Cameras {
+        val others = all.filter(Eye::there)
         company = if (others.isEmpty()) null else company ?: now
         val eyes = others + you
         dark = eyes.filter { it.on && it.shape == null }.associate { it.id to (dark[it.id] ?: now) }
@@ -191,14 +192,11 @@ internal fun rememberCameras(call: Call, eyes: Eyes, mates: List<CallMate>, lost
             val usual = (if (sideways()) 1 / Eyes.UPRIGHT else Eyes.UPRIGHT).takeIf { mate.you }
             val shape = videoShape(room, video)?.let { 1 / it } ?: usual
             val on = if (mate.you) yours else tile?.on == true
-            Eyes.Eye(mate.id, shape.takeIf { on }, on)
+            Eyes.Eye(mate.id, shape.takeIf { on }, on, mate.tile != null)
         }
     }
     var again by remember(call) { mutableIntStateOf(0) }
-    val cameras = remember(all, lost, again) {
-        val there = mates.filter { it.tile != null }.map { it.id }
-        eyes.look(all.dropLast(1).filter { it.id in there }, all.last(), lost, SystemClock.elapsedRealtime())
-    }
+    val cameras = remember(all, lost, again) { eyes.look(all.dropLast(1), all.last(), lost, SystemClock.elapsedRealtime()) }
     LaunchedEffect(cameras) {
         delay((cameras.until ?: return@LaunchedEffect) - SystemClock.elapsedRealtime())
         again++
