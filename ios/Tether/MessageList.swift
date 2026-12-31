@@ -727,6 +727,9 @@ private struct Shell<Input, Row: View>: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { held.told($0) }
         }
+        // Without this, words that are all there is in a row count as large as all that's drawn in it: the line under the newest
+        // message goes on far beyond the screen, and so would the place where assistants touch it.
+        .accessibilityElement(children: .contain)
         // What's under the keyboard or the end of the screen isn't to move up for that.
         .ignoresSafeArea()
     }
