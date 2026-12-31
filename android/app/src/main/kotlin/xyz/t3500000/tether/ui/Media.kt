@@ -20,18 +20,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -51,6 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -77,6 +77,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -478,10 +479,7 @@ fun FormattedText(text: String) {
                     style = codeWords,
                     softWrap = false,
                 )
-                is TextBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-                    Box(Modifier.width(3.dp).fillMaxHeight().background(Shade.highest, RoundedCornerShape(1.5.dp)))
-                    Text(styled(block.spans), Modifier.padding(start = 10.dp), Shade.dim, style = said)
-                }
+                is TextBlock.Quote -> Text(styled(block.spans), Modifier.quoted().padding(start = 13.dp), Shade.dim, style = said)
                 is TextBlock.Item -> Row(Modifier.padding(start = (block.indent.toInt() * 16).dp), Arrangement.spacedBy(7.dp)) {
                     Text(block.marker, color = Shade.dim, style = said)
                     Text(styled(block.spans), style = said)
@@ -489,6 +487,13 @@ fun FormattedText(text: String) {
             }
         }
     }
+}
+
+/** The bar beside a quote. It's only drawn, because somebody's quote can be higher than a thing beside it is allowed to be. */
+private fun Modifier.quoted() = drawBehind {
+    val bar = Size(3.dp.toPx(), size.height)
+    val at = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - bar.width
+    drawRoundRect(Shade.highest, Offset(at, 0f), bar, CornerRadius(bar.width / 2))
 }
 
 private val said = look(16.0).written
