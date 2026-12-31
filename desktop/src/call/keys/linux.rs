@@ -12,7 +12,7 @@ use ashpd::{
 use futures_util::StreamExt as _;
 
 use super::{ACTIONS, Press, change};
-use crate::{APP_ID, rt};
+use crate::{APP_ID, call::portal::reach, rt};
 
 /// The desktop asks, and changes them, too.
 pub const ASKED_HERE: bool = false;
@@ -93,13 +93,17 @@ pub fn said(keys: &str) -> String {
 }
 
 async fn open() -> anyhow::Result<(GlobalShortcuts, Session<GlobalShortcuts>)> {
-    // Of its own: an app says who it is before anything else it asks of the
-    // portals, and sharing a screen may have come first.
-    let connection = zbus::Connection::session().await?;
-    if let Err(error) = ashpd::register_host_app_with_connection(connection.clone(), AppID::from_str(APP_ID)?).await {
-        tracing::info!("the desktop goes by how Tether was started: {error}");
-    }
-    let portal = GlobalShortcuts::with_connection(connection).await?;
+    let portal = reach(|| async {
+        // Of its own: an app says who it is before anything else it asks of
+        // the portals, and sharing a screen may have come first.
+        let connection = zbus::Connection::session().await?;
+        let app = AppID::from_str(APP_ID)?;
+        if let Err(error) = ashpd::register_host_app_with_connection(connection.clone(), app).await {
+            tracing::info!("the desktop goes by how Tether was started: {error}");
+        }
+        GlobalShortcuts::with_connection(connection).await
+    })
+    .await?;
     let session = portal.create_session(Default::default()).await?;
     Ok((portal, session))
 }

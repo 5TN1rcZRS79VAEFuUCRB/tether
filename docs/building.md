@@ -71,9 +71,11 @@ it is. Every packet of sound also carries copies of the two before it, so a poor
 connection is heard much less.
 
 Screen sharing goes through the desktop's screen-cast portal, so the system
-asks which screen or window to share. The sound of every app on the computer
-goes along with it, except Tether's own (so nobody hears themselves back). A
-small helper, `tether-sound`, captures it from PipeWire; it's built alongside
+asks which screen or window to share. A portal that was started before anybody
+logged in never finds the part of the desktop that does the asking; Tether has
+systemd start it again then. The sound of every app on the computer goes along
+with a share, except Tether's own (so nobody hears themselves back). A small
+helper, `tether-sound`, captures it from PipeWire; it's built alongside
 `tether` and must sit next to it.
 
 ### On Windows

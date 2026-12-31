@@ -12,6 +12,7 @@ use crate::{
     call::{
         capture::{Capture, Outputs},
         engine::Cancelled,
+        portal::{Service, reach},
     },
     share_picker,
 };
@@ -73,7 +74,7 @@ pub async fn start(choice: Choice, mut outputs: Outputs) -> anyhow::Result<(Capt
     if let Err(error) = ready_picker().await {
         tracing::info!("couldn't check the screen-share portal: {error}");
     }
-    let portal = Screencast::new().await.context("Screen sharing isn't available here")?;
+    let portal = reach(Screencast::new).await.context("Screen sharing isn't available here")?;
     let session = portal.create_session(Default::default()).await?;
     let options = SelectSourcesOptions::default()
         .set_cursor_mode(CursorMode::EMBEDDED)
@@ -188,47 +189,14 @@ async fn ready_picker() -> anyhow::Result<()> {
         return Ok(());
     }
     let written = std::fs::metadata(&config)?.modified()?;
-    const UNIT: &str = "xdg-desktop-portal-wlr.service";
-    let connection = zbus::Connection::session().await?;
-    let manager = zbus::Proxy::new(
-        &connection,
-        "org.freedesktop.systemd1",
-        "/org/freedesktop/systemd1",
-        "org.freedesktop.systemd1.Manager",
-    )
-    .await?;
-    // Read fresh every time: systemd only reports changes to those who ask.
-    let unit = async || -> zbus::Result<zbus::Proxy<'static>> {
-        let path: zbus::OwnedObjectPath = manager.call("GetUnit", &(UNIT,)).await?;
-        zbus::proxy::Builder::new(&connection)
-            .destination("org.freedesktop.systemd1")
-            .path(path)
-            .interface("org.freedesktop.systemd1.Unit")
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()
-            .await
-    };
-    let current = unit().await?;
-    if current.get_property::<String>("ActiveState").await? != "active" {
-        // Not running: it reads the settings when it next starts.
-        return Ok(());
-    }
-    let since: u64 = current.get_property("ActiveEnterTimestamp").await?;
+    let portal = Service::new("xdg-desktop-portal-wlr.service").await?;
+    // If it isn't running, it reads the settings when it next starts.
+    let Some(since) = portal.since().await? else { return Ok(()) };
     if std::time::UNIX_EPOCH + std::time::Duration::from_micros(since) >= written {
         return Ok(());
     }
     tracing::info!("restarting the screen-share portal so it uses Tether's picker");
-    let _job: zbus::OwnedObjectPath = manager.call("RestartUnit", &(UNIT, "replace")).await?;
-    // Ready once the new one is up (it's up when it has its D-Bus name).
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let restarted = unit().await?;
-        if restarted.get_property::<String>("ActiveState").await? == "active"
-            && restarted.get_property::<u64>("ActiveEnterTimestamp").await? > since
-        {
-            break;
-        }
-    }
+    portal.restart(since).await?;
     Ok(())
 }
 

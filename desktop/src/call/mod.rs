@@ -13,6 +13,8 @@ pub mod loud;
 mod mixer;
 mod network;
 pub mod pixels;
+#[cfg(target_os = "linux")]
+mod portal;
 pub mod priority;
 pub mod ring;
 mod screen;
