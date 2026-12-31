@@ -346,6 +346,125 @@ pub struct Attachment {
     pub height: Option<u32>,
     /// One of several sent together, to show together.
     pub album: Option<Album>,
+    /// Those in its caption that somebody made.
+    pub emojis: Vec<CustomEmoji>,
+}
+
+/// An emoji that somebody made. `:name:` in a text is it, and
+/// `TetherClient::emoji_picture` has what it looks like.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CustomEmoji {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<core::CustomEmoji> for CustomEmoji {
+    fn from(emoji: core::CustomEmoji) -> Self {
+        Self { id: emoji.id(), name: emoji.name }
+    }
+}
+
+/// Good for its name and its id, not for its picture.
+impl From<CustomEmoji> for core::CustomEmoji {
+    fn from(emoji: CustomEmoji) -> Self {
+        Self::called(emoji.name, &emoji.id)
+    }
+}
+
+/// An emoji that takes the place of the last `letters` of what's written.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct InPlace {
+    pub emoji: String,
+    pub letters: u32,
+}
+
+/// A part of a text, counted as UTF-16 like Swift's and Kotlin's own.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TextPlace {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// What there's to say about a name while somebody writes it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Naming {
+    pub says: String,
+    /// It can't be that. Otherwise it may only not be finished.
+    pub bad: bool,
+    /// It can be called that from now on.
+    pub fine: bool,
+}
+
+impl From<core::Naming> for Naming {
+    fn from(naming: core::Naming) -> Self {
+        Self { says: naming.says, bad: naming.bad, fine: naming.fine }
+    }
+}
+
+/// What an emoji looks like that somebody made.
+#[derive(uniffi::Enum)]
+pub enum EmojiPicture {
+    /// A PNG, JPEG, GIF or WebP; the last two may move.
+    Here { bytes: Vec<u8>, mime: String },
+    /// `Event::EmojiChanged` says once it's here.
+    Coming,
+    /// It can't be had any more, or isn't fetched, as a stranger sent it. Its
+    /// name has to do, until there's an `Event::EmojiChanged` after all.
+    Gone,
+}
+
+impl From<core::EmojiPicture> for EmojiPicture {
+    fn from(picture: core::EmojiPicture) -> Self {
+        match picture {
+            core::EmojiPicture::Here { bytes, mime } => Self::Here { bytes, mime: mime.to_owned() },
+            core::EmojiPicture::Coming => Self::Coming,
+            core::EmojiPicture::Gone => Self::Gone,
+        }
+    }
+}
+
+/// All the pictures of an emoji that moves in a single large one: an app shows
+/// them one after the other, and begins again after the last.
+#[derive(uniffi::Record)]
+pub struct EmojiSheet {
+    /// How large each is.
+    pub width: u32,
+    pub height: u32,
+    /// As many as that stand beside each other, the next ones under them. After
+    /// each there's a clear pixel, to the right and below.
+    pub across: u32,
+    /// Four bytes for each pixel: red, green and blue, and how much of it is
+    /// there, which they're multiplied with already.
+    pub pixels: Vec<u8>,
+    /// How many thousandths of a second each stays.
+    pub stays: Vec<u32>,
+}
+
+impl From<core::EmojiSheet> for EmojiSheet {
+    fn from(sheet: core::EmojiSheet) -> Self {
+        let core::EmojiSheet { width, height, across, pixels, stays } = sheet;
+        Self { width, height, across, pixels, stays }
+    }
+}
+
+/// An emoji to choose, for what's being written.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct OfferedEmoji {
+    /// What to put there: the emoji, or its name between colons if it's one of
+    /// this account's own.
+    pub text: String,
+    /// The name of it that fits.
+    pub name: String,
+    pub custom: Option<CustomEmoji>,
+    /// The version of Unicode's emoji it came with: a system from before that
+    /// can't show it.
+    pub since: f32,
+}
+
+impl From<core::Offered> for OfferedEmoji {
+    fn from(offered: core::Offered) -> Self {
+        Self { text: offered.text, name: offered.name, custom: offered.custom.map(Into::into), since: offered.since }
+    }
 }
 
 /// Where an attachment belongs among those sent together.
@@ -387,6 +506,7 @@ impl From<core::Attachment> for Attachment {
             width: attachment.width,
             height: attachment.height,
             album: attachment.album.map(Into::into),
+            emojis: attachment.emojis.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -409,6 +529,8 @@ impl From<Attachment> for core::Attachment {
             album: attachment.album.map(Into::into),
             // The message says it, in `reply`.
             reply_to: None,
+            // They belong to its caption, not to the file.
+            emojis: Vec::new(),
         }
     }
 }
@@ -418,6 +540,8 @@ pub enum MessageBody {
     Text {
         text: String,
         reply_to: Option<String>,
+        /// Those in it that somebody made.
+        emojis: Vec<CustomEmoji>,
     },
     Attachment {
         attachment: Attachment,
@@ -548,12 +672,14 @@ pub struct TextSpan {
     pub link: Option<String>,
     /// An `@username` of someone in the conversation.
     pub mention: bool,
+    /// Which one it is, when it's the name of an emoji that somebody made.
+    pub emoji: Option<String>,
 }
 
 impl From<core::markup::Span> for TextSpan {
     fn from(span: core::markup::Span) -> Self {
-        let core::markup::Span { text, bold, italic, strike, code, link, mention } = span;
-        Self { text, bold, italic, strike, code, link, mention }
+        let core::markup::Span { text, bold, italic, strike, code, link, mention, emoji } = span;
+        Self { text, bold, italic, strike, code, link, mention, emoji }
     }
 }
 
@@ -578,12 +704,13 @@ pub enum TextBlock {
 }
 
 /// A message's text, formatted (the part of Markdown that suits chat; see
-/// the core's `markup`), with the `@username`s of `people` marked. Copying a
-/// message should still copy its text.
+/// the core's `markup`), with the `@username`s of `people` and the `emojis` in
+/// it that somebody made marked. Copying a message should still copy its text.
 #[uniffi::export]
-pub fn format_text(text: String, people: Vec<String>) -> Vec<TextBlock> {
+pub fn format_text(text: String, people: Vec<String>, emojis: Vec<CustomEmoji>) -> Vec<TextBlock> {
     let spans = |spans: Vec<core::markup::Span>| spans.into_iter().map(Into::into).collect();
-    core::markup::format_for(&text, &people)
+    let emojis: Vec<_> = emojis.into_iter().map(Into::into).collect();
+    core::markup::format_for(&text, &people, &emojis)
         .into_iter()
         .map(|block| match block {
             core::markup::Block::Paragraph(parts) => TextBlock::Paragraph { spans: spans(parts) },
@@ -605,7 +732,10 @@ pub struct Reader {
 
 #[derive(uniffi::Record)]
 pub struct Reaction {
+    /// The emoji, or its name between colons if somebody made it.
     pub emoji: String,
+    /// Which one it is then. To react with the same: its `id`.
+    pub custom: Option<CustomEmoji>,
     pub count: u32,
     /// Who, the first one first; "You" for you.
     pub names: Vec<String>,
@@ -646,7 +776,9 @@ impl From<core::Message> for Message {
             sent_at: message.sent_at,
             received_at: message.received_at,
             body: match message.body {
-                core::MessageBody::Text { text, reply_to, .. } => MessageBody::Text { text, reply_to },
+                core::MessageBody::Text { text, reply_to, emojis, .. } => {
+                    MessageBody::Text { text, reply_to, emojis: emojis.into_iter().map(Into::into).collect() }
+                }
                 core::MessageBody::Attachment(attachment) => MessageBody::Attachment { attachment: attachment.into() },
                 core::MessageBody::Call { call_id, video, ended, record } => {
                     let summary = record.summary(video, ended, message.outgoing);
@@ -668,6 +800,7 @@ impl From<core::Message> for Message {
                 .into_iter()
                 .map(|reaction| Reaction {
                     emoji: reaction.emoji,
+                    custom: reaction.custom.map(Into::into),
                     count: reaction.count,
                     names: reaction.names,
                     mine: reaction.mine,
@@ -953,6 +1086,13 @@ pub enum Event {
     PictureChanged {
         id: String,
     },
+    /// What an emoji looks like that somebody made is here now, or can't be
+    /// had: ask `emoji_picture` with this id.
+    EmojiChanged {
+        id: String,
+    },
+    /// This account's own emoji changed: ask `own_emojis`.
+    OwnEmojisChanged,
     /// This device isn't part of the account any more: `signed_out`.
     SignedOut,
 }
@@ -988,6 +1128,8 @@ impl From<core::Event> for Event {
             core::Event::Typing { conversation_id } => Self::Typing { conversation_id },
             core::Event::Seen { conversation_id } => Self::Seen { conversation_id },
             core::Event::PictureChanged { id } => Self::PictureChanged { id },
+            core::Event::EmojiChanged { id } => Self::EmojiChanged { id },
+            core::Event::OwnEmojisChanged => Self::OwnEmojisChanged,
         }
     }
 }
@@ -1063,9 +1205,10 @@ mod tests {
             code: false,
             link: link.map(Into::into),
             mention: false,
+            emoji: None,
         };
         assert_eq!(
-            format_text("see https://a.example, ok".into(), vec!["bob".into()]),
+            format_text("see https://a.example, ok".into(), vec!["bob".into()], Vec::new()),
             [TextBlock::Paragraph {
                 spans: vec![
                     span("see ", None),
@@ -1074,6 +1217,13 @@ mod tests {
                 ]
             }]
         );
-        assert_eq!(format_text("```\nx\n```".into(), Vec::new()), [TextBlock::Code { text: "x".into() }]);
+        assert_eq!(format_text("```\nx\n```".into(), Vec::new(), Vec::new()), [TextBlock::Code { text: "x".into() }]);
+        let toast = CustomEmoji { id: "0a".repeat(32), name: "toast".into() };
+        assert_eq!(
+            format_text("a :toast:".into(), Vec::new(), vec![toast.clone()]),
+            [TextBlock::Paragraph {
+                spans: vec![span("a ", None), TextSpan { emoji: Some(toast.id), ..span(":toast:", None) }]
+            }]
+        );
     }
 }

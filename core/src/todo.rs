@@ -61,6 +61,10 @@ pub(crate) enum Task {
     Left,
     /// Someone's (or a group's) new picture should be downloaded.
     Picture,
+    /// What an emoji looks like that somebody made (see own.rs).
+    Emoji,
+    /// One of this account's own emoji that its other devices should hear of.
+    Own,
     /// A conversation that should get this account's profile (new people in it).
     Profile,
     /// A conversation to tell that this account's username changed.
@@ -96,6 +100,8 @@ impl Task {
             Self::Joined => "joined",
             Self::Left => "left",
             Self::Picture => "picture",
+            Self::Emoji => "emoji",
+            Self::Own => "own",
             Self::Profile => "profile",
             Self::Renamed => "renamed",
             Self::Name => "name",
@@ -228,8 +234,17 @@ pub(crate) fn anything_about(connection: &Connection, group_id: &str, message_id
 /// message that couldn't be sent itself, nor in a group this device can't say
 /// anything in for now.
 pub(crate) fn anything_to_tell(connection: &Connection) -> Result<bool> {
-    let tasks =
-        [Task::Leave, Task::AddPerson, Task::Meta, Task::Say, Task::Read, Task::Profile, Task::Renamed, Task::Accepted];
+    let tasks = [
+        Task::Leave,
+        Task::AddPerson,
+        Task::Meta,
+        Task::Say,
+        Task::Read,
+        Task::Own,
+        Task::Profile,
+        Task::Renamed,
+        Task::Accepted,
+    ];
     let names: Vec<&str> = tasks.iter().map(|task| task.name()).collect();
     Ok(connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM todo WHERE task IN (SELECT value FROM json_each(?1)) AND NOT EXISTS (

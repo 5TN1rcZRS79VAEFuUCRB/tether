@@ -40,6 +40,14 @@
   make a longer video just small enough, in the ordinary colours if it was
   filmed in HDR. A text longer than 64 KB, such as a log, goes as a text file.
   What you picked stays with its chat until you send it.
+- **Emojis** can be written by name: `:smi` offers those it could be the start
+  of, and `:smile:` turns into the emoji. You can make your own out of a picture
+  or a GIF and use them in any chat, and as reactions; they're on all your
+  devices. What one looks like goes along with the message, encrypted like a
+  file, so whoever gets it needs nothing to see it, and can keep it as one of
+  theirs. An older version of Tether shows its name. A stranger's isn't fetched
+  before you accept them. The server keeps those files for 30 days, so whoever
+  uses one later puts it there again.
 - **Calls** run through [LiveKit](https://livekit.io) with end-to-end
   encryption. The media key comes from the conversation's MLS state, and
   changes whenever members do. The server only hands call tokens to members,

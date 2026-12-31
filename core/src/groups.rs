@@ -21,8 +21,10 @@ use tether_proto::{
 
 use crate::{
     client::{CIPHERSUITE, Client, person},
+    emoji,
     error::{Error, Result},
-    payload::{self, Album, Attachment, Body, CallAction, Envelope, LONGEST_NAME},
+    own::{self, Sign},
+    payload::{self, Album, Attachment, Body, CallAction, CustomEmoji, Envelope, LONGEST_NAME},
     provider::Provider,
     seal,
     sync::IS_CALL,
@@ -218,23 +220,26 @@ fn checked_text(text: &str) -> Result<&str> {
 pub(crate) fn decorate(connection: &Connection, me: &str, message: &mut Message) -> Result<()> {
     let mut reactions: Vec<Reaction> = Vec::new();
     let mut statement = connection.prepare_cached(
-        "SELECT r.emoji, r.user_id = ?3, COALESCE(u.username, 'someone')
+        "SELECT r.emoji, r.custom, r.user_id = ?3, COALESCE(u.username, 'someone')
          FROM reactions r LEFT JOIN users u ON u.user_id = r.user_id
          WHERE r.group_id = ?1 AND r.message_id = ?2 AND r.emoji != '' ORDER BY r.at",
     )?;
     let rows = statement.query_map(params![message.conversation_id, message.id, me], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?, row.get::<_, String>(2)?))
+        Ok((Sign::stored(row.get(0)?, row.get(1)?), row.get::<_, bool>(2)?, row.get::<_, String>(3)?))
     })?;
     for row in rows {
-        let (emoji, mine, name) = row?;
+        let (sign, mine, name) = row?;
         let name = if mine { "You".into() } else { name };
-        match reactions.iter_mut().find(|reaction| reaction.emoji == emoji) {
+        match reactions.iter_mut().find(|reaction| sign.is(&reaction.emoji, reaction.custom.as_ref())) {
             Some(reaction) => {
                 reaction.count += 1;
                 reaction.names.push(name);
                 reaction.mine |= mine;
             }
-            None => reactions.push(Reaction { emoji, count: 1, names: vec![name], mine }),
+            None => {
+                let Sign { emoji, custom } = sign;
+                reactions.push(Reaction { emoji, custom, count: 1, names: vec![name], mine });
+            }
         }
     }
     message.reactions = reactions;
@@ -714,6 +719,7 @@ impl Client {
                 params![conversation_id],
             )?;
             crate::behind::may_ask(&transaction, conversation_id)?;
+            crate::own::met_in(&transaction, conversation_id)?;
             // They get this account's picture at the next sync (or with its first message).
             todo::for_group(&transaction, Task::Profile, conversation_id)?;
             let until = newest_from_others(&transaction, conversation_id, &self.account().user_id)?;
@@ -1155,14 +1161,15 @@ impl Client {
         ring: bool,
         quiet: bool,
     ) -> Result<i64> {
+        let mut envelope = envelope.clone();
         // Everything but read receipts carries this account's profile.
-        let plaintext = if envelope.profile.is_none() && !matches!(envelope.body, Body::Read { .. }) {
-            let mut envelope = envelope.clone();
+        if envelope.profile.is_none() && !matches!(envelope.body, Body::Read { .. }) {
             envelope.profile = self.own_profile();
-            envelope.encode()
-        } else {
-            envelope.encode()
-        };
+        }
+        for emoji in envelope.body.emojis_mut() {
+            self.put_emoji(emoji).await?;
+        }
+        let plaintext = envelope.encode();
         let background = !ring && !self.worth_telling(conversation_id, &envelope.body);
         // A message has one place among the others, however often it's sent.
         // What's done to one counts from the last time it's told, as this
@@ -1358,6 +1365,20 @@ impl Client {
         text: &str,
         reply_to: Option<&str>,
     ) -> Result<Message> {
+        let emojis = own::own(&self.db())?;
+        self.note_used(text, &emojis)?;
+        self.send_text_with(&emojis, id, conversation_id, text, reply_to).await
+    }
+
+    /// The same with these emoji for those that are named in it.
+    pub(crate) async fn send_text_with(
+        &self,
+        emojis: &[CustomEmoji],
+        id: Option<&str>,
+        conversation_id: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Message> {
         id.map_or(Ok(()), check_id)?;
         let text = text.trim_end();
         let long = text.len() > MAX_TEXT_SIZE;
@@ -1376,52 +1397,75 @@ impl Client {
             attachment.reply_to = reply_to;
             (Body::Attachment(attachment.clone()), MessageBody::Attachment(attachment))
         } else {
-            let text = text.to_owned();
+            let (text, emojis) = (text.to_owned(), own::in_text(text, emojis));
             (
-                Body::Text { text: text.clone(), reply_to: reply_to.clone() },
-                MessageBody::Text { text, reply_to, link: None },
+                Body::Text { text: text.clone(), reply_to: reply_to.clone(), emojis: emojis.clone() },
+                MessageBody::Text { text, reply_to, link: None, emojis },
             )
         };
         self.send_body(conversation_id, envelope(id, body), shown, false).await
     }
 
+    /// Remember which emoji somebody used here.
+    fn note_used(&self, text: &str, emojis: &[CustomEmoji]) -> Result<()> {
+        if text.len() > MAX_TEXT_SIZE {
+            return Ok(());
+        }
+        let own: Vec<String> = own::in_text(text, emojis).iter().map(CustomEmoji::id).collect();
+        own::used(&self.db(), emoji::inside(text).into_iter().chain(own.iter().map(String::as_str)))
+    }
+
     /// React to a message with `emoji`, replacing your earlier reaction to
-    /// it; `None` takes yours away. It shows at once, and the others hear of
-    /// it as soon as there's a connection (as with editing and deleting).
+    /// it; `None` takes yours away. One that somebody made is given by its id
+    /// (`CustomEmoji::id`): one of your own, or one that the message or a
+    /// reaction to it has. It shows at once, and the others hear of it as soon
+    /// as there's a connection (as with editing and deleting).
     pub async fn react(&self, conversation_id: &str, message_id: &str, emoji: Option<&str>) -> Result<()> {
         let conversation_id = &self.shown(conversation_id)?;
         let me = self.account().user_id.clone();
-        let current: Option<String> = self
+        let sign = emoji.map(|emoji| self.sign(conversation_id, message_id, emoji)).transpose()?;
+        let current = self
             .db()
             .query_row(
-                "SELECT emoji FROM reactions WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3 AND emoji != ''",
+                "SELECT emoji, custom FROM reactions
+                 WHERE group_id = ?1 AND message_id = ?2 AND user_id = ?3 AND emoji != ''",
                 params![conversation_id, message_id, me],
-                |row| row.get(0),
+                |row| Ok(Sign::stored(row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let (emoji, remove) = match (emoji, current) {
-            (Some(emoji), _) if !valid_reaction(emoji) => {
-                return Err(Error::Invalid("Reactions are a single emoji.".into()));
-            }
-            (Some(emoji), current) if current.as_deref() == Some(emoji) => return Ok(()),
-            (Some(emoji), _) => (emoji.to_owned(), false),
-            (None, Some(current)) => (current, true),
+        let remove = sign.is_none();
+        let sign = match (sign, current) {
+            (Some(sign), Some(current)) if current.is(&sign.emoji, sign.custom.as_ref()) => return Ok(()),
+            (Some(sign), _) | (None, Some(sign)) => sign,
             (None, None) => return Ok(()),
         };
         self.check_active(conversation_id)?;
+        let custom = sign.custom.clone().filter(|_| !remove);
         {
             let mut connection = self.db();
             let transaction = connection.transaction()?;
-            if !crate::sync::apply_reaction(&transaction, conversation_id, message_id, &me, &emoji, remove, None)? {
+            let given = (!remove).then_some(&sign);
+            if !crate::sync::apply_reaction(&transaction, conversation_id, message_id, &me, given, None)? {
                 return Ok(());
             }
-            let body = Body::Reaction { target: message_id.to_owned(), emoji, remove };
-            todo::say(&transaction, conversation_id, message_id, body)?;
+            if !remove {
+                own::used(&transaction, [custom.as_ref().map_or(sign.emoji.clone(), CustomEmoji::id).as_str()])?;
+            }
+            todo::say(&transaction, conversation_id, message_id, sign.body(message_id.to_owned(), remove))?;
             transaction.commit()?;
         }
         self.message_changed(conversation_id, message_id);
+        self.put_ahead(custom.as_slice()).await;
         let _op = self.inner.op.lock().await;
         self.do_soon(Task::Say, conversation_id).await
+    }
+
+    /// Upload what's to be said next with, while nothing has to wait for it.
+    /// If that doesn't work, it's tried again as it's said.
+    async fn put_ahead(&self, emojis: &[CustomEmoji]) {
+        if let Err(error) = self.put_emojis(emojis).await {
+            tracing::info!("an emoji has to wait: {error}");
+        }
     }
 
     fn message_changed(&self, conversation_id: &str, message_id: &str) {
@@ -1514,6 +1558,8 @@ impl Client {
             let content = Content::Bytes(long.as_bytes().to_vec());
             files.push((None, NewFile { name: LONG_TEXT.into(), mime: "text/plain".into(), content }));
         }
+        let emojis = own::own(&self.db())?;
+        self.note_used(caption.unwrap_or_default(), &emojis)?;
         let mut ready = Vec::new();
         let mut left_out = Ok(());
         for (id, NewFile { name, mime, content }) in files {
@@ -1530,6 +1576,7 @@ impl Client {
         let count = ready.len() as u32;
         let new = (0..count).zip(ready).map(|(index, (id, mut attachment))| {
             attachment.caption = caption.filter(|_| index + 1 == count).map(str::to_owned);
+            attachment.emojis = own::in_text(attachment.caption.as_deref().unwrap_or_default(), &emojis);
             attachment.reply_to = reply_to.filter(|_| index == 0).map(str::to_owned);
             attachment.album = album.clone().map(|id| Album { id, index, count });
             let body = Body::Attachment(attachment.clone());
@@ -1577,6 +1624,7 @@ impl Client {
     ) -> Result<Message> {
         let mut attachment = self.prepare_attachment(bytes, mime, name).await?;
         attachment.caption = caption.map(str::to_owned);
+        attachment.emojis = own::in_text(caption.unwrap_or_default(), &own::own(&self.db())?);
         attachment.album = album;
         self.send_attached(conversation_id, attachment).await
     }
@@ -1639,7 +1687,7 @@ impl Client {
         Ok(attachment)
     }
 
-    async fn upload_blob(&self, ciphertext: Vec<u8>) -> Result<String> {
+    pub(crate) async fn upload_blob(&self, ciphertext: Vec<u8>) -> Result<String> {
         self.upload_blob_telling(ciphertext, |_| {}).await
     }
 
@@ -1676,18 +1724,22 @@ impl Client {
             }
         }
         self.check_active(conversation_id)?;
+        let emojis;
         {
             let mut connection = self.db();
             let transaction = connection.transaction()?;
             let me = &self.account().user_id;
-            if !crate::sync::apply_edit(&transaction, conversation_id, message_id, me, text, None)? {
+            let changed = own::for_edit(&transaction, conversation_id, message_id, text)?;
+            if !crate::sync::apply_edit(&transaction, conversation_id, message_id, me, text, &changed, None)? {
                 return Ok(());
             }
-            let body = Body::Edit { target: message_id.to_owned(), text: text.to_owned() };
+            emojis = changed.clone();
+            let body = Body::Edit { target: message_id.to_owned(), text: text.to_owned(), emojis: changed };
             todo::say(&transaction, conversation_id, message_id, body)?;
             transaction.commit()?;
         }
         self.message_changed(conversation_id, message_id);
+        self.put_ahead(&emojis).await;
         {
             let _op = self.inner.op.lock().await;
             self.do_soon(Task::Say, conversation_id).await?;

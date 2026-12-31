@@ -54,6 +54,14 @@ async fn run<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
     }
 }
 
+/// The same for what keeps a processor busy.
+async fn work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    match runtime().spawn_blocking(work).await {
+        Ok(value) => value,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
 /// Where an account lives on this device.
 #[derive(uniffi::Record)]
 pub struct ClientConfig {
@@ -133,6 +141,92 @@ pub fn swings(loudness: Vec<u8>, pieces: u32) -> Vec<f32> {
 #[uniffi::export]
 pub fn pasted_as_file(there: String, pasted: String) -> bool {
     tether_core::pasted_as_file(&there, &pasted)
+}
+
+/// The name of an emoji that somebody is writing after a ":", up to the cursor:
+/// what `TetherClient::find_emoji` looks for.
+#[uniffi::export]
+pub fn emoji_before(text: String) -> Option<String> {
+    tether_core::emoji::before(&text).map(str::to_owned)
+}
+
+/// The same once its second ":" has just been written, too: the emoji that takes
+/// the place of it. The name of one of the account's `own` stays, and is a
+/// picture once it's sent.
+#[uniffi::export]
+pub fn emoji_in_place(text: String, own: Vec<CustomEmoji>) -> Option<InPlace> {
+    let own: Vec<_> = own.into_iter().map(Into::into).collect();
+    let (emoji, letters) = tether_core::emoji_in_place(&text, &own)?;
+    Some(InPlace { emoji: emoji.to_owned(), letters: letters as u32 })
+}
+
+/// Where the names of these are in a text, with their colons.
+#[uniffi::export]
+pub fn emoji_places(text: String, known: Vec<CustomEmoji>) -> Vec<TextPlace> {
+    let is_known = |name: &str| known.iter().any(|emoji| emoji.name.eq_ignore_ascii_case(name));
+    let names = tether_core::emoji::names(&text, is_known);
+    let places = tether_core::emoji::counted(&text, &names, |piece| piece.encode_utf16().count());
+    places.into_iter().map(|place| TextPlace { start: place.start as u32, end: place.end as u32 }).collect()
+}
+
+/// One to three emoji and nothing else, which are shown big. `emojis`: those in
+/// it that somebody made.
+#[uniffi::export]
+pub fn few_emoji(text: String, emojis: Vec<CustomEmoji>) -> bool {
+    let names: Vec<String> = emojis.into_iter().map(|emoji| emoji.name).collect();
+    tether_core::emoji::few(&text, &names)
+}
+
+/// What an emoji of one's own can be called out of what somebody writes, for
+/// the box its name goes in.
+#[uniffi::export]
+pub fn emoji_name(written: String) -> String {
+    tether_core::name_letters(&written)
+}
+
+/// What to say about a name for one of the account's `own` emoji, while it's
+/// written. `id`: the one it's for, if it's there already.
+#[uniffi::export]
+pub fn naming(name: String, own: Vec<CustomEmoji>, id: Option<String>) -> Naming {
+    let own: Vec<_> = own.into_iter().map(Into::into).collect();
+    tether_core::naming(&name, &own, id.as_deref()).into()
+}
+
+/// Those of `known` that are named in a text: what a message comes with that
+/// an app shows before it's stored.
+#[uniffi::export]
+pub fn emojis_in(text: String, known: Vec<CustomEmoji>) -> Vec<CustomEmoji> {
+    let known: Vec<_> = known.into_iter().map(Into::into).collect();
+    tether_core::emojis_in(&text, &known).into_iter().map(Into::into).collect()
+}
+
+/// Whether a picture moves: a GIF or WebP with more than one in it.
+#[uniffi::export]
+pub fn picture_moves(file: Vec<u8>) -> bool {
+    tether_core::shape::moves(&file)
+}
+
+/// The picture of one out of a file: the same, or a small GIF of one that moves
+/// and is larger, which takes a moment. Make a small one of any other picture
+/// first (PNG, at most 192 pixels a side).
+#[uniffi::export]
+pub async fn emoji_out_of(file: Vec<u8>) -> Result<Vec<u8>, TetherError> {
+    Ok(work(move || tether_core::emoji_out_of(&file)).await?)
+}
+
+/// All the pictures of one that moves, each as large as fits into a square with
+/// this side (in pixels): smaller if there are very many. Null for one that
+/// doesn't move. It takes a moment: not on the main thread.
+#[uniffi::export]
+pub fn emoji_sheet(file: Vec<u8>, side: u32) -> Option<EmojiSheet> {
+    tether_core::emoji_sheet(&file, side).map(Into::into)
+}
+
+/// What to call one that's made from this file. Empty when its name doesn't
+/// say anything.
+#[uniffi::export]
+pub fn emoji_name_of_file(file: String) -> String {
+    tether_core::name_of_file(&file)
 }
 
 /// A new account, with this device as its first.
@@ -662,7 +756,8 @@ impl TetherClient {
         call!(self, |client| client.resend(&conversation_id, &message_id))
     }
 
-    /// React with `emoji`, replacing your earlier reaction; null takes it away.
+    /// React with `emoji`, or with one that somebody made (its `id`), replacing
+    /// your earlier reaction; null takes it away.
     pub async fn react(
         &self,
         conversation_id: String,
@@ -761,6 +856,45 @@ impl TetherClient {
     /// this device has it.
     pub fn picture(&self, id: String) -> Result<Option<Vec<u8>>, TetherError> {
         Ok(self.client.picture(&id)?)
+    }
+
+    /// This account's own emoji, the last one added first.
+    pub fn own_emojis(&self) -> Result<Vec<CustomEmoji>, TetherError> {
+        Ok(self.client.own_emojis()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Make one out of a picture (see `emoji_out_of`): `:name:` is it from now
+    /// on, on all of the account's devices.
+    pub async fn add_emoji(&self, name: String, picture: Vec<u8>) -> Result<CustomEmoji, TetherError> {
+        let client = self.client.clone();
+        Ok(work(move || client.add_emoji(&name, &picture)).await?.into())
+    }
+
+    /// Keep one that somebody else made as one of this account's own, or call
+    /// one that is something else.
+    pub fn save_emoji(&self, id: String, name: String) -> Result<(), TetherError> {
+        Ok(self.client.save_emoji(&id, &name)?)
+    }
+
+    /// It isn't one of this account's own any more. Where it was used it stays.
+    pub fn remove_emoji(&self, id: String) -> Result<(), TetherError> {
+        Ok(self.client.remove_emoji(&id)?)
+    }
+
+    /// What one looks like that somebody made.
+    pub fn emoji_picture(&self, id: String) -> Result<EmojiPicture, TetherError> {
+        Ok(self.client.emoji_picture(&id)?.into())
+    }
+
+    /// The emoji that `written` could be the start of (see `emoji_before`), at
+    /// most `most`. This account's own come first.
+    pub fn find_emoji(&self, written: String, most: u32) -> Result<Vec<OfferedEmoji>, TetherError> {
+        Ok(self.client.find_emoji(&written, most as usize)?.into_iter().map(Into::into).collect())
+    }
+
+    /// Those used last on this device, the last one first.
+    pub fn recent_emoji(&self, most: u32) -> Result<Vec<OfferedEmoji>, TetherError> {
+        Ok(self.client.recent_emoji(most as usize)?.into_iter().map(Into::into).collect())
     }
 
     pub async fn download_attachment(&self, attachment: Attachment) -> Result<Vec<u8>, TetherError> {
@@ -867,5 +1001,22 @@ mod tests {
         let listener = Arc::new(Clumsy(Mutex::default()));
         runtime().block_on(tell(events, listener.clone()));
         assert_eq!(*listener.0.lock().unwrap(), ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn ones_that_somebody_made_keep_their_ids() {
+        let one = |id: &str, name: &str| CustomEmoji { id: id.repeat(32), name: name.into() };
+        let (toast, crab) = (one("0a", "toast"), one("1b", "crab"));
+        let own = || vec![toast.clone(), crab.clone()];
+        assert_eq!(emojis_in("a :crab: on :fire:".into(), own()), std::slice::from_ref(&crab));
+        assert!(few_emoji(":toast::crab:".into(), own()));
+        // As apps count letters.
+        let place = |start, end| TextPlace { start, end };
+        assert_eq!(emoji_places("🔥é :Crab::toast: :no:".into(), own()), [place(4, 10), place(10, 17)]);
+        assert_eq!(emoji_in_place("🔥 :tada:".into(), own()), Some(InPlace { emoji: "🎉".into(), letters: 6 }));
+        assert_eq!(emoji_in_place(":crab:".into(), own()), None);
+        // It's known by its id.
+        let of = |id: Option<&str>| naming("crab".into(), own(), id.map(str::to_owned));
+        assert_eq!((of(None).bad, of(Some(&toast.id)).bad, of(Some(&crab.id)).bad), (true, true, false));
     }
 }

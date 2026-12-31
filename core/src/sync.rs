@@ -13,7 +13,8 @@ use crate::{
     error::{Error, Result},
     groups::{group_devices, join_config, load_group, member_ids, store_message},
     notify::Waiting,
-    payload::{self, Body, CallAction, Envelope},
+    own::{self, Sign},
+    payload::{self, Attachment, Body, CallAction, CustomEmoji, Envelope},
     provider::Provider,
     safely::{go_on, safely},
     todo::{self, Task, Todo},
@@ -86,13 +87,14 @@ where
 
 /// Change what a message says. `at` is the server's time of that, `None` for
 /// a change made here: the last one counts, in the server's order, so every
-/// device ends up with the same.
+/// device ends up with the same. `emojis`: those that came with it.
 pub(crate) fn apply_edit(
     connection: &Connection,
     conversation_id: &str,
     message_id: &str,
     editor: &str,
     text: &str,
+    emojis: &[CustomEmoji],
     at: Option<i64>,
 ) -> Result<bool> {
     let body: Option<String> = connection
@@ -103,14 +105,16 @@ pub(crate) fn apply_edit(
             |row| row.get(0),
         )
         .optional()?;
-    let Some(Ok(MessageBody::Text { reply_to, link, .. })) =
+    let Some(Ok(MessageBody::Text { reply_to, link, emojis: before, .. })) =
         body.map(|body| serde_json::from_str::<MessageBody>(&body))
     else {
         return Ok(false);
     };
     // The preview goes when its link does.
     let link = link.filter(|link| crate::link::has_link(text, &link.url));
-    let body = serde_json::to_string(&MessageBody::Text { text: text.to_owned(), reply_to, link })
+    // An app from before emoji had pictures sends none along.
+    let emojis = own::in_text(text, &[emojis, &before].concat());
+    let body = serde_json::to_string(&MessageBody::Text { text: text.to_owned(), reply_to, link, emojis })
         .map_err(|error| Error::Invalid(error.to_string()))?;
     connection.execute(
         "UPDATE messages SET body = ?3, edited_at = ?4 WHERE group_id = ?1 AND id = ?2",
@@ -119,21 +123,17 @@ pub(crate) fn apply_edit(
     Ok(true)
 }
 
-/// Store (or with `remove`, take back) `user`'s reaction to a message. `at`
-/// as for `apply_edit`.
+/// Store `user`'s reaction to a message, or with `None`, take it back. `at` as
+/// for `apply_edit`.
 pub(crate) fn apply_reaction(
     connection: &Connection,
     conversation_id: &str,
     message_id: &str,
     user: &str,
-    emoji: &str,
-    remove: bool,
+    sign: Option<&Sign>,
     at: Option<i64>,
 ) -> Result<bool> {
     let time = at.unwrap_or_else(crate::now_ms);
-    if !remove && !crate::groups::valid_reaction(emoji) {
-        return Ok(false);
-    }
     let there = connection
         .prepare_cached("SELECT 1 FROM messages WHERE group_id = ?1 AND id = ?2 AND deleted = 0")?
         .exists(params![conversation_id, message_id])?;
@@ -142,11 +142,14 @@ pub(crate) fn apply_reaction(
     }
     // One taken back is kept as an empty one, so that an older history from
     // another device doesn't bring it back.
+    let emoji = sign.map_or("", |sign| &sign.emoji);
+    let custom = sign.and_then(|sign| serde_json::to_string(sign.custom.as_ref()?).ok());
     let changed = connection.execute(
-        "INSERT INTO reactions (group_id, message_id, user_id, emoji, at) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (group_id, message_id, user_id) DO UPDATE SET emoji = excluded.emoji, at = excluded.at
+        "INSERT INTO reactions (group_id, message_id, user_id, emoji, at, custom) VALUES (?1, ?2, ?3, ?4, ?5, ?7)
+         ON CONFLICT (group_id, message_id, user_id) DO UPDATE SET
+             emoji = excluded.emoji, at = excluded.at, custom = excluded.custom
          WHERE ?6 OR at <= excluded.at",
-        params![conversation_id, message_id, user, if remove { "" } else { emoji }, time, at.is_none()],
+        params![conversation_id, message_id, user, emoji, time, at.is_none(), custom],
     )?;
     Ok(changed > 0)
 }
@@ -342,16 +345,21 @@ impl Client {
     /// this is done.
     pub async fn sync_for_notifications(&self) -> Result<()> {
         let result = self.fetch_messages().await?;
-        // Else the app fetches them.
-        let _ = tokio::time::timeout(LOOKS_WITHIN, self.fetch_looks()).await;
+        // Else the app fetches them, as it does the emoji.
+        let _ = tokio::time::timeout(LOOKS_WITHIN, self.fetch_new(&[&[Task::Name], &[Task::Picture]])).await;
         result
     }
 
-    /// What people are called and look like, if that's new.
+    /// What people are called, and what they and their emoji look like, if
+    /// that's new.
     pub async fn fetch_looks(&self) -> Result<()> {
+        self.fetch_new(&[&[Task::Name], &[Task::Picture], &[Task::Emoji]]).await
+    }
+
+    async fn fetch_new(&self, what: &[&[Task]]) -> Result<()> {
         // Nothing twice.
         let _one = self.inner.looking.lock().await;
-        self.run_tasks(&[&[Task::Name], &[Task::Picture]], None).await
+        self.run_tasks(what, None).await
     }
 
     /// Show a second direct conversation with the same person as one.
@@ -792,6 +800,7 @@ impl Client {
             for user in others.iter().filter(|_| !let_in) {
                 now_contact(connection, user)?;
             }
+            own::met_in(connection, conversation_id)?;
             events.push(Event::ConversationsChanged);
         }
         let blocked: bool = connection
@@ -836,13 +845,24 @@ impl Client {
                 message_id: target.to_owned(),
             });
         };
+        // What emoji look like that somebody made is fetched, but not for
+        // strangers until they're accepted.
+        let met = |emojis: &[CustomEmoji]| -> Result<()> {
+            let active = !emojis.is_empty()
+                && connection
+                    .prepare_cached("SELECT 1 FROM conversations WHERE group_id = ?1 AND state = 'active'")?
+                    .exists(params![conversation_id])?;
+            own::met(connection, emojis, active)
+        };
         match &envelope.body {
-            Body::Text { text, reply_to } => {
+            Body::Text { text, reply_to, emojis } => {
                 if blocked {
                     return Ok(());
                 }
-                let mut message =
-                    message(MessageBody::Text { text: text.clone(), reply_to: reply_to.clone(), link: None });
+                let emojis = own::in_text(text, &own::sensible(emojis));
+                met(&emojis)?;
+                let (text, reply_to) = (text.clone(), reply_to.clone());
+                let mut message = message(MessageBody::Text { text, reply_to, link: None, emojis });
                 if store_message(connection, &message)? {
                     crate::groups::decorate(connection, &me, &mut message)?;
                     self.stopped_typing(conversation_id, sender, events);
@@ -853,19 +873,25 @@ impl Client {
                 if blocked {
                     return Ok(());
                 }
-                let message = message(MessageBody::Attachment(attachment.plainly_named()));
+                let caption = attachment.caption.as_deref().unwrap_or_default();
+                let emojis = own::in_text(caption, &own::sensible(&attachment.emojis));
+                met(&emojis)?;
+                let message = message(MessageBody::Attachment(Attachment { emojis, ..attachment.plainly_named() }));
                 if store_message(connection, &message)? {
                     self.stopped_typing(conversation_id, sender, events);
                     events.push(Event::Message { message, silent: false });
                 }
             }
-            Body::Reaction { target, emoji, remove } => {
+            Body::Reaction { target, emoji, remove, custom } => {
                 // One made here goes after it, and counts.
                 let later_one = outgoing && todo::to_say(connection, target, "reaction")?;
+                let sign = if *remove { None } else { Sign::heard(emoji, custom.as_ref()) };
                 if !blocked
                     && !later_one
-                    && apply_reaction(connection, conversation_id, target, sender, emoji, *remove, Some(server_time))?
+                    && (*remove || sign.is_some())
+                    && apply_reaction(connection, conversation_id, target, sender, sign.as_ref(), Some(server_time))?
                 {
+                    met(sign.as_ref().map_or(&[], |sign| sign.custom.as_slice()))?;
                     changed(events, target);
                     if *remove {
                         events.push(Event::AnnouncementGone {
@@ -889,9 +915,12 @@ impl Client {
                     });
                 }
             }
-            Body::Edit { target, text } => {
+            Body::Edit { target, text, emojis } => {
                 let later_one = outgoing && todo::to_say(connection, target, "edit")?;
-                if !later_one && apply_edit(connection, conversation_id, target, sender, text, Some(server_time))? {
+                let emojis = own::in_text(text, &own::sensible(emojis));
+                let at = Some(server_time);
+                if !later_one && apply_edit(connection, conversation_id, target, sender, text, &emojis, at)? {
+                    met(&emojis)?;
                     changed(events, target);
                     if let Some(announcement) =
                         crate::notify::of_message(connection, &self.me(), conversation_id, target)
@@ -1135,7 +1164,13 @@ impl Client {
             Body::Profile => {
                 todo::add(connection, Task::Name, "", sender, "")?;
             }
-            Body::Unknown => {}
+            Body::Own { sealed } if outgoing => {
+                // Nothing else is to be lost over it.
+                if let Err(error) = self.hear_own(connection, sealed, events) {
+                    tracing::warn!("couldn't read what another device said: {error}");
+                }
+            }
+            Body::Own { .. } | Body::Unknown => {}
         }
         Ok(())
     }
@@ -1159,6 +1194,7 @@ impl Client {
                     &[Task::Meta],
                     &[Task::Say],
                     &[Task::Read],
+                    &[Task::Own],
                     &[Task::Proposals],
                     &[Task::Verify],
                     &[Task::Contact],
@@ -1201,7 +1237,7 @@ impl Client {
                 }
                 // Until this device is back in that group. What isn't about
                 // anything said or changed there goes on.
-                if !matches!(todo.task, Task::Joined | Task::Left | Task::Answer | Task::Picture)
+                if !matches!(todo.task, Task::Joined | Task::Left | Task::Answer | Task::Picture | Task::Emoji)
                     && self.is_behind(&todo.group_id)?
                 {
                     continue;
@@ -1290,6 +1326,8 @@ impl Client {
             }
             Task::Joined | Task::Left => self.say_who_came_or_went(todo).await,
             Task::Picture => self.fetch_picture(about).await,
+            Task::Emoji => self.fetch_emoji(about).await,
+            Task::Own => self.tell_own(about).await,
             Task::Profile => {
                 let active = self
                     .db()

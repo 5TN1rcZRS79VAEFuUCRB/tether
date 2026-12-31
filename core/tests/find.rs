@@ -242,7 +242,8 @@ async fn a_long_history_is_searched_to_its_end() {
     let transaction = history.transaction().unwrap();
     for number in 0..3500 {
         let word = if number % 500 == 0 { "needle" } else { "hay" };
-        let body = MessageBody::Text { text: format!("{word} {number}"), reply_to: None, link: None };
+        let body =
+            MessageBody::Text { text: format!("{word} {number}"), reply_to: None, link: None, emojis: Vec::new() };
         transaction
             .execute(
                 "INSERT INTO messages (id, group_id, sender_user_id, sender_device_id, sent_at, received_at, body, status)

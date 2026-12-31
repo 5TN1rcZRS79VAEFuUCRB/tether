@@ -458,6 +458,12 @@ pub fn about(parent: &impl IsA<gtk::Widget>) {
         Some("<a href=\"https://lucide.dev/license\">ISC License, and MIT for those from Feather</a>"),
     );
     dialog.add_legal_section(
+        "Emojibase, the names of the emojis",
+        Some("© 2017-2019 Miles Johnson"),
+        gtk::License::MitX11,
+        None,
+    );
+    dialog.add_legal_section(
         "DeepFilterNet, the noise removal",
         Some("© 2021 Hendrik Schröter"),
         gtk::License::MitX11,

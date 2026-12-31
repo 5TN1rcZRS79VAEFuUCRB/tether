@@ -13,6 +13,19 @@ pub fn px(size: i32) -> i32 {
     (f64::from(size) * zoom()).round() as i32
 }
 
+/// The same for what has to be as large as the letters around it: people can
+/// have those larger without anything else, on Linux, too.
+pub fn among_letters(size: i32) -> i32 {
+    let dots = gtk::Settings::default().map_or(-1, |settings| settings.gtk_xft_dpi());
+    as_letters(size, dots).unwrap_or_else(|| px(size))
+}
+
+/// `dots`: so many 1024ths of one are in an inch, of which there are 96 at
+/// 100 %. Below 0 nobody said.
+fn as_letters(size: i32, dots: i32) -> Option<i32> {
+    (dots > 0).then(|| (f64::from(size) * f64::from(dots) / (96.0 * 1024.0)).round() as i32)
+}
+
 /// How much bigger things have to be than what they're drawn for.
 #[cfg(not(windows))]
 pub fn zoom() -> f64 {
@@ -109,6 +122,14 @@ fn without_colours(css: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn some_things_grow_with_the_letters() {
+        assert_eq!(as_letters(24, 96 * 1024), Some(24));
+        assert_eq!(as_letters(24, 144 * 1024), Some(36));
+        assert_eq!(as_letters(19, 120 * 1024), Some(24));
+        assert_eq!(as_letters(24, -1), None);
+    }
 
     #[test]
     fn sizes_grow_but_not_lines() {

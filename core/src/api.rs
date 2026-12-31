@@ -280,9 +280,19 @@ impl Api {
     /// Download a file. When the connection breaks halfway, it goes on from
     /// there. `progress` hears how many percent are here.
     pub async fn download_telling(&self, path: &str, progress: impl Fn(u8)) -> Result<Vec<u8>> {
+        self.download_all(path, MAX_BLOB_SIZE, progress).await
+    }
+
+    /// Download something small: whoever said where it is can't have this
+    /// device fetch more than `most` bytes for it.
+    pub async fn download_at_most(&self, path: &str, most: usize) -> Result<Vec<u8>> {
+        self.download_all(path, most, |_| {}).await
+    }
+
+    async fn download_all(&self, path: &str, largest: usize, progress: impl Fn(u8)) -> Result<Vec<u8>> {
         let (mut bytes, mut most, mut tries) = (Vec::new(), 0, 0);
         loop {
-            let Err(error) = self.download_more(path, &mut bytes, &progress).await else { return Ok(bytes) };
+            let Err(error) = self.download_more(path, &mut bytes, largest, &progress).await else { return Ok(bytes) };
             if bytes.len() > most {
                 (most, tries) = (bytes.len(), 0);
             }
@@ -296,8 +306,15 @@ impl Api {
         }
     }
 
-    /// Get what comes after `bytes` in a file.
-    async fn download_more(&self, path: &str, bytes: &mut Vec<u8>, progress: &impl Fn(u8)) -> Result<()> {
+    /// Get what comes after `bytes` in a file, unless it's larger than
+    /// `largest`.
+    async fn download_more(
+        &self,
+        path: &str,
+        bytes: &mut Vec<u8>,
+        largest: usize,
+        progress: &impl Fn(u8),
+    ) -> Result<()> {
         let here = bytes.len();
         let ask = || async {
             let mut request = self.to(Method::GET, path).timeout(FILE);
@@ -322,9 +339,16 @@ impl Api {
             // All of it, from a server that doesn't know better.
             bytes.clear();
         }
-        let size = response.content_length().map(|rest| (bytes.len() as u64 + rest).min(MAX_BLOB_SIZE as u64));
+        let too_large = || Error::Invalid("The file is larger than it should be.".into());
+        let size = response.content_length().map(|rest| bytes.len() as u64 + rest);
+        if size.is_some_and(|size| size > largest as u64) {
+            return Err(too_large());
+        }
         bytes.reserve_exact(size.unwrap_or(0).saturating_sub(bytes.len() as u64) as usize);
         while let Some(piece) = tokio::time::timeout(self.stalled, response.chunk()).await.map_err(|_| stalled())?? {
+            if bytes.len() + piece.len() > largest {
+                return Err(too_large());
+            }
             bytes.extend_from_slice(&piece);
             if let Some(size) = size.filter(|size| *size > 0) {
                 progress((bytes.len() as u64 * 100 / size).min(100) as u8);

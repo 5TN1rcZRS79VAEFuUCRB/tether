@@ -80,6 +80,7 @@ pub(crate) fn let_contacts_in(provider: &Provider, connection: &Connection, me: 
         let devices = devices_in(connection, &load_group(provider, &id)?)?;
         if devices.iter().any(|(user, known)| *known && contacts.contains(user)) {
             connection.execute("UPDATE conversations SET state = 'active' WHERE group_id = ?1", params![id])?;
+            crate::own::met_in(connection, &id)?;
             todo::for_group(connection, Task::Profile, &id)?;
             any = true;
         }

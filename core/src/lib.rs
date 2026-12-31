@@ -12,6 +12,7 @@ pub mod call;
 mod client;
 mod devices;
 mod drafts;
+pub mod emoji;
 mod error;
 mod face;
 mod find;
@@ -25,6 +26,7 @@ mod merge;
 mod notify;
 mod ongoing;
 mod outbox;
+mod own;
 pub mod payload;
 mod place;
 mod profile;
@@ -34,6 +36,7 @@ mod safely;
 pub mod seal;
 pub mod shape;
 mod signals;
+mod small;
 mod store;
 mod sync;
 mod todo;
@@ -49,8 +52,13 @@ pub use groups::{MAX_FILE_SIZE, MAX_TEXT_SIZE, pasted_as_file};
 pub use hue::{HUES, Hues, Tone, hue, hue_of_picture, tone};
 pub use link::links;
 pub use loudness::swings;
-pub use payload::{Album, Attachment, LinkPreview};
+pub use own::{
+    EmojiPicture, Naming, Offered, emoji_out_of, in_place as emoji_in_place, in_text as emojis_in, name_letters,
+    name_of_file, naming,
+};
+pub use payload::{Album, Attachment, CustomEmoji, LinkPreview};
 pub use safely::{go_on, why};
+pub use small::{Sheet as EmojiSheet, sheet as emoji_sheet};
 pub use tether_proto::Release;
 pub use views::*;
 pub use volumes::{LOUDEST_VOLUME, NORMAL_VOLUME, volume_of};

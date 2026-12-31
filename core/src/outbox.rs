@@ -246,6 +246,9 @@ impl Client {
 
     /// Send one waiting message, unless someone else just did.
     async fn send_one(&self, message_id: &str) -> Result<()> {
+        // Nothing else has to wait while these are uploaded.
+        let emojis = waiting_one(&self.db(), message_id)?.map(|message| message.body.emojis().to_vec());
+        self.put_emojis(&emojis.unwrap_or_default()).await?;
         let _op = self.inner.op.lock().await;
         // As it is now: it may have been sent, changed or deleted meanwhile.
         let Some(message) = waiting_one(&self.db(), message_id)? else { return Ok(()) };
@@ -301,7 +304,9 @@ impl Client {
             return self.send_envelope(id, &Envelope::new(Body::Delete { target }), false).await;
         }
         let body = match &message.body {
-            MessageBody::Text { text, reply_to, .. } => Body::Text { text: text.clone(), reply_to: reply_to.clone() },
+            MessageBody::Text { text, reply_to, emojis, .. } => {
+                Body::Text { text: text.clone(), reply_to: reply_to.clone(), emojis: emojis.clone() }
+            }
             MessageBody::Attachment(attachment) => Body::Attachment(attachment.clone()),
             _ => return Err(Error::Invalid("That can't be sent again.".into())),
         };
@@ -310,9 +315,10 @@ impl Client {
         envelope.sent_at = message.sent_at;
         let time = self.send_envelope(id, &envelope, false).await?;
         if message.edited
-            && let MessageBody::Text { text, .. } = &message.body
+            && let MessageBody::Text { text, emojis, .. } = &message.body
         {
-            self.send_envelope(id, &Envelope::new(Body::Edit { target, text: text.clone() }), false).await?;
+            let body = Body::Edit { target, text: text.clone(), emojis: emojis.clone() };
+            self.send_envelope(id, &Envelope::new(body), false).await?;
         }
         Ok(time)
     }
@@ -449,7 +455,9 @@ impl Client {
         let unsent =
             matches!(status_of(&connection, conversation_id, message_id)?.as_deref(), Some("sending" | "failed"));
         if unsent {
-            crate::sync::apply_edit(&connection, conversation_id, message_id, &self.inner.account.user_id, text, None)?;
+            let me = &self.inner.account.user_id;
+            let emojis = crate::own::for_edit(&connection, conversation_id, message_id, text)?;
+            crate::sync::apply_edit(&connection, conversation_id, message_id, me, text, &emojis, None)?;
         }
         Ok(unsent)
     }

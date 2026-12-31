@@ -126,7 +126,9 @@ and opens where it was last time (`desktop/src/frame.rs`).
 
 Between 100 and 200 % GTK enlarges only the text there. The rest is done here:
 sizes in the code are those at 100 % and go through `px()`
-(`desktop/src/zoom.rs`), and so do those in the styles. Pango shows boxes for
+(`desktop/src/zoom.rs`), and so do those in the styles. What stands among
+letters and is as large as them goes through `among_letters()`: people can have
+those larger on Linux, too. Pango shows boxes for
 some emoji (❤️, ☀️) on Windows; `desktop/src/fonts.rs` helps it.
 
 During a call, the few threads a voice goes through run before everything
@@ -170,6 +172,22 @@ The people in the README's and the App Store's pictures are in `design/people`:
 a server of its own. `ios/screenshots.sh` links the iPhone app to one of them and
 takes the App Store's pictures (`gh workflow run ios-screenshots.yml`; with `-f look=true` also pictures of all kinds
 of calls, to look at).
+
+### Emojis
+
+All there are, with their names, are in `core/data/emoji.txt`, which
+`design/emoji/make.mjs` writes. What a name could be the start of and what takes
+its place is the same everywhere, and in `core/src/emoji.rs`. Those that people
+make are in `core/src/own.rs`. A GIF or a WebP that moves is made small enough
+by `core/src/small.rs`, any other picture by the app.
+
+In a text they stay their names, for whoever copies it and for screen readers,
+and each app draws the pictures over it. On computers, only the first letter of
+a name gets any room, and the picture lies on the label there
+(`desktop/src/emojis/mod.rs`). On the iPhone it lies over a clear one that's in
+the text (`Emojis.swift`), and on Android Compose has a place for such things
+(`ui/Emojis.kt`). For one that moves the core gives the phones a sheet with all
+of its pictures, so that they only have to show another part of it each time.
 
 ## The Android app
 
@@ -260,7 +278,9 @@ A chat's list is Tether's own (SwiftUI's jumps, and can hang). Where its rows go
 is worked out in `Scrolling.swift`, which knows nothing of views and is tested by
 itself; `MessageList.swift` shows them, and `Hops.swift` lets what you've written
 and the files you've picked fly from the message box to their places in the chat:
-copies that lie over it until the rows are there to show their own.
+copies that lie over it until the rows are there to show their own. When
+something comes out over the words of a message that's being changed, like emojis
+to choose from, those words stay where they are, and the rows above make room.
 
 CI builds it on every push to main and checks signing up, chatting and calls on
 an iPhone simulator. Before a release, `gh workflow run ios.yml -f full=true`

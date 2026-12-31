@@ -57,6 +57,7 @@ tether-cli --server http://127.0.0.1:8095 --data bob register bob
 tether-cli --data alice dm bob
 tether-cli --data alice send bob hello
 tether-cli --data bob read alice
+tether-cli --data alice add-emoji toast toast.png   # from now on she can write :toast:
 tether-cli --data bob username bobby   # a new username, once a week at most
 tether-cli --data bob recovery-key     # a key that brings his account back
 tether-cli --server http://127.0.0.1:8095 --data new restore bobby   # reads that key; his other devices are signed out
@@ -66,6 +67,6 @@ tether-cli --server http://127.0.0.1:8095 --data new restore bobby   # reads tha
 
 `tether-cli --data DIR rpc` lets another program drive a device: one
 JSON-RPC 2.0 object per line on stdin and stdout. It can list chats, send
-texts and files, fetch files, react, show typing and accept requests, and
+texts and files, fetch files, react, make emojis, show typing and accept requests, and
 after `watch.subscribe` new messages arrive as `message` notifications. The
 methods are listed at the top of [`tools/cli/src/rpc.rs`](../tools/cli/src/rpc.rs).

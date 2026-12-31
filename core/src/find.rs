@@ -314,8 +314,8 @@ impl Client {
         let mut index = 0;
         for message in messages {
             match message.body {
-                MessageBody::Text { text, .. } => {
-                    self.send_text(to, &text).await?;
+                MessageBody::Text { text, emojis, .. } => {
+                    self.send_text_with(&emojis, None, to, &text, None).await?;
                 }
                 MessageBody::Attachment(file) => {
                     let album = album.clone().map(|id| crate::Album { id, index, count: files });
@@ -361,8 +361,8 @@ mod tests {
     #[test]
     fn a_stored_text_is_read_off_only_if_it_is_simple() {
         let stored = |text: &str| {
-            serde_json::to_string(&MessageBody::Text { text: text.into(), reply_to: Some("1".into()), link: None })
-                .unwrap()
+            let (text, reply_to) = (text.into(), Some("1".into()));
+            serde_json::to_string(&MessageBody::Text { text, reply_to, link: None, emojis: Vec::new() }).unwrap()
         };
         for text in ["", "hello", "{}", "Ünïcödé 🎉", "a, b: c"] {
             assert_eq!(simple_text(&stored(text)), Some(text));

@@ -1,10 +1,13 @@
 //! A message's words as the conversation shows them: formatted, with links
 //! and mentions, or big when they're only a few emoji.
 
-use std::cell::Cell;
+use std::{cell::Cell, ops::Range};
 
 use gtk::glib::{self, Unichar};
-use tether_core::markup::{Block, Span};
+use tether_core::{
+    CustomEmoji, emoji,
+    markup::{Block, Span},
+};
 
 use crate::look;
 
@@ -76,124 +79,140 @@ impl Pieces {
     }
 }
 
+/// A message's text as it's shown.
+pub struct Formatted {
+    pub markup: String,
+    /// Where the name of an emoji that somebody made stands in what's shown,
+    /// and which one it is (its id): its picture goes there.
+    pub emojis: Vec<(Range<usize>, String)>,
+    /// Only a few emoji, shown big.
+    pub big: bool,
+}
+
 /// The text as markup, formatted (see the core's `markup`) with its links
 /// clickable and mentions of `people` marked, unless it's plain. One label
-/// for it all, so selecting and copying work across it.
-pub fn formatted(text: &str, people: &[String]) -> Option<String> {
-    if few_emoji(text) {
-        return Some(format!("<span size=\"280%\" line_height=\"1\">{}</span>", glib::markup_escape_text(text.trim())));
-    }
-    let blocks = tether_core::markup::format_for(text, people);
-    if let [Block::Paragraph(spans)] = blocks.as_slice()
+/// for it all, so selecting and copying work across it. `emojis` came with it.
+pub fn formatted(text: &str, people: &[String], emojis: &[CustomEmoji]) -> Option<Formatted> {
+    let names: Vec<String> = emojis.iter().map(|emoji| emoji.name.clone()).collect();
+    let big = emoji::few(text, &names);
+    let blocks = tether_core::markup::format_for(if big { text.trim() } else { text }, people, emojis);
+    if !big
+        && let [Block::Paragraph(spans)] = blocks.as_slice()
         && spans.iter().all(|span| Span { text: String::new(), ..span.clone() } == Span::default())
         && !Pieces::wanted(text)
     {
         return None;
     }
-    let pieces = Pieces::default();
     let shaded = format!("bgcolor=\"{}\"", look::hex(look::Shade::Higher.rgba()));
-    let spans = |spans: &[Span]| {
-        let mut markup = String::new();
-        for span in spans {
-            let mut piece = pieces.escaped(&span.text);
-            if let Some(link) = &span.link {
-                piece = format!("<a href=\"{}\">{piece}</a>", glib::markup_escape_text(link));
+    let mut shown = Shown::default();
+    if big {
+        shown.tag("<span size=\"280%\" line_height=\"1\">");
+    }
+    for (at, block) in blocks.iter().enumerate() {
+        if at > 0 {
+            shown.text("\n");
+        }
+        match block {
+            Block::Paragraph(spans) => shown.spans(spans, &shaded),
+            Block::Code(code) => {
+                shown.tag(&format!("<span font_family=\"{MONOSPACE}\" {shaded}>"));
+                shown.text(code);
+                shown.tag("</span>");
             }
-            if span.code {
-                piece = format!("<span font_family=\"{MONOSPACE}\" {shaded}>{piece}</span>");
+            Block::Quote(spans) => {
+                shown.tag("<span fgalpha=\"75%\">");
+                shown.bar();
+                shown.quoted = true;
+                shown.spans(spans, &shaded);
+                shown.quoted = false;
+                shown.tag("</span>");
+            }
+            Block::Item { marker, indent, spans } => {
+                shown.text(&"    ".repeat(usize::from(*indent)));
+                shown.tag("<span fgalpha=\"75%\">");
+                shown.text(marker);
+                shown.tag("</span>");
+                shown.text(" ");
+                shown.spans(spans, &shaded);
+            }
+        }
+    }
+    if big {
+        shown.tag("</span>");
+    }
+    Some(Formatted { markup: shown.markup, emojis: shown.emojis, big })
+}
+
+/// The markup while it's written, and how much of it is text.
+#[derive(Default)]
+struct Shown {
+    markup: String,
+    length: usize,
+    pieces: Pieces,
+    emojis: Vec<(Range<usize>, String)>,
+    /// Every line gets the bar of a quote.
+    quoted: bool,
+}
+
+impl Shown {
+    fn tag(&mut self, tag: &str) {
+        self.markup += tag;
+    }
+
+    fn text(&mut self, text: &str) {
+        for (at, line) in text.split('\n').enumerate() {
+            if at > 0 {
+                self.markup += &self.pieces.escaped("\n");
+                self.length += 1;
+                if self.quoted {
+                    self.bar();
+                }
+            }
+            self.markup += &self.pieces.escaped(line);
+            self.length += line.len();
+        }
+    }
+
+    /// What a quote's lines begin with.
+    fn bar(&mut self) {
+        self.markup += "<span fgalpha=\"40%\">▎</span> ";
+        self.length += "▎ ".len();
+    }
+
+    fn spans(&mut self, spans: &[Span], shaded: &str) {
+        for span in spans {
+            let mut tags = Vec::new();
+            for (on, tag) in [(span.bold, "b"), (span.italic, "i"), (span.strike, "s")] {
+                if on {
+                    tags.push((format!("<{tag}>"), format!("</{tag}>")));
+                }
             }
             if span.mention {
                 // In their colour, as their name stands over what they write.
                 let hue = look::hue_of(span.text.trim_start_matches('@'));
                 let (words, ground) = (look::hex(hue.line()), look::hex(hue.ground()));
-                piece = format!("<span weight=\"600\" color=\"{words}\" bgcolor=\"{ground}\">{piece}</span>");
+                let open = format!("<span weight=\"600\" color=\"{words}\" bgcolor=\"{ground}\">");
+                tags.push((open, "</span>".into()));
             }
-            for (on, tag) in [(span.strike, "s"), (span.italic, "i"), (span.bold, "b")] {
-                if on {
-                    piece = format!("<{tag}>{piece}</{tag}>");
-                }
+            if span.code {
+                tags.push((format!("<span font_family=\"{MONOSPACE}\" {shaded}>"), "</span>".into()));
             }
-            markup += &piece;
-        }
-        markup
-    };
-    let lines: Vec<String> = blocks
-        .iter()
-        .map(|block| match block {
-            Block::Paragraph(parts) => spans(parts),
-            Block::Code(code) => {
-                format!("<span font_family=\"{MONOSPACE}\" {shaded}>{}</span>", pieces.escaped(code))
+            if let Some(link) = &span.link {
+                tags.push((format!("<a href=\"{}\">", glib::markup_escape_text(link)), "</a>".into()));
             }
-            Block::Quote(parts) => {
-                let bar = "<span fgalpha=\"40%\">▎</span> ";
-                format!("<span fgalpha=\"75%\">{bar}{}</span>", spans(parts).replace('\n', &format!("\n{bar}")))
+            for (open, _) in &tags {
+                self.tag(open);
             }
-            Block::Item { marker, indent, spans: parts } => {
-                format!("{}<span fgalpha=\"75%\">{marker}</span> {}", "    ".repeat(usize::from(*indent)), spans(parts))
+            let start = self.length;
+            self.text(&span.text);
+            if let Some(emoji) = &span.emoji {
+                self.emojis.push((start..self.length, emoji.clone()));
             }
-        })
-        .collect();
-    Some(lines.join("\n"))
-}
-
-/// One to three emoji and nothing else.
-fn few_emoji(text: &str) -> bool {
-    const PICTURE: char = '\u{FE0F}';
-    const JOINER: char = '\u{200D}';
-    let flag = |letter: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&letter);
-    let extends = |letter: char| {
-        letter == PICTURE
-            // Skin tones, and the marks that make up England's flag.
-            || ('\u{1F3FB}'..='\u{1F3FF}').contains(&letter)
-            || ('\u{E0020}'..='\u{E007F}').contains(&letter)
-    };
-    // The longest there are take a dozen.
-    if text.chars().take(64).count() == 64 {
-        return false;
-    }
-    let mut letters = text.chars().filter(|letter| !letter.is_whitespace()).peekable();
-    let mut count = 0;
-    while let Some(first) = letters.next() {
-        count += 1;
-        if count > 3 {
-            return false;
-        }
-        if flag(first) {
-            if !letters.next_if(|letter| flag(*letter)).is_some() {
-                return false;
+            for (_, close) in tags.iter().rev() {
+                self.tag(close);
             }
-            continue;
-        }
-        if matches!(first, '0'..='9' | '#' | '*') {
-            // In a box, like 1️⃣.
-            if letters.next_if_eq(&PICTURE).is_none() || letters.next_if_eq(&'\u{20E3}').is_none() {
-                return false;
-            }
-            continue;
-        }
-        if !(is_emoji(first) || (first >= '\u{2000}' && letters.peek() == Some(&PICTURE))) {
-            return false;
-        }
-        while letters.next_if(|letter| extends(*letter)).is_some() {}
-        while letters.next_if_eq(&JOINER).is_some() {
-            letters.next();
-            while letters.next_if(|letter| extends(*letter)).is_some() {}
         }
     }
-    count > 0
-}
-
-/// Shown as a picture on its own, rather than only with a mark after it.
-fn is_emoji(letter: char) -> bool {
-    matches!(letter,
-        '\u{1F300}'..='\u{1F64F}' | '\u{1F680}'..='\u{1F6FC}' | '\u{1F7E0}'..='\u{1F7F0}' | '\u{1F90C}'..='\u{1FAFF}'
-        | '\u{1F004}' | '\u{1F0CF}' | '\u{1F18E}' | '\u{1F191}'..='\u{1F19A}' | '\u{231A}' | '\u{231B}'
-        | '\u{23E9}'..='\u{23EC}' | '\u{23F0}' | '\u{23F3}' | '\u{2614}' | '\u{2615}' | '\u{2648}'..='\u{2653}'
-        | '\u{267F}' | '\u{2693}' | '\u{26A1}' | '\u{26AA}' | '\u{26AB}' | '\u{26BD}' | '\u{26BE}' | '\u{26C4}'
-        | '\u{26C5}' | '\u{26CE}' | '\u{26D4}' | '\u{26EA}' | '\u{26F2}' | '\u{26F3}' | '\u{26F5}' | '\u{26FA}'
-        | '\u{26FD}' | '\u{2705}' | '\u{270A}' | '\u{270B}' | '\u{2728}' | '\u{274C}' | '\u{274E}'
-        | '\u{2753}'..='\u{2755}' | '\u{2757}' | '\u{2795}'..='\u{2797}' | '\u{27B0}' | '\u{27BF}' | '\u{2B1B}'
-        | '\u{2B1C}' | '\u{2B50}' | '\u{2B55}')
 }
 
 /// The username someone is writing after an `@`, up to the cursor: what to
@@ -206,25 +225,20 @@ pub fn mention_before(text: &str) -> Option<&str> {
     (begins && written.chars().all(name)).then_some(written)
 }
 
-/// The name of an emoji someone is writing after a `:`, up to the cursor. Not
-/// after a letter or digit, as in "10:30" and "https:", nor just one letter,
-/// as in ":D".
-pub fn emoji_before(text: &str) -> Option<&str> {
-    let at = text.rfind(':')?;
-    let begins = text[..at].chars().next_back().is_none_or(|before| !before.is_alphanumeric() && before != ':');
-    let written = &text[at + 1..];
-    let name = |letter: char| letter.is_ascii_alphanumeric() || matches!(letter, '_' | '+' | '-');
-    (begins && written.len() > 1 && written.chars().all(name)).then_some(written)
-}
-
-/// The same once it's all there: ":fire:" at the end of `text`.
-pub fn emoji_written(text: &str) -> Option<&str> {
-    emoji_before(text.strip_suffix(':')?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What Pango makes of it.
+    fn shown(formatted: &Formatted) -> String {
+        let mut markup = formatted.markup.replace("</a>", "");
+        // Links are GTK's own addition to Pango's markup.
+        while let Some(opening) = markup.find("<a ") {
+            let closing = opening + markup[opening..].find('>').unwrap() + 1;
+            markup.replace_range(opening..closing, "");
+        }
+        gtk::pango::parse_markup(&markup, '\0').unwrap().1.into()
+    }
 
     #[test]
     fn a_long_paragraph_is_in_pieces() {
@@ -264,44 +278,58 @@ mod tests {
         let never = of(&("a".to_owned() + &"\u{301}".repeat(5000)));
         assert!(pieces(&never).iter().all(|piece| piece.chars().count() <= 2 * Pieces::LONGEST));
         // Across what's formatted, too.
-        let links = formatted(&"https://example.com/a ".repeat(500), &[]).unwrap();
+        let links = formatted(&"https://example.com/a ".repeat(500), &[], &[]).unwrap().markup;
         assert!(links.matches("size=").count() > 8, "{}", links.matches("size=").count());
 
         // Not in what's shorter.
         for text in ["a word ".repeat(70), "a line\n".repeat(1000)] {
             assert_eq!(of(&text), text);
         }
-        assert_eq!(formatted(&"a line\n".repeat(1000), &[]), None);
-        assert!(formatted(&"a word ".repeat(100), &[]).is_some());
+        assert!(formatted(&"a line\n".repeat(1000), &[], &[]).is_none());
+        assert!(formatted(&"a word ".repeat(100), &[], &[]).is_some());
     }
 
     #[test]
     fn formatted_text_is_valid_markup() {
-        assert_eq!(formatted("just text", &[]), None);
+        assert!(formatted("just text", &[], &[]).is_none());
         let text = "**bold <b>** _it_ ~~gone~~ `a&b` https://a.example/x_y @bob\n> quote\n> two\n  - item\n```\nfn x() -> &'a T {}\n```";
-        let markup = formatted(text, &["bob".into()]).unwrap();
-        assert!(markup.contains("weight=\"600\""), "{markup}");
-        // Links are GTK's own addition to Pango's markup.
-        let opening = markup.find("<a ").unwrap();
-        let closing = opening + markup[opening..].find('>').unwrap() + 1;
-        let markup = format!("{}{}", &markup[..opening], &markup[closing..]).replace("</a>", "");
-        let (_, shown, _) = gtk::pango::parse_markup(&markup, '\0').unwrap();
+        let formatted = formatted(text, &["bob".into()], &[]).unwrap();
+        assert!(formatted.markup.contains("weight=\"600\""), "{}", formatted.markup);
         assert_eq!(
-            shown,
+            shown(&formatted),
             "bold <b> it gone a&b https://a.example/x_y @bob\n▎ quote\n▎ two\n    • item\nfn x() -> &'a T {}"
         );
-        gtk::pango::parse_markup(&formatted("👍🏽", &[]).unwrap(), '\0').unwrap();
     }
 
     #[test]
     fn a_few_emoji_are_shown_big() {
-        for text in ["👍", "👍🏽 🎉", "❤️", "👨‍👩‍👧‍👦🏳️‍🌈🇳🇱", "1️⃣", "🥳 "]
-        {
-            assert!(few_emoji(text), "{text}");
-        }
-        for text in ["", " ", "1", "123", "ok 👍", "👍👍👍👍", "©", "🇳", "é", "→"] {
-            assert!(!few_emoji(text), "{text}");
-        }
+        let big = formatted(" 👍🏽 ", &[], &[]).unwrap();
+        assert!(big.big);
+        assert_eq!(shown(&big), "👍🏽");
+        assert!(formatted("👍 ok", &[], &[]).is_none());
+    }
+
+    #[test]
+    fn pictures_go_where_the_names_are() {
+        let emojis = [CustomEmoji::called("toast".into(), "01"), CustomEmoji::called("crab".into(), "02")];
+        let there = |text: &str| {
+            let formatted = formatted(text, &["bob".into()], &emojis).unwrap();
+            let shown = shown(&formatted);
+            let names = formatted.emojis.iter().map(|(place, id)| (shown[place.clone()].to_owned(), id.clone()));
+            (names.collect::<Vec<_>>(), formatted.big)
+        };
+        let (toast, crab) = ((":toast:".to_owned(), "01".to_owned()), (":crab:".to_owned(), "02".to_owned()));
+        assert_eq!(there(" :toast: :crab:"), (vec![toast.clone(), crab.clone()], true));
+        assert_eq!(there("so <b>, **é :crab:** & @bob :toast:"), (vec![crab.clone(), toast.clone()], false));
+        assert_eq!(
+            there(
+                "> one\n> **two\n> :toast:** x\n1. a\n   - :crab: https://a.example/?a&b :toast:\n```\n&\n```\n:crab:"
+            ),
+            (vec![toast.clone(), crab.clone(), toast.clone(), crab.clone()], false)
+        );
+        // Not in code.
+        assert_eq!(there("`:toast:` :crab:"), (vec![crab], false));
+        assert!(formatted("no :cat: here", &[], &emojis).is_none());
     }
 
     #[test]
@@ -311,18 +339,5 @@ mod tests {
         assert_eq!(mention_before("hi @carol "), None);
         assert_eq!(mention_before("mail me@home"), None);
         assert_eq!(mention_before("nobody"), None);
-    }
-
-    #[test]
-    fn emoji_are_offered_while_writing_their_names() {
-        assert_eq!(emoji_before("nice :fi"), Some("fi"));
-        assert_eq!(emoji_before(":+1"), Some("+1"));
-        assert_eq!(emoji_before("🎉:ta"), Some("ta"));
-        for text in [":", ":D", "at 10:30", "https://a", "::ab", "so: this", ":fi re", "nothing"] {
-            assert_eq!(emoji_before(text), None, "{text}");
-        }
-        assert_eq!(emoji_written("nice :fire:"), Some("fire"));
-        assert_eq!(emoji_written("nice :fire"), None);
-        assert_eq!(emoji_written("10:30:"), None);
     }
 }

@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     Client,
     error::{Error, Result},
+    own::{self, KnownRow, OwnRow},
     payload::serde_bytes_compat,
     seal,
     todo::{self, Task},
@@ -60,6 +61,11 @@ pub(crate) struct History {
     /// histories: those up to 0.2.48 don't.
     #[serde(default)]
     readers: Vec<String>,
+    /// Emoji that people made, and which are the account's own.
+    #[serde(default)]
+    emojis: Vec<KnownRow>,
+    #[serde(default)]
+    own_emojis: Vec<OwnRow>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -117,6 +123,9 @@ struct ReactionRow {
     user_id: String,
     emoji: String,
     at: i64,
+    /// See the column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -213,6 +222,10 @@ impl History {
         items.extend(self.read_marks.iter().map(|mark| digest((4, &mark.group_id, &mark.user_id, mark.until))));
         items.extend(self.pictures.iter().map(|picture| digest((5, &picture.user_id, picture.changed_at))));
         items.extend(self.readers.iter().map(|device| digest((6, device))));
+        items.extend(self.own_emojis.iter().map(|own| digest((7, &own.id, &own.name, own.changed_at, own.removed))));
+        items.extend(self.reactions.iter().filter(|reaction| reaction.custom.is_some()).map(|reaction| {
+            digest((8, &reaction.group_id, &reaction.message_id, &reaction.user_id, &reaction.custom))
+        }));
         items.sort_unstable();
         Sha256::digest(items.concat()).to_vec()
     }
@@ -443,15 +456,23 @@ fn store_reactions(transaction: &Transaction, reactions: &[ReactionRow]) -> Resu
     // here is still there, empty, and stays that way unless they reacted
     // again later.
     let mut insert = transaction.prepare_cached(
-        "INSERT INTO reactions (group_id, message_id, user_id, emoji, at)
-         SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS
+        "INSERT INTO reactions (group_id, message_id, user_id, emoji, at, custom)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS
              (SELECT 1 FROM messages WHERE group_id = ?1 AND id = ?2 AND deleted = 0)
-         ON CONFLICT (group_id, message_id, user_id) DO UPDATE SET emoji = excluded.emoji, at = excluded.at
+         ON CONFLICT (group_id, message_id, user_id) DO UPDATE SET
+             emoji = excluded.emoji, at = excluded.at, custom = excluded.custom
          WHERE excluded.at > at",
     )?;
     for reaction in reactions {
         let place = places.find(transaction, &reaction.group_id)?;
-        insert.execute(params![place.group_id, reaction.message_id, reaction.user_id, reaction.emoji, reaction.at])?;
+        insert.execute(params![
+            place.group_id,
+            reaction.message_id,
+            reaction.user_id,
+            reaction.emoji,
+            reaction.at,
+            reaction.custom
+        ])?;
     }
     Ok(())
 }
@@ -602,13 +623,14 @@ impl Client {
             }
         }
         let (reactions, taken_back) =
-            rows(&self.db(), "SELECT group_id, message_id, user_id, emoji, at FROM reactions", |row| {
+            rows(&self.db(), "SELECT group_id, message_id, user_id, emoji, at, custom FROM reactions", |row| {
                 Ok(ReactionRow {
                     group_id: row.get(0)?,
                     message_id: row.get(1)?,
                     user_id: row.get(2)?,
                     emoji: row.get(3)?,
                     at: row.get(4)?,
+                    custom: row.get(5)?,
                 })
             })?
             .into_iter()
@@ -639,6 +661,7 @@ impl Client {
         readers.push(self.account().device_id.clone());
         readers.sort();
         readers.dedup();
+        let (emojis, own_emojis) = own::pack(&self.db())?;
         Ok(History {
             version: VERSION,
             exported_at: crate::now_ms(),
@@ -650,6 +673,8 @@ impl Client {
             read_marks,
             pictures,
             readers,
+            emojis,
+            own_emojis,
         })
     }
 
@@ -673,6 +698,14 @@ impl Client {
             store(&|transaction| store_reactions(transaction, reactions))?;
         }
         store(&|transaction| store_read_marks(transaction, history, &self.account().user_id))?;
+        let own_changed = std::cell::Cell::new(false);
+        store(&|transaction| {
+            own_changed.set(own::unpack(transaction, &history.emojis, &history.own_emojis)?);
+            Ok(())
+        })?;
+        if own_changed.get() {
+            self.emit(Event::OwnEmojisChanged);
+        }
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
@@ -707,6 +740,8 @@ mod tests {
             read_marks: Vec::new(),
             pictures: Vec::new(),
             readers: vec!["laptop".into()],
+            emojis: Vec::new(),
+            own_emojis: Vec::new(),
         }
     }
 

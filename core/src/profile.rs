@@ -137,7 +137,9 @@ impl Client {
         let Some(Profile { changed_at, picture: Some(picture) }) = profile_of(&self.db(), user_id)? else {
             return Ok(());
         };
-        let ciphertext = self.api().download(&format!("/v1/blobs/{}", picture.blob_id)).await?;
+        // It's a little longer there than the picture itself.
+        let path = format!("/v1/blobs/{}", picture.blob_id);
+        let ciphertext = self.api().download_at_most(&path, MAX_PICTURE_BYTES + 1024).await?;
         let image = seal::decrypt_attachment(&ciphertext, &picture.key, &picture.sha256)?;
         if image.len() > MAX_PICTURE_BYTES {
             return Err(Error::Invalid("the picture is too big".into()));

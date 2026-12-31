@@ -21,7 +21,9 @@ use crate::{
     call::{self, CallPage, Calls},
     clock,
     conversation::{ConversationView, Draft},
-    default_server, dialogs, files,
+    default_server, dialogs,
+    emojis::Emojis,
+    files,
     home::Home,
     keystore,
     look::{self, Hue, Leaving, Pages, Turn},
@@ -338,6 +340,7 @@ pub struct Ui {
     /// How many conversations were opened so far.
     pub views_made: Cell<usize>,
     clock_banner: adw::Banner,
+    pub emojis: Emojis,
     pub updates: Updates,
     /// Do Not Disturb: how to turn it on, or off again.
     quiet_menu: gio::Menu,
@@ -663,6 +666,7 @@ impl Ui {
             over,
             views_made: Cell::default(),
             clock_banner,
+            emojis: Emojis::default(),
             updates,
             quiet_menu,
             quiet_button,
@@ -947,6 +951,7 @@ impl Ui {
             client.spawn_stream()
         };
         self.window.connect_destroy(move |_| stream.abort());
+        self.read_emojis();
         glib::spawn_future_local(clone!(
             #[weak(rename_to = ui)]
             self,
@@ -1039,7 +1044,18 @@ impl Ui {
             Event::PictureChanged { id } => {
                 self.picture_changed(&id);
             }
+            Event::EmojiChanged { id } => self.emojis.changed(&self.client, &id),
+            Event::OwnEmojisChanged => self.read_emojis(),
         }
+    }
+
+    /// This account's own.
+    fn read_emojis(self: &Rc<Self>) {
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            async move { ui.emojis.read_own(ui.client.clone()).await }
+        ));
     }
 
     /// The window is as narrow as a phone: the list, or one chat.

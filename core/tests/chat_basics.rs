@@ -38,7 +38,8 @@ async fn reactions_replies_and_read_receipts() {
     ben.react(&dm, &hello.id, Some("👍")).await.unwrap();
     ana.sync().await.unwrap();
     let reactions = |client: &Client| client.messages(&dm, None, 10).unwrap()[0].reactions.clone();
-    let one = |name: &str, mine| [Reaction { emoji: "👍".into(), count: 1, names: vec![name.into()], mine }];
+    let one =
+        |name: &str, mine| [Reaction { emoji: "👍".into(), custom: None, count: 1, names: vec![name.into()], mine }];
     assert_eq!(reactions(&ana), one("ben", false));
     assert_eq!(reactions(&ben), one("You", true));
     ana.react(&dm, &hello.id, Some("👍")).await.unwrap();
