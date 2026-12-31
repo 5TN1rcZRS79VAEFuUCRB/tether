@@ -167,7 +167,9 @@ final class RowsTests: XCTestCase {
                 }
                 if let before {
                     XCTAssertEqual(line.aside, before.aside, accuracy: 0.3, "\(number) \(y)")
-                    for (one, other) in zip(line.colour.components ?? [], before.colour.components ?? []) {
+                    // What says that this is new is in your colour, and lies over where the line changes to that.
+                    let hidden = rows[number].new && y == Strand.dayAt
+                    for (one, other) in zip(line.colour.components ?? [], before.colour.components ?? []) where !hidden {
                         XCTAssertEqual(one, other, accuracy: 0.03, "\(number) \(y)")
                     }
                 }

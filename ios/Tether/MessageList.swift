@@ -384,12 +384,17 @@ final class RowsView: UIScrollView {
     private func glide(_ now: CFTimeInterval) {
         guard let hops = place?.hops else { return }
         hops.rows = content
+        var setsOut = false
         for id in hops.waiting {
             guard let host = hosts[id] else { continue }
             UIView.performWithoutAnimation { host.layoutIfNeeded() }
             hops.ready(id)
+            setsOut = true
         }
-        guard scrolling.land() else { return hops.follow() }
+        guard scrolling.land() else {
+            // The first ones in a chat are at their place at once. Their words still have their way before them.
+            return setsOut ? Pace.along.animate { hops.follow() } : hops.follow()
+        }
         glides = now + Hops.long
         movedAt = glides
         Pace.along.animate { [self] in

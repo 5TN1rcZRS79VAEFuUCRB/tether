@@ -567,13 +567,14 @@ struct ChatView: View {
             }
         }
         place.expect()
+        let begins = messages.isEmpty
         let (messages, coming) = (messages + new, coming + new)
         let rows = shownMessages(messages, newFrom: nil, all: messages.count - coming.count < Int(asked)).bending(like: rows)
         // One change: if any of it came without easing in, nothing would.
         withAnimation(.snappy(duration: 0.25)) {
             flying[row] = flies
             (self.messages, self.coming, self.rows) = (messages, coming, rows)
-            (newFrom, fresh) = (nil, Fresh(id: row, typed: rows.last?.marked == true ? [] : typing))
+            (newFrom, fresh) = (nil, Fresh(id: row, typed: rows.last?.marked == true ? [] : typing, begins: begins))
         }
         return new.map(\.id)
     }
@@ -774,7 +775,9 @@ struct ChatView: View {
             }
             let coming = coming.filter { there[$0.id] == nil }
             let all = loaded.1 + coming
-            let arrived = !messages.isEmpty && all.last?.id != messages.last?.id
+            // A chat that's just being filled with what was said earlier is just there.
+            let begins = messages.isEmpty && all.count == 1
+            let arrived = all.last?.id != messages.last?.id && (!messages.isEmpty || begins && conversation != nil)
             let newFrom = arrived && all.last?.outgoing == true ? nil : newFrom
             let rows = shownMessages(all, newFrom: newFrom, all: loaded.1.count < Int(most)).bending(like: self.rows)
             if conversation != loaded.0 || messages != all || self.rows != rows || asked != most || self.coming.count != coming.count {
@@ -784,7 +787,7 @@ struct ChatView: View {
                     if arrived, let last = rows.last, !self.rows.contains(where: { $0.id == last.id }) {
                         fresh = Fresh(
                             id: last.id, typed: last.marked ? [] : typing,
-                            turns: !last.marked && typing == [last.message.senderUsername]
+                            turns: !last.marked && typing == [last.message.senderUsername], begins: begins
                         )
                     }
                     (conversation, messages, asked, self.coming) = (loaded.0, all, most, coming)
@@ -1145,6 +1148,8 @@ struct Fresh: Equatable {
     var typed: [String] = []
     /// It's what was being typed: that turns into it.
     var turns = false
+    /// The chat begins with it. So there's no line yet that it comes to, either.
+    var begins = false
 }
 
 /// What comes along with a message that has only just come isn't suddenly there, either.
@@ -1291,6 +1296,7 @@ struct MessageRow: View {
         StrandPiece(
             tie: shown.tie, hue: hue, next: shown.next(mine), from: from, start: half > 0 ? from + half + 1 : from, fresh: fresh != nil
         )
+        .modifier(Appears(slowly: fresh?.begins == true))
     }
 
     private var said: some View {
@@ -1304,7 +1310,10 @@ struct MessageRow: View {
                         .offset(y: small ? Strand.end / 2 - Strand.faceAt : 0)
                         .opacity(comes && !small ? 0 : 1)
                         // The line doesn't have a hole in it meanwhile.
-                        .background { StrandBehind(hue: hue).opacity(comes ? 1 : 0).animation(.linear(duration: 0.1).delay(0.3), value: came) }
+                        .background {
+                            StrandBehind(hue: hue).opacity(comes && fresh?.begins != true ? 1 : 0)
+                                .animation(.linear(duration: 0.1).delay(0.3), value: came)
+                        }
                         .padding(.top, 3)
                 } else {
                     Color.clear.frame(height: 1)

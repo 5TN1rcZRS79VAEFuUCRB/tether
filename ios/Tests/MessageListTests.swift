@@ -265,6 +265,23 @@ final class MessageListTests: XCTestCase {
         XCTAssertLessThan(eyes.hole, 4, eyes.worst)
     }
 
+    /// Those in an empty chat as well, where nothing has to make room for them.
+    func testTheFirstWordsFlyToTheirPlace() async throws {
+        let chat = try show(Chat([]))
+        await wait(0.4)
+        let (id, eyes) = (write(in: chat), try XCTUnwrap(eyes))
+        var ways: [CGRect] = []
+        eyes.each = { _ in eyes.find("copy of \(id)").map { ways.append($0) } }
+        await wait(1)
+        let (first, last, row) = (try XCTUnwrap(ways.first), try XCTUnwrap(ways.last), try XCTUnwrap(eyes.find(id)))
+        XCTAssertEqual(first.minX, Self.written.x, accuracy: 8)
+        XCTAssertEqual(first.minY, Self.written.y, accuracy: 12)
+        XCTAssertGreaterThan(ways.count, 10)
+        XCTAssertEqual(last.minX, 56, accuracy: 1)
+        XCTAssertEqual(last.minY, row.minY, accuracy: 1)
+        XCTAssertFalse(chat.rows.contains { $0.flies })
+    }
+
     /// Pictures grow out of where they were picked, one beside the other, and what's further on is cut off there.
     func testPicturesFlyToTheirPlace() async throws {
         let chat = try show(Chat(rows(60)))
@@ -276,10 +293,13 @@ final class MessageListTests: XCTestCase {
         let id = send(.pictures, in: chat) { hops, id in
             hops.add((0..<2).map { Hops.Picture(number: $0, image: images[$0], video: false, spot: spots[$0]) }, of: id)
         }
-        var ways: [[CGRect]] = [[], []], cuts: [CGRect] = [], shown: [Double] = []
+        var ways: [[CGRect]] = [[], []], cuts: [CGRect] = [], shown: [Double] = [], holder: UIView?
         eyes.each = { _ in
             let views = images.map(eyes.find)
             guard let first = views[0], let last = views[1] else { return }
+            // Put elsewhere just now: that isn't on the screen yet.
+            defer { holder = first.superview?.superview }
+            guard holder == nil || holder === first.superview?.superview else { return }
             for (number, view) in [first, last].enumerated() { eyes.rect(view).map { ways[number].append($0) } }
             first.superview.flatMap(eyes.rect).map { cuts.append($0) }
             shown.append(eyes.shows(first) + eyes.shows("words of \(id)"))
