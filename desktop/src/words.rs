@@ -1,7 +1,9 @@
 //! A message's words as the conversation shows them: formatted, with links
 //! and mentions, or big when they're only a few emoji.
 
-use gtk::glib;
+use std::cell::Cell;
+
+use gtk::glib::{self, Unichar};
 use tether_core::markup::{Block, Span};
 
 use crate::look;
@@ -9,6 +11,70 @@ use crate::look;
 /// What code is written in. Windows' own answer to "monospace" is the thin
 /// Courier New.
 const MONOSPACE: &str = if cfg!(windows) { "Consolas" } else { "monospace" };
+
+/// Whether something new begins with this letter. Many a sign is several
+/// characters: an emoji, or a letter with what stands above it.
+fn begins(before: &str, letter: char) -> bool {
+    let last = before.chars().next_back().unwrap_or(' ');
+    let flag = |letter: &char| matches!(letter, '\u{1F1E6}'..='\u{1F1FF}');
+    !(letter.is_mark()
+        || letter.is_zero_width()
+        || last == '\u{200D}'
+        // What joins two letters, in Hindi for instance.
+        || last.combining_class() == 9
+        // A flag is two.
+        || flag(&letter) && before.chars().rev().take_while(flag).count() % 2 == 1
+        || matches!(letter, '\u{E33}' | '\u{EB3}' | '\u{1F3FB}'..='\u{1F3FF}'))
+}
+
+/// Where a line ends within a word, Pango often starts over with all that's
+/// left of the paragraph, so a long one can take it minutes. It never looks
+/// further than to where the text changes, though, and saying that the size is
+/// what it is anyway counts as a change: every other piece of a long
+/// paragraph says so.
+#[derive(Default)]
+struct Pieces {
+    /// How much of this piece there is, in letters, and whether it says so.
+    letters: Cell<usize>,
+    says: Cell<bool>,
+}
+
+impl Pieces {
+    /// So many letters are one, or some more if there's no blank to end it at.
+    const LONG: usize = 500;
+    const LONGEST: usize = 600;
+
+    /// Whether there's anything to cut up. Nearly no message is that long.
+    fn wanted(text: &str) -> bool {
+        text.split('\n').any(|line| line.len() > Self::LONGEST)
+    }
+
+    /// The next of the text, as markup.
+    fn escaped(&self, text: &str) -> String {
+        let mut markup = String::new();
+        let mut push = |piece: &str| {
+            let piece = glib::markup_escape_text(piece);
+            if self.says.get() { markup += &format!("<span size=\"100%\">{piece}</span>") } else { markup += &piece }
+        };
+        let (mut from, mut before) = (0, ' ');
+        for (at, letter) in text.char_indices() {
+            let letters = self.letters.get();
+            let ends = letters >= Self::LONG && before.is_whitespace()
+                || letters >= Self::LONGEST && begins(&text[..at], letter)
+                || letters >= 2 * Self::LONGEST;
+            if letter == '\n' || ends {
+                push(&text[from..at]);
+                from = at;
+                self.says.set(letter != '\n' && !self.says.get());
+                self.letters.set(0);
+            }
+            self.letters.update(|letters| letters + 1);
+            before = letter;
+        }
+        push(&text[from..]);
+        markup
+    }
+}
 
 /// The text as markup, formatted (see the core's `markup`) with its links
 /// clickable and mentions of `people` marked, unless it's plain. One label
@@ -20,14 +86,16 @@ pub fn formatted(text: &str, people: &[String]) -> Option<String> {
     let blocks = tether_core::markup::format_for(text, people);
     if let [Block::Paragraph(spans)] = blocks.as_slice()
         && spans.iter().all(|span| Span { text: String::new(), ..span.clone() } == Span::default())
+        && !Pieces::wanted(text)
     {
         return None;
     }
+    let pieces = Pieces::default();
     let shaded = format!("bgcolor=\"{}\"", look::hex(look::Shade::Higher.rgba()));
     let spans = |spans: &[Span]| {
         let mut markup = String::new();
         for span in spans {
-            let mut piece = glib::markup_escape_text(&span.text).to_string();
+            let mut piece = pieces.escaped(&span.text);
             if let Some(link) = &span.link {
                 piece = format!("<a href=\"{}\">{piece}</a>", glib::markup_escape_text(link));
             }
@@ -54,7 +122,7 @@ pub fn formatted(text: &str, people: &[String]) -> Option<String> {
         .map(|block| match block {
             Block::Paragraph(parts) => spans(parts),
             Block::Code(code) => {
-                format!("<span font_family=\"{MONOSPACE}\" {shaded}>{}</span>", glib::markup_escape_text(code))
+                format!("<span font_family=\"{MONOSPACE}\" {shaded}>{}</span>", pieces.escaped(code))
             }
             Block::Quote(parts) => {
                 let bar = "<span fgalpha=\"40%\">▎</span> ";
@@ -157,6 +225,55 @@ pub fn emoji_written(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_paragraph_is_in_pieces() {
+        let shown = |markup: &str| gtk::pango::parse_markup(markup, '\0').unwrap().1;
+        let of = |text: &str| Pieces::default().escaped(text);
+        let pieces = |markup: &str| -> Vec<String> {
+            let pieces = markup.split("<span size=\"100%\">").flat_map(|piece| piece.split("</span>"));
+            pieces.map(|piece| shown(piece).into()).collect()
+        };
+        for text in [
+            "aB<".repeat(5000),
+            "a word ".repeat(2000),
+            "漢字".repeat(2000),
+            "﷽".repeat(2000),
+            "a ".repeat(400) + &"b".repeat(5000),
+        ] {
+            let markup = of(&(text.clone() + "\n" + &text));
+            assert_eq!(shown(&markup), text.clone() + "\n" + &text);
+            // None is longer, and only every other one says so.
+            assert!(!markup.contains("</span><span"), "{text:.9}");
+            for piece in pieces(&markup) {
+                assert!(piece.split('\n').all(|piece| piece.chars().count() <= Pieces::LONGEST));
+            }
+        }
+        // What's several characters stays whole: an emoji, or a letter with
+        // what stands above it. Unless it never ends.
+        for whole in ["👨‍👩‍👧", "👍🏽", "❤️", "🇩🇪", "e\u{301}", "स्की", "น้ำ"] {
+            // Wherever a piece would end.
+            for more in 1..8 {
+                for piece in pieces(&of(&("a".repeat(more) + &whole.repeat(1000)))) {
+                    let piece = piece.trim_start_matches('a');
+                    assert!(piece.chars().count() < 2 * Pieces::LONGEST);
+                    assert_eq!(piece, whole.repeat(piece.len() / whole.len()));
+                }
+            }
+        }
+        let never = of(&("a".to_owned() + &"\u{301}".repeat(5000)));
+        assert!(pieces(&never).iter().all(|piece| piece.chars().count() <= 2 * Pieces::LONGEST));
+        // Across what's formatted, too.
+        let links = formatted(&"https://example.com/a ".repeat(500), &[]).unwrap();
+        assert!(links.matches("size=").count() > 8, "{}", links.matches("size=").count());
+
+        // Not in what's shorter.
+        for text in ["a word ".repeat(70), "a line\n".repeat(1000)] {
+            assert_eq!(of(&text), text);
+        }
+        assert_eq!(formatted(&"a line\n".repeat(1000), &[]), None);
+        assert!(formatted(&"a word ".repeat(100), &[]).is_some());
+    }
 
     #[test]
     fn formatted_text_is_valid_markup() {
