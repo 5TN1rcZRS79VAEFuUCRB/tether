@@ -35,8 +35,8 @@ final class RowsTests: XCTestCase {
         var last = message(1, .attachment(attachment: picture(0)))
         // Its sender's clock is an hour ahead.
         last.receivedAt = Int64(Date.now.timeIntervalSince1970 * 1000) + 3_600_000
-        let said = Message(saying: "hi", in: "chat", by: me, after: last, answering: last)
-        let another = Message(saying: "hi", in: "chat", by: me, after: said, answering: nil)
+        let said = Message(saying: "hi :toast:", [toast], in: "chat", by: me, after: last, answering: last)
+        let another = Message(saying: "hi", [], in: "chat", by: me, after: said, answering: nil)
         for message in [said, another] {
             XCTAssertEqual(message.id.count, 32)
             XCTAssert(message.id.allSatisfy { "0123456789abcdef".contains($0) }, message.id)
@@ -46,17 +46,17 @@ final class RowsTests: XCTestCase {
         XCTAssertNotEqual(said.id, another.id)
         XCTAssertGreaterThan(said.receivedAt, last.receivedAt)
         XCTAssertGreaterThan(another.receivedAt, said.receivedAt)
-        XCTAssertEqual(said.body, .text(text: "hi", replyTo: "1"))
-        XCTAssertEqual(another.body, .text(text: "hi", replyTo: nil))
+        XCTAssertEqual(said.body, .text(text: "hi :toast:", replyTo: "1", emojis: [toast]))
+        XCTAssertEqual(another.body, .text(text: "hi", replyTo: nil, emojis: []))
         XCTAssertNil(another.reply)
 
         let quote = try XCTUnwrap(said.reply)
         XCTAssertEqual(quote.messageId, "1")
         XCTAssertEqual(quote.senderUsername, "bob")
         XCTAssertEqual(quote.picture, picture(0))
-        let own = try XCTUnwrap(Message(saying: "hi", in: "chat", by: me, after: said, answering: said).reply)
+        let own = try XCTUnwrap(Message(saying: "hi", [], in: "chat", by: me, after: said, answering: said).reply)
         XCTAssertEqual(own.senderUsername, "You")
-        XCTAssertEqual(own.preview, "hi")
+        XCTAssertEqual(own.preview, "hi :toast:")
         XCTAssertNil(own.picture)
     }
 
@@ -71,7 +71,7 @@ final class RowsTests: XCTestCase {
         ]
         defer { for one in picked { one.file.delete() } }
         func messages(_ files: ArraySlice<Picks.Ready>, _ text: String) -> [Message] {
-            Going(text: text, answered: self.text(1), files: files.map { ($0, nil) }, start: Hops.Start(at: .zero))
+            Going(text: text, emojis: [toast], answered: self.text(1), files: files.map { ($0, nil) }, start: Hops.Start(at: .zero))
                 .messages(in: "chat", by: me, after: self.text(1))
         }
         func files(_ messages: [Message]) -> [Attachment] {
@@ -89,6 +89,7 @@ final class RowsTests: XCTestCase {
         XCTAssertEqual(all.map { $0.reply?.messageId }, ["1", nil, nil])
         let made = files(all)
         XCTAssertEqual(made.map(\.caption), [nil, nil, "look"])
+        XCTAssertEqual(made.map(\.emojis), [[], [], [toast]])
         XCTAssertEqual(made.map(\.name), ["Photo.jpg", "Pasted text.txt", "Photo.jpg"])
         XCTAssertEqual(made.map(\.size)[1], 5)
         XCTAssertEqual(made.map(\.width), [UInt32(40 * photo.scale), nil, UInt32(40 * photo.scale)])
@@ -107,7 +108,7 @@ final class RowsTests: XCTestCase {
         let long = String(repeating: "word ", count: 13_000)
         XCTAssertEqual(files(messages(picked[..<1], long)).map(\.caption), [nil])
         XCTAssertEqual(messages([], long), [])
-        XCTAssertEqual(messages([], "hi").map(\.body), [.text(text: "hi", replyTo: "1")])
+        XCTAssertEqual(messages([], "hi").map(\.body), [.text(text: "hi", replyTo: "1", emojis: [toast])])
 
         // The picture that's there doesn't go when the file is another one.
         Thumbnails.keep(photo, for: made[0])
@@ -218,7 +219,9 @@ final class RowsTests: XCTestCase {
         XCTAssertEqual(try colours(), [mine, mine])
     }
 
-    private func text(_ number: Int) -> Message { message(number, .text(text: "hi", replyTo: nil)) }
+    private func text(_ number: Int) -> Message { message(number, .text(text: "hi", replyTo: nil, emojis: [])) }
+
+    private let toast = CustomEmoji(id: "1", name: "toast")
 
     private func message(_ number: Int, _ body: MessageBody) -> Message {
         let time = 1_700_000_000_000 + Int64(number) * 1000
@@ -232,7 +235,7 @@ final class RowsTests: XCTestCase {
     private func picture(_ place: Int) -> Attachment {
         Attachment(
             blobId: "", key: Data(), sha256: Data(), size: 1, mime: "image/jpeg", name: "Photo.jpg", caption: nil, voice: false,
-            durationMs: nil, loudness: Data(), width: 4, height: 3, album: Album(id: "trip", index: UInt32(place), count: 4)
+            durationMs: nil, loudness: Data(), width: 4, height: 3, album: Album(id: "trip", index: UInt32(place), count: 4), emojis: []
         )
     }
 }

@@ -135,7 +135,7 @@ struct ConversationsView: View {
         }
         coming = chat
         Task {
-            await openings.read(client, chat, wanted: message)
+            await openings.read(client, model.emojis, chat, wanted: message)
             // Another one was chosen meanwhile.
             guard coming == chat else { return }
             coming = nil

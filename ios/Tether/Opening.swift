@@ -47,14 +47,37 @@ struct Opening: Sendable {
         return many
     }
 
-    /// Pictures that show at once, or nearly.
-    var pictures: [Attachment] {
+    /// What shows at once, or nearly.
+    private var near: [Message] {
         let at = opensAt.row.flatMap { row in rows.firstIndex { $0.id == row } }
         let near = at.map { rows[max(0, $0 - 3) ..< min(rows.count, $0 + 7)] } ?? rows.suffix(9)
-        return near.flatMap { $0.album ?? [$0.message] }.compactMap {
+        return near.flatMap { $0.album ?? [$0.message] }
+    }
+
+    /// The pictures of that,
+    var pictures: [Attachment] {
+        near.compactMap {
             guard case .attachment(let attachment) = $0.body, attachment.viewable else { return nil }
             return attachment
         }
+    }
+
+    /// and the emojis that somebody made: how large they are there, by their ids. (With letters of that size.)
+    func emojis(letters: CGFloat) -> [String: CGFloat] {
+        var sides: [String: CGFloat] = [:]
+        func wants(_ those: [CustomEmoji], _ letters: CGFloat) {
+            for emoji in those { sides[emoji.id] = max(sides[emoji.id] ?? 0, EmojiLook.large * letters) }
+        }
+        for message in near {
+            switch message.body {
+            case .text(let text, _, let emojis): wants(emojis, !emojis.isEmpty && fewEmoji(text: text, emojis: emojis) ? Words.emoji : letters)
+            case .attachment(let attachment): wants(attachment.emojis, letters)
+            default: break
+            }
+            // They're a bit smaller than that.
+            wants(message.reactions.compactMap(\.custom), letters)
+        }
+        return sides
     }
 }
 
@@ -65,7 +88,7 @@ final class Openings {
     static let longest = 0.15
     private var ready: (id: String, opening: Opening)?
 
-    func read(_ client: TetherClient, _ id: String, wanted: String?) async {
+    func read(_ client: TetherClient, _ emojis: Emojis, _ id: String, wanted: String?) async {
         let began = ContinuousClock.now
         ready = nil
         let opening = await Notice.within(seconds: Self.longest) { try? await offMain { try Opening.read(client, id, wanted: wanted) } }
@@ -73,7 +96,13 @@ final class Openings {
         ready = (id, opening)
         let left = Self.longest - (ContinuousClock.now - began) / .seconds(1)
         let pictures = opening.pictures.filter { Thumbnails.known($0) == nil }
-        if left > 0, !pictures.isEmpty { await Notice.within(seconds: left) { await Thumbnails.fetch(client, pictures) } }
+        let made = opening.emojis(letters: UIFontMetrics(forTextStyle: .body).scaledValue(for: 16))
+        guard left > 0, !(pictures.isEmpty && made.isEmpty) else { return }
+        await Notice.within(seconds: left) {
+            async let read: Void = emojis.look(up: made)
+            await Thumbnails.fetch(client, pictures)
+            await read
+        }
     }
 
     func of(_ id: String) -> Opening? { ready?.id == id ? ready?.opening : nil }

@@ -41,6 +41,10 @@ struct ChatView: View {
     /// Something that worked, for a moment.
     @State private var said: String?
     @State private var reactingTo: Message?
+    /// A new emoji, or a friend's under another name, where that's to be written, and what there's to say about it then.
+    @State private var making: Making?
+    @State private var maker: Writing?
+    @State private var made: String?
     @State private var selecting: Message?
     @State private var sharing: SharedFile?
     @State private var lastShared: SharedFile?
@@ -165,10 +169,16 @@ struct ChatView: View {
                 refresh()
             }
             .sheet(item: $reactingTo) { message in
-                let mine = message.reactions.first { $0.mine }?.emoji
+                let mine = message.reactions.first { $0.mine }?.sent
                 // Choosing your current reaction again takes it back.
-                ReactionPicker(mine: mine) { react(message, $0 == mine ? nil : $0) }
+                ReactionPicker(mine: mine) { react(message, $0.isSame(emoji: mine) ? nil : $0) }
             }
+            .sheet(item: $making, onDismiss: {
+                maker?.makes = false
+                maker?.focus()
+                if let made { said = made }
+                (maker, made) = (nil, nil)
+            }) { MakingEmoji($0) }
             .confirmationDialog(
                 deleting.count > 1 ? "Delete all \(deleting.count) for everyone?" : "Delete for everyone?",
                 isPresented: Binding { !deleting.isEmpty } set: { if !$0 { deleting = [] } },
@@ -208,8 +218,8 @@ struct ChatView: View {
                 .overlay(alignment: .bottomTrailing) { DownButton(messages: messages, place: place, changing: editing != nil) }
                 .overlay { if messages.isEmpty, conversation?.state == .active { hello } }
                 .saying($said)
-            // Down to the end of the screen, under the keyboard too.
-            bottomBar.background { Color.ground.ignoresSafeArea() }
+            // Down to the end of the screen, under the keyboard too. It has as much room as it wants, up to the head.
+            bottomBar.background { Color.ground.ignoresSafeArea() }.layoutPriority(1)
         }
         .overlay { HopsAir(hops: place.hops).allowsHitTesting(false).accessibilityHidden(true) }
         .background { Color.ground.ignoresSafeArea() }
@@ -407,7 +417,7 @@ struct ChatView: View {
             Composer(
                 client: client, id: id, to: conversation?.title,
                 people: conversation?.kind == .group ? conversation?.members ?? [] : [], begun: !messages.isEmpty, place: place,
-                replyingTo: $replyingTo, error: $error, onSay: say, onLost: lost
+                replyingTo: $replyingTo, error: $error, onSay: say, onLost: lost, onNew: make
             ) {
                 if let last = messages.last(where: \.editable) {
                     replyingTo = nil
@@ -426,6 +436,7 @@ struct ChatView: View {
         actions.quote = { quoted in Task { await show(quoted) } }
         actions.react = { react($0, $1) }
         actions.changes = { changed = $0 }
+        actions.new = make
         actions.save = { save($0, $1) }
         actions.cancel = { change(nil) }
         actions.act = { action, shown in
@@ -461,12 +472,34 @@ struct ChatView: View {
                 model.calls.start(conversation, callId: joins ? callId : nil, video: video && !(joins && conversation.kind == .group))
             }
         case .select: selecting = message
+        case .keep(let emoji): keep(emoji)
         case .report:
             if let person = try? client.person(userId: message.senderUserId) {
                 reporting = .init(person: person, message: message)
             }
         // About the whole album: the row's caller handles them.
         case .save, .share, .forward, .delete, .resend, .discard: break
+        }
+    }
+
+    /// A new emoji: it comes in place of what's written there of its name.
+    private func make(for writing: Writing) {
+        writing.makes = true
+        maker = writing
+        making = Making(about: .new(writing.named ?? "")) { writing.finishEmoji(":\($0):") }
+    }
+
+    /// A friend's becomes one of yours. If you have one of that name, it needs another.
+    private func keep(_ emoji: CustomEmoji) {
+        if model.emojis.own.contains(where: { $0.name == emoji.name }) {
+            making = Making(about: .theirs(emoji)) { made = "Saved as :\($0):." }
+            return
+        }
+        Task {
+            do {
+                try await offMain { [client] in try client.saveEmoji(id: emoji.id, name: emoji.name) }
+                said = "Saved. Write :\(emoji.name): to use it."
+            } catch { self.error = error.text }
         }
     }
 
@@ -604,10 +637,12 @@ struct ChatView: View {
             what.insert(.file(one.id))
         }
         if going.files.isEmpty {
-            hops.add(.words, of: row, from: going.start, Words(going.text).environment(\.people, people).modifier(around))
+            let words = Words(going.text, going.emojis).environment(\.people, people).modifier(around).environment(model)
+            hops.add(.words, of: row, from: going.start, words)
             what.insert(.words)
         } else if let caption = files.last?.file.caption {
-            hops.add(.words, of: row, from: going.start, FormattedText(caption).environment(\.people, people).modifier(around))
+            let words = FormattedText(caption, going.emojis).environment(\.people, people).modifier(around).environment(model)
+            hops.add(.words, of: row, from: going.start, words)
             what.insert(.words)
         }
         if let quote = new[0].reply {
@@ -856,10 +891,13 @@ private struct DownButton: View {
 
 extension Message: Identifiable {
     /// Your own, as it'll be there once it's stored.
-    init(saying text: String, in conversation: String, by account: Account, after last: Message?, answering answered: Message?) {
+    init(
+        saying text: String, _ emojis: [CustomEmoji], in conversation: String, by account: Account, after last: Message?,
+        answering answered: Message?
+    ) {
         self.init(
-            .text(text: text, replyTo: answered?.id), as: Self.newId(), saying: text, in: conversation, by: account, after: last,
-            answering: answered
+            .text(text: text, replyTo: answered?.id, emojis: emojis), as: Self.newId(), saying: text, in: conversation, by: account,
+            after: last, answering: answered
         )
     }
 
@@ -921,10 +959,10 @@ extension Message: Identifiable {
     }
 
     /// Higher than the display, more or less.
-    var isHigh: Bool { if case .text(let text, _) = body { text.isHigh } else { false } }
+    var isHigh: Bool { if case .text(let text, _, _) = body { text.isHigh } else { false } }
 
     func preview(full: Bool) -> String {
-        if full, case .text(let text, _) = body { return text }
+        if full, case .text(let text, _, _) = body { return text }
         return preview
     }
 }
@@ -937,6 +975,8 @@ private extension String {
 /// What's about to go into the chat, and where on the screen it sets out from.
 struct Going {
     let text: String
+    /// Those of yours that are in it.
+    var emojis: [CustomEmoji] = []
     let answered: Message?
     var files: [(file: Picks.Ready, spot: Hops.Spot?)] = []
     let start: Hops.Start
@@ -947,13 +987,15 @@ struct Going {
     /// As they'll be there once they're stored. What they answer goes with the first, and what's written with the last.
     func messages(in conversation: String, by account: Account, after last: Message?) -> [Message] {
         if files.isEmpty, isLong { return [] }
-        guard !files.isEmpty else { return [Message(saying: text, in: conversation, by: account, after: last, answering: answered)] }
+        guard !files.isEmpty else {
+            return [Message(saying: text, emojis, in: conversation, by: account, after: last, answering: answered)]
+        }
         let (album, caption) = (Message.newId(), text.isEmpty || isLong ? nil : text)
         var all: [Message] = []
         for (index, one) in files.enumerated() {
             let id = Message.newId()
             let file = Attachment(
-                made: one.file, for: id, caption: index == files.count - 1 ? caption : nil,
+                made: one.file, for: id, caption: index == files.count - 1 ? caption : nil, emojis,
                 album: files.count > 1 ? Album(id: album, index: UInt32(index), count: UInt32(files.count)) : nil
             )
             all.append(Message(
@@ -1137,6 +1179,7 @@ final class RowActions {
     var react: (Message, String?) -> Void = { _, _ in }
     var act: (MessageRow.Action, ShownMessage) -> Void = { _, _ in }
     var changes: (Writing) -> Void = { _ in }
+    var new: (Writing) -> Void = { _ in }
     var save: (Message, String) -> Void = { _, _ in }
     var cancel: () -> Void = {}
 }
@@ -1165,7 +1208,10 @@ private struct Appears: ViewModifier {
 }
 
 struct MessageRow: View {
-    enum Action { case react, reply, forward, edit, delete, select, save, share, join, callBack, report, resend, discard }
+    enum Action: Equatable {
+        case react, reply, forward, edit, delete, select, save, share, join, callBack, report, resend, discard
+        case keep(CustomEmoji)
+    }
 
     let client: TetherClient
     let shown: ShownMessage
@@ -1397,11 +1443,14 @@ struct MessageRow: View {
     @ViewBuilder
     private var content: some View {
         switch message.body {
-        case .text(let text, _) where editing:
-            EditBox(original: text, onAppear: actions.changes, onSave: { actions.save(message, $0) }, onCancel: { actions.cancel() })
-                .transition(AroundWords())
-        case .text(let text, _):
-            Words(text)
+        case .text(let text, _, _) where editing:
+            EditBox(
+                original: text, onAppear: actions.changes, onNew: actions.new, onSave: { actions.save(message, $0) },
+                onCancel: { actions.cancel() }
+            )
+            .transition(AroundWords())
+        case .text(let text, _, let emojis):
+            Words(text, emojis)
                 .lands(.words)
                 .transition(AroundWords.outOfIt)
             if let link = message.link { LinkCard(client: client, link: link) }
@@ -1472,10 +1521,10 @@ struct MessageRow: View {
 
     private var reactions: some View {
         Wrapped(spacing: 5) {
-            ForEach(message.reactions, id: \.emoji) { reaction in
-                Button { onReact(reaction.mine ? nil : reaction.emoji) } label: {
+            ForEach(message.reactions, id: \.sent) { reaction in
+                Button { onReact(reaction.mine ? nil : reaction.sent) } label: {
                     HStack(spacing: 6) {
-                        Text(reaction.emoji).font(.look(14, like: .subheadline))
+                        ReactedWith(reaction: reaction)
                         Text("\(reaction.count)")
                             .font(.look(12.5, .semibold, like: .caption))
                             .monospacedDigit()
@@ -1489,7 +1538,7 @@ struct MessageRow: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canAnswer)
-                .accessibilityLabel("\(reaction.emoji) from \(reaction.names.joined(separator: ", "))")
+                .accessibilityLabel("\(reaction.spoken) from \(reaction.names.joined(separator: ", "))")
                 .accessibilityHint(reaction.mine ? "Takes yours back" : "Reacts the same")
             }
         }
@@ -1505,7 +1554,7 @@ struct MessageRow: View {
                 Button("Delete", sign: .trash2, role: .destructive) { onAction(.discard) }
             }
             switch message.body {
-            case .text(let text, _):
+            case .text(let text, _, _):
                 answers
                 Button("Copy Text", sign: .copy) { UIPasteboard.general.string = text }
                 CopyLinks(text: text)
@@ -1529,7 +1578,14 @@ struct MessageRow: View {
         // With one person, whose it is shows already.
         if group, !message.reactions.isEmpty {
             Section {
-                ForEach(message.reactions, id: \.emoji) { Text("\($0.emoji)  \($0.names.joined(separator: ", "))") }
+                ForEach(message.reactions, id: \.sent) { reaction in
+                    let names = reaction.names.joined(separator: ", ")
+                    if let picture = reaction.custom.flatMap({ model.emojis.look($0.id).still(24) }) {
+                        Label { Text(names) } icon: { Image(uiImage: picture) }
+                    } else {
+                        Text("\(reaction.emoji)  \(names)")
+                    }
+                }
             }
         }
     }
@@ -1563,12 +1619,12 @@ struct MessageRow: View {
     @ViewBuilder
     private var answers: some View {
         if answerable {
-            let mine = message.reactions.first { $0.mine }?.emoji
+            let mine = message.reactions.first { $0.mine }?.sent
             ControlGroup {
                 // An iPad's menu is narrower: a sixth would be cut in half.
                 ForEach(commonReactions.prefix(UIDevice.current.userInterfaceIdiom == .pad ? 5 : 6), id: \.self) { emoji in
                     // Choosing your current reaction again takes it back.
-                    Button { onReact(emoji == mine ? nil : emoji) } label: {
+                    Button { onReact(emoji.isSame(emoji: mine) ? nil : emoji) } label: {
                         Label { Text(emoji) } icon: { reactionPictures[emoji]?.renderingMode(.original) }
                     }
                 }
@@ -1576,11 +1632,30 @@ struct MessageRow: View {
             .controlGroupStyle(.palette)
             // A row like this otherwise leaves the menu open.
             .menuActionDismissBehavior(.enabled)
+            keeps
             Button("More Reactions…", sign: .smilePlus) { onAction(.react) }
             Button("Reply", sign: .reply) { onAction(.reply) }
             if attachments.allSatisfy({ !$0.voice }) {
                 Button("Forward…", sign: .forward) { onAction(.forward) }
             }
+        } else {
+            keeps
+        }
+    }
+
+    /// To make a friend's emoji one of yours, too.
+    @ViewBuilder
+    private var keeps: some View {
+        let those = model.emojis.theirs(in: album ?? [message])
+        if !those.isEmpty {
+            ForEach(those) { emoji in
+                Button { onAction(.keep(emoji)) } label: {
+                    Label { Text("Save :\(emoji.name):") } icon: {
+                        if let picture = model.emojis.look(emoji.id).still(26) { Image(uiImage: picture) }
+                    }
+                }
+            }
+            Divider()
         }
     }
 
@@ -1595,14 +1670,33 @@ struct MessageRow: View {
 }
 
 /// What a message says.
-private struct Words: View {
+struct Words: View {
     /// How large a few emoji are, if there's nothing else.
-    static let emoji: CGFloat = 40
+    nonisolated static let emoji: CGFloat = 40
     let text: String
+    let emojis: [CustomEmoji]
+    @Environment(AppModel.self) private var model: AppModel?
 
-    init(_ text: String) { self.text = text }
+    init(_ text: String, _ emojis: [CustomEmoji]) { (self.text, self.emojis) = (text, emojis) }
 
-    var body: some View { if text.isFewEmoji { Text(text).font(.system(size: Self.emoji)) } else { FormattedText(text) } }
+    var body: some View {
+        // Of one that can't be had any more there's its name.
+        let there = emojis.filter { model?.emojis.look($0.id).gone == false }
+        if !fewEmoji(text: text, emojis: there) {
+            FormattedText(text, emojis)
+        } else if let model, !there.isEmpty, case .paragraph(let spans) = formatText(
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines), people: [], emojis: there
+        ).first {
+            WordsWithEmojis(spans: spans, letters: Self.emoji, emojis: model.emojis) { AttributedString($0.map(\.text).joined()) }
+                .font(.system(size: Self.emoji))
+                .fixedSize(horizontal: false, vertical: true)
+                // They're a bit higher than their line.
+                .padding(.top, 5)
+                .padding(.bottom, 8)
+        } else {
+            Text(text).font(.system(size: Self.emoji))
+        }
+    }
 }
 
 /// One after another, going on in another row where there's no more room.
@@ -1872,7 +1966,7 @@ private struct CopyLinks: View {
 
     private var links: [String] {
         var found: [String] = []
-        for block in formatText(text: text, people: []) {
+        for block in formatText(text: text, people: [], emojis: []) {
             var spans: [TextSpan] = []
             switch block {
             case .paragraph(let words), .quote(let words): spans = words
@@ -2039,6 +2133,8 @@ private struct Composer: View {
     let onSay: (Going) -> [String]
     /// Only those couldn't be sent.
     let onLost: ([String], _ stored: Bool) -> Void
+    /// An emoji that isn't there yet.
+    let onNew: (Writing) -> Void
     /// Up on a keyboard, in an empty box: change your last message.
     let onEditLast: () -> Void
     @Environment(AppModel.self) private var model
@@ -2075,14 +2171,19 @@ private struct Composer: View {
         var answered: Message?
         var error: String?
         var picked = false
-        /// Who the @name being typed could be.
+        /// Who the @name being typed could be, or which emoji.
         var meant: [Person] = []
+        var offers: [OfferedEmoji] = []
     }
 
     /// What's to show there. That follows at once but eases in and out, whatever it is that has changed.
     private var wanted: Over {
         let writes = recorder == nil
-        return Over(answered: replyingTo, error: picks.error ?? error, picked: writes && picks.any, meant: writes ? meant : [])
+        let names = writes && draft.names
+        return Over(
+            answered: replyingTo, error: picks.error ?? error, picked: writes && picks.any, meant: names ? meant : [],
+            offers: names ? draft.offers : []
+        )
     }
 
     var body: some View {
@@ -2148,7 +2249,7 @@ private struct Composer: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.trailing, 10)
+        .padding(.trailing, 10 + corner)
         .padding(.top, 4)
         .padding(.bottom, 8)
         .background(alignment: .topLeading) { if begun { end } }
@@ -2163,6 +2264,9 @@ private struct Composer: View {
             if let error = over.error { ErrorText(error).font(.look(13, like: .caption)) }
             if over.picked { pickedRow }
             if !over.meant.isEmpty { mentions }
+            if !over.offers.isEmpty {
+                Offers(those: over.offers) { draft.finishEmoji($0.text) } onNew: { onNew(draft) }
+            }
         }
         .padding(.leading, Strand.words)
         .padding(.bottom, gap)
@@ -2216,25 +2320,15 @@ private struct Composer: View {
     }
 
     private var mentions: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        Meant {
             ForEach(over.meant, id: \.userId) { person in
-                Button { draft.finishMention(person.username) } label: {
-                    HStack(spacing: 10) {
-                        Avatar(name: person.username, size: 28, picture: model.picture(person.userId))
-                        Text(person.username).font(.look(15.5, .semibold)).foregroundStyle(Hues.of(person.username).line)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
+                MeantRow { draft.finishMention(person.username) } words: {
+                    Avatar(name: person.username, size: 28, picture: model.picture(person.userId))
+                    Text(person.username).font(.look(15.5, .semibold)).foregroundStyle(Hues.of(person.username).line)
                 }
-                .buttonStyle(.dims)
                 .accessibilityLabel("Mention \(person.username)")
-                // Those that go aren't in the way of those that stay.
-                .transition(.identity)
             }
         }
-        .background(.higher, in: .rect(cornerRadius: 14))
     }
 
     private var entry: some View {
@@ -2300,7 +2394,6 @@ private struct Composer: View {
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.highest, lineWidth: draft.writing ? 1.5 : 0) }
         // It starts, and it's sent, locked or thrown away.
         .sensoryFeedback(.impact(weight: .medium), trigger: holding)
-        .padding(.trailing, corner)
     }
 
     /// An iPad's window is made smaller by its bottom right corner, which takes
@@ -2311,7 +2404,10 @@ private struct Composer: View {
     }
 
     private var box: some View {
-        MessageField(draft: draft, turn: draft.turn, onEdit: edited, onUp: onEditLast, onReturn: returned, onEscape: callOff) {
+        MessageField(
+            draft: draft, turn: draft.turn, emojis: model.emojis, own: model.emojis.own, onEdit: edited, onUp: onEditLast,
+            onReturn: returned, onEscape: callOff
+        ) {
             picks.add(made: $0)
         }
         // At the lower end, which stays where it is when a longer text has gone.
@@ -2447,6 +2543,7 @@ private struct Composer: View {
     private func returned() {
         if let recorder { return sendRecording(recorder) }
         if let person = meant.first { return draft.finishMention(person.username) }
+        if let emoji = draft.offers.first { return draft.finishEmoji(emoji.text) }
         if !draft.blank || !picks.ready.isEmpty, picks.preparing.isEmpty { sendText() }
     }
 
@@ -2455,7 +2552,8 @@ private struct Composer: View {
         let row = pickedAt.frame
         let files = picks.take().map { one in (one, row.flatMap { row in one.at.frame.map { Hops.Spot(at: $0, row: row) } }) }
         let text = draft.finish().trimmingCharacters(in: .whitespacesAndNewlines)
-        let large = files.isEmpty && text.isFewEmoji
+        let emojis = emojisIn(text: text, known: model.emojis.own)
+        let large = files.isEmpty && fewEmoji(text: text, emojis: emojis)
         let start = draft.start(plain: isPlain(text), large: large ? .systemFont(ofSize: Words.emoji) : nil)
         _ = draft.take()
         defer {
@@ -2466,7 +2564,7 @@ private struct Composer: View {
         // Why it couldn't be sent the last time, for one.
         error = nil
         let answer = answerAt.frame.map { Hops.Start(at: CGPoint(x: $0.minX, y: $0.midY), middle: true, fades: true) }
-        let going = Going(text: text, answered: answeredNow(), files: files, start: start, answer: answer)
+        let going = Going(text: text, emojis: emojis, answered: answeredNow(), files: files, start: start, answer: answer)
         withAnimation(.easeOut(duration: 0.1)) { gone = going.answered?.id }
         var ids = onSay(going)
         if ids.isEmpty {
@@ -2509,9 +2607,9 @@ private struct Composer: View {
 
     /// Whether it looks the same in the chat as where it's written.
     private func isPlain(_ text: String) -> Bool {
-        let blocks = formatText(text: text, people: people.map(\.username))
+        let blocks = formatText(text: text, people: people.map(\.username), emojis: model.emojis.own)
         guard blocks.count == 1, case .paragraph(let spans) = blocks[0], spans.count == 1, let span = spans.first else { return false }
-        return !span.bold && !span.italic && !span.strike && !span.code && !span.mention && span.link == nil
+        return !span.bold && !span.italic && !span.strike && !span.code && !span.mention && span.link == nil && span.emoji == nil
     }
 
     /// The message that what's being sent answers; the next one doesn't.
@@ -2641,30 +2739,30 @@ extension EnvironmentValues {
 /// Shift+Return starts a new line and Escape puts it back.
 private struct EditBox: View {
     let onAppear: (Writing) -> Void
+    let onNew: (Writing) -> Void
     let onSave: (String) -> Void
     let onCancel: () -> Void
     @State private var draft: Writing
+    /// How high the box is, with the buttons under it.
+    @State private var high: CGFloat = 0
+    @Environment(AppModel.self) private var model
     @Environment(\.comes) private var comes
 
-    init(original: String, onAppear: @escaping (Writing) -> Void, onSave: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+    init(
+        original: String, onAppear: @escaping (Writing) -> Void, onNew: @escaping (Writing) -> Void, onSave: @escaping (String) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
         self.onAppear = onAppear
+        self.onNew = onNew
         self.onSave = onSave
         self.onCancel = onCancel
         _draft = State(initialValue: Writing(changing: original))
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            MessageField(draft: draft, turn: draft.turn, onEdit: {}, onReturn: save, onEscape: onCancel)
-                .offset(comes ? CGSize(width: -AroundWords.inset, height: -AroundWords.inset) : .zero)
-                // It has that much beside the text itself.
-                .padding(.horizontal, -4)
-                .modifier(Field(ground: .up, focused: draft.writing, shown: !comes))
-            HStack(spacing: 8) {
-                Button("Cancel", action: onCancel).buttonStyle(.quiet(small: true))
-                Button("Save", action: save).buttonStyle(.tinted(small: true))
-            }
-            .opacity(comes ? 0 : 1)
+        VStack(spacing: 0) {
+            OffersInRow(those: offers, under: high) { draft.finishEmoji($0.text) } onNew: { onNew(draft) }
+            box.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { high = $0 }
         }
         .padding(.vertical, 4)
         .onAppear {
@@ -2672,6 +2770,29 @@ private struct EditBox: View {
             draft.focus()
         }
     }
+
+    private var box: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            MessageField(
+                draft: draft, turn: draft.turn, emojis: model.emojis, own: model.emojis.own, onEdit: {}, onReturn: returned,
+                onEscape: onCancel
+            )
+            .offset(comes ? CGSize(width: -AroundWords.inset, height: -AroundWords.inset) : .zero)
+            // It has that much beside the text itself.
+            .padding(.horizontal, -4)
+            .modifier(Field(ground: .up, focused: draft.writing, shown: !comes))
+            HStack(spacing: 8) {
+                Button("Cancel", action: onCancel).buttonStyle(.quiet(small: true))
+                Button("Save", action: save).buttonStyle(.tinted(small: true))
+            }
+            .opacity(comes ? 0 : 1)
+        }
+    }
+
+    private var offers: [OfferedEmoji] { draft.names ? draft.offers : [] }
+
+    /// Return on a keyboard.
+    private func returned() { if let emoji = offers.first { draft.finishEmoji(emoji.text) } else { save() } }
 
     private func save() { onSave(draft.finish()) }
 }

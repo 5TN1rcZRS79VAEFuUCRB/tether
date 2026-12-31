@@ -26,6 +26,8 @@ targets:
         group: Core
       - path: ../design/icons/LICENSE-Lucide.txt
         buildPhase: resources
+      - path: ../core/data/LICENSE-Emojibase.txt
+        buildPhase: resources
     dependencies:
       - framework: build/TetherCore.xcframework
         embed: false
