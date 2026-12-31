@@ -441,7 +441,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut api = Api::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        api.stalled = Duration::from_millis(400);
+        // A sending system lets a few pieces go at once: it can take half of
+        // this until there's room for more.
+        api.stalled = Duration::from_millis(800);
         api
     }
 
