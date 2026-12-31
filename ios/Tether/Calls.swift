@@ -33,6 +33,8 @@ struct Tile: Identifiable {
 
     var speaking: Bool { loud > 0 }
     var userId: String { String(identity.prefix { $0 != ":" }) }
+    /// Whose it is.
+    var owner: String { screen && name.hasSuffix("'s screen") ? String(name.dropLast(9)) : name }
 }
 
 extension Tile: Equatable {

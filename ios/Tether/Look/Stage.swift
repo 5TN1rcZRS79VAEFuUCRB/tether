@@ -342,6 +342,15 @@ func turning(_ kind: PaneKind, _ place: CGRect, above: Double, below: Double) ->
     return CGRect(origin: at, size: CGSize(width: side, height: side))
 }
 
+/// Where somebody else's volume is, on a picture beside others: there as well. If somebody `small` lies there, it's on the other side,
+/// from `left` on, as the display isn't to be seen before that.
+func loudness(_ place: CGRect, above: Double, left: Double, small: [CGRect]) -> CGRect {
+    let there = turning(.filling, place, above: above, below: 0) ?? .zero
+    let across = CGRect(origin: CGPoint(x: max(place.minX, left) + 4, y: there.minY), size: there.size)
+    func free(_ here: CGRect) -> Bool { !small.contains { $0.intersects(here) } }
+    return free(there) || !free(across) ? there : across
+}
+
 /// Lets the stage move for as long as something on it does. Whatever shows a part of it reads one of the numbers, and is
 /// drawn again once that's another one.
 @MainActor @Observable

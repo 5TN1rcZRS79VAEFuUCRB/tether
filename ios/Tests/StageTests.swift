@@ -434,6 +434,17 @@ final class StageTests: XCTestCase {
         XCTAssertNil(at(.round, CGRect(x: 300, y: 660, width: 58, height: 58)))
     }
 
+    func testTheirVolumeIsInAFreeCorner() {
+        let (upper, lower) = (CGRect(x: 0, y: 0, width: 400, height: 396), CGRect(x: 0, y: 404, width: 400, height: 396))
+        let (low, high) = (CGRect(x: 300, y: 660, width: 86, height: 129), CGRect(x: 300, y: 118, width: 86, height: 129))
+        func at(_ place: CGRect, left: Double = 0, _ small: CGRect...) -> CGPoint { loudness(place, above: 110, left: left, small: small).origin }
+        XCTAssertEqual(at(upper, low), CGPoint(x: 350, y: 110), "under the head")
+        XCTAssertEqual(at(lower, low), CGPoint(x: 350, y: 410))
+        XCTAssertEqual(at(upper, high), CGPoint(x: 4, y: 110), "you're up there")
+        XCTAssertEqual(at(upper, left: 59, high), CGPoint(x: 63, y: 110), "not under the camera")
+        XCTAssertEqual(at(upper, high, CGRect(x: 0, y: 118, width: 86, height: 129)), CGPoint(x: 350, y: 110), "there's no better place")
+    }
+
     /// The page has just come, and who was on it before belongs elsewhere by now.
     func testEverybodyCanBeThereAtOnce() {
         let stage = stage(two, ["bob", "you"])

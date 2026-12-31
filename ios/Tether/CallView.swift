@@ -23,6 +23,7 @@ struct CallView: View {
     @State private var output: Sign?
     /// The list of who isn't there is open.
     @State private var belling = false
+    @Environment(\.still) private var still
 
     /// The largest text that fits in the buttons and on the pictures.
     static let fits = DynamicTypeSize.xxxLarge
@@ -44,7 +45,9 @@ struct CallView: View {
 
     /// With something to look at, the buttons get out of the way after a moment; not for someone who has them read out,
     /// and not while something else is open.
-    private var hides: Bool { (fullScreen || pictures && !others.isEmpty) && call.page.open == 0 && !belling && !voiceOver }
+    private var hides: Bool {
+        (fullScreen || pictures && !others.isEmpty) && call.page.open == 0 && call.page.asked == nil && !belling && !voiceOver
+    }
     private var quiet: Bool { hides && !controls }
 
     /// Using a button, or bringing them back, starts the moment over.
@@ -111,8 +114,11 @@ struct CallView: View {
                     }
                     around(mates, screen, row: others.isEmpty && !missing.isEmpty && high != .compact && area.size.height >= 500)
                 }
+                if let asked = call.page.asked { volumes(asked, area) }
             }
             .animation(.easeInOut(duration: 0.25), value: pictures)
+            // What it's about is somewhere else then.
+            .onChange(of: area.size) { call.page.asked = nil }
         }
         // From the chat it may still be there for a moment.
         .ignoresSafeArea(.keyboard)
@@ -130,6 +136,7 @@ struct CallView: View {
             if gone { call.page.large = nil }
         }
         .onChange(of: fullID ?? call.page.large, initial: true) { call.small.large = $1 }
+        .onChange(of: call.page.asked.map { call.tiles.sounds($0).isEmpty } ?? false) { if $1 { call.page.asked = nil } }
         .onChange(of: hides) { if !$1 { controls = true } }
         .task(id: moment) {
             guard hides, controls, (try? await Task.sleep(for: .seconds(fullScreen ? 3 : 4.5))) != nil else { return }
@@ -150,7 +157,17 @@ struct CallView: View {
         .onDisappear {
             Awake.stay(false, for: ObjectIdentifier(call))
             if fullScreen { setFullScreen(nil) }
+            call.page.asked = nil
         }
+    }
+
+    /// How loud somebody is comes out of what it's about.
+    private func volumes(_ asked: CallPage.Asked, _ area: GeometryProxy) -> some View {
+        let room = area.frame(in: .global)
+        let beside = asked.beside.offsetBy(dx: -room.minX, dy: -room.minY)
+        let from = UnitPoint(x: beside.midX / max(room.width, 1), y: beside.midY / max(room.height, 1))
+        return VolumeCard(tiles: call.tiles.sounds(asked), beside: beside) { withAnimation(.snappy(duration: 0.2)) { call.page.asked = nil } }
+            .transition(still ? .opacity : .scale(scale: 0.9, anchor: from).combined(with: .opacity))
     }
 
     // MARK: Around the pictures, or the line
@@ -315,7 +332,16 @@ struct CallView: View {
             zoomable(screen)
                 .aspectRatio(screen.size ?? CGSize(width: 16, height: 9), contentMode: .fit)
                 .clipShape(.rect(cornerRadius: 14))
-                .overlay(alignment: .bottomTrailing) { if high == .compact { button.padding(8) } }
+                .overlay(alignment: .bottomTrailing) {
+                    // Nobody is beside it then.
+                    if high == .compact {
+                        HStack(spacing: 6) {
+                            VolumeButton(page: call.page, tiles: call.tiles.sounds(from: screen, everybody: true), everybody: true)
+                            button
+                        }
+                        .padding(8)
+                    }
+                }
             if high != .compact {
                 HStack(spacing: 6) {
                     HStack(spacing: 9) {
@@ -323,7 +349,7 @@ struct CallView: View {
                         Text("\(name) is sharing").font(.look(14, .semibold, like: .subheadline)).foregroundStyle(.ink).lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    VolumeButton(tile: screen, name: "\(name)'s screen", hue: Hues.of(name))
+                    VolumeButton(page: call.page, tiles: call.tiles.sounds(from: screen))
                     button
                 }
                 .padding(.horizontal, 4)
@@ -366,7 +392,9 @@ struct CallView: View {
     private func fullScreenButtons(_ screen: Tile) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if controls { VolumeButton(tile: screen, name: screen.name, hue: Hues.of(screen.name)) }
+                // There's nobody else to be seen here, but everybody is still heard.
+                VolumeButton(page: call.page, tiles: call.tiles.sounds(from: screen, everybody: true), everybody: true)
+                    .modifier(Away(!controls, by: 0))
                 Spacer()
                 Button { setFullScreen(nil) } label: {
                     // The same size either way: a tap as it fades still lands.
@@ -387,7 +415,7 @@ struct CallView: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { exitFrame = $0 }
             }
             Spacer(minLength: 0)
-            if controls { buttons(captions: false) }
+            buttons(captions: false).modifier(Away(!controls, by: 0))
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.horizontal, 16)
@@ -712,31 +740,6 @@ private struct TileView: View {
         .clipShape(.rect(cornerRadius: edge == nil ? 0 : 14))
         .overlay {
             if let edge { RoundedRectangle(cornerRadius: 14).strokeBorder(edge.line, lineWidth: 2.5).allowsHitTesting(false) }
-        }
-    }
-}
-
-/// How loud someone's voice, or their shared screen's sound, plays.
-struct VolumeButton: View {
-    let tile: Tile
-    let name: String
-    let hue: Hue
-    @Environment(AppModel.self) private var model
-    @State private var open = false
-
-    var body: some View {
-        if tile.sound {
-            let volume = model.calls.volume(tile)
-            Button { open = true } label: {
-                Image(sign: volume == 0 ? .volumeX : volume <= 1 ? .volume1 : .volume2)
-                    .across(18)
-                    .modifier(Chip())
-                    .padding(.vertical, 5)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.dims)
-            .accessibilityLabel("\(tile.screen ? "Stream Volume" : "Volume") for \(tile.name)")
-            .popover(isPresented: $open) { VolumeCard(tile: tile, name: name, hue: hue) }
         }
     }
 }

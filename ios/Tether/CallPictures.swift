@@ -34,9 +34,6 @@ struct CallPictures: View {
     @Environment(\.scenePhase) private var phase
     @State private var kept = Kept()
     @State private var zooming = Zooming()
-    /// Whose volume is being set, and where that is.
-    @State private var asked: String?
-    @State private var beside = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     private var page: CallPage { call.page }
     private var motion: StageMotion { page.pictures }
@@ -62,7 +59,7 @@ struct CallPictures: View {
                 Color.ground
                 pictures(now)
                 between(now)
-                Fingers { tap($0, at: $1, now) } holds: { held($0, now) != nil } onHold: { hold($0, now) } onPull: { pull($0, now) } onPinch: {
+                Fingers { tap($0, at: $1, now) } holds: { held($0) != nil } onHold: { hold($0) } onPull: { pull($0, now) } onPinch: {
                     pinch($0, at: $1, now)
                 }
                 .zIndex(6.5)
@@ -171,7 +168,7 @@ struct CallPictures: View {
                 motion: motion, mate: mate, kind: pane.kind, shape: now.shapes[mate.eye], zooming: now.alone == mate.id ? zooming : nil,
                 read: Read(
                     name: mate.name, state: mate.state, does: does(mate, pane.kind, now), act: { act(mate, pane.kind, now) },
-                    volume: mate.tile?.sound == true ? { ask(mate) } : nil
+                    volume: sounds(mate.id).isEmpty ? nil : { ask(mate.id) }
                 )
             )
             .allowsHitTesting(false)
@@ -183,7 +180,7 @@ struct CallPictures: View {
                 motion: motion, id: Self.shared, tile: screen, small: small, hue: now.mates[sharer].hue,
                 read: Read(name: screen.name, does: small ? "Shows everybody" : "Shows it on the whole display", act: {
                     if small { page.large = nil } else { onFull(screen) }
-                })
+                }, volume: sounds(Self.shared).isEmpty ? nil : { ask(Self.shared) })
             )
             .allowsHitTesting(false)
             .zIndex(depth(pane.kind))
@@ -209,7 +206,14 @@ struct CallPictures: View {
                         motion: motion, mate: mate, place: NamePlace(
                             kind: pane.kind, place: .zero, wide: pane.width, display: now.size, left: around.clear.leading,
                             right: around.clear.trailing, head: now.above, low: 0, cornered: page.right && !page.low
-                        ), named: !(call.dm && !now.choice), quiet: quiet, onLarge: now.choice && !mate.you ? { large(mate, pane.kind) } : nil
+                        ), named: !(call.dm && !now.choice), quiet: quiet, page: page, sounds: pane.kind == .whole ? sounds(mate.id) : [],
+                        onLarge: now.choice && !mate.you ? { large(mate, pane.kind) } : nil
+                    )
+                }
+                if pane.kind == .filling, !mate.you {
+                    OnTheirPicture(
+                        motion: motion, id: mate.id, page: page, sounds: sounds(mate.id), quiet: quiet, above: now.above,
+                        left: around.clear.leading
                     )
                 }
                 if mate.you {
@@ -223,15 +227,6 @@ struct CallPictures: View {
             if now.waits, let mate = mates.first, !mate.you {
                 Waiting(mate: mate).frame(maxWidth: .infinity).padding(.top, now.above).allowsHitTesting(false)
             }
-            // What opens where somebody is when nothing moves.
-            Color.clear
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                .frame(width: beside.width, height: beside.height)
-                .popover(isPresented: Binding { asks != nil } set: { if !$0 { asked = nil } }) {
-                    if let mate = asks, let tile = mate.tile { VolumeCard(tile: tile, name: mate.name, hue: mate.hue) }
-                }
-                .position(x: beside.midX, y: beside.midY)
         }
     }
 
@@ -240,7 +235,7 @@ struct CallPictures: View {
         AtStage(motion: motion, id: Self.shared) { pane in
             // Both have some room round them already.
             HStack(spacing: 3) {
-                VolumeButton(tile: screen, name: screen.name, hue: pane.hue)
+                VolumeButton(page: page, tiles: call.tiles.sounds(from: screen))
                 FullScreenButton { onFull(screen) }
             }
             .padding(.trailing, now.size.width - pane.place.maxX + 3)
@@ -278,7 +273,7 @@ struct CallPictures: View {
         case .small:
             large(mate, .small)
         case .round:
-            if mate.tile?.sound == true { ask(mate) } else { onTap() }
+            if sounds(mate.id).isEmpty { onTap() } else { ask(mate.id) }
         case .filling, .whole:
             tapped(pane.id, at: time) {
                 if now.choice { return large(mate, pane.kind) }
@@ -290,27 +285,25 @@ struct CallPictures: View {
         }
     }
 
-    /// Whose picture is there, if how loud they are can be set.
-    private func held(_ spot: Spot, _ now: Now) -> (pane: Stage.Pane, mate: CallMate)? {
-        guard let pane = stage.under(spot), let mate = now.mate(pane.id), mate.tile?.sound == true else { return nil }
-        return (pane, mate)
+    /// What can be turned up or down of whoever is there, or shares that screen.
+    private func sounds(_ id: String) -> [Tile] {
+        (id == Self.shared ? screen : mates.first { $0.id == id }?.tile).map { call.tiles.sounds(from: $0) } ?? []
     }
 
-    private func hold(_ spot: Spot, _ now: Now) {
-        guard let (pane, mate) = held(spot, now) else { return }
+    /// The picture that's there, if how loud it is can be set.
+    private func held(_ spot: Spot) -> Stage.Pane? { stage.under(spot).flatMap { sounds($0.id).isEmpty ? nil : $0 } }
+
+    private func hold(_ spot: Spot) {
+        guard let pane = held(spot) else { return }
         // On a large picture, where it's held.
         let there = pane.kind == .filling || pane.kind == .whole
-        ask(mate, there ? CGRect(x: spot.x - 10, y: spot.y - 10, width: 20, height: 20) : nil)
+        ask(pane.id, there ? CGRect(x: spot.x - 10, y: spot.y - 10, width: 20, height: 20) : nil)
     }
 
-    private func ask(_ mate: CallMate, _ spot: CGRect? = nil) {
-        guard mate.tile?.sound == true, let pane = stage.pane(mate.id) else { return }
-        beside = spot ?? pane.home
-        asked = mate.id
+    private func ask(_ id: String, _ spot: CGRect? = nil) {
+        guard let first = sounds(id).first, let pane = stage.pane(id) else { return }
+        page.ask(first, beside: spot ?? pane.home)
     }
-
-    /// Whoever that is, if they're still there.
-    private var asks: CallMate? { asked.flatMap { id in mates.first { $0.id == id && $0.tile?.sound == true } } }
 
     /// Somebody gets the display, or everybody is there again.
     private func large(_ mate: CallMate, _ kind: PaneKind) { page.large = kind == .whole ? nil : mate.tile?.id }
@@ -356,11 +349,11 @@ struct CallPictures: View {
     private func does(_ mate: CallMate, _ kind: PaneKind, _ now: Now) -> String? {
         if mate.you { return nil }
         if kind == .small || kind != .round && now.choice { return kind == .whole ? "Shows everybody" : "Shows them large" }
-        return mate.tile?.sound == true ? "Changes the volume" : nil
+        return sounds(mate.id).isEmpty ? nil : "Changes the volume"
     }
 
     private func act(_ mate: CallMate, _ kind: PaneKind, _ now: Now) {
-        if kind == .small || kind != .round && now.choice { large(mate, kind) } else { ask(mate) }
+        if kind == .small || kind != .round && now.choice { large(mate, kind) } else { ask(mate.id) }
     }
 }
 
@@ -764,6 +757,47 @@ private struct OnYourPicture: View {
     }
 }
 
+/// How loud they are, where your own picture has the way to your other camera. A finger that stays on them does the same, but nobody
+/// knows.
+private struct OnTheirPicture: View {
+    let motion: StageMotion
+    let id: String
+    let page: CallPage
+    let sounds: [Tile]
+    let quiet: Bool
+    let above: Double
+    let left: Double
+
+    var body: some View {
+        AtStage(motion: motion, id: id) { pane in
+            let place = loudness(pane.place, above: above, left: left, small: motion.small)
+            VolumeButton(page: page, tiles: sounds, side: 32, out: EdgeInsets(top: 7, leading: 7, bottom: 7, trailing: 7))
+                .position(x: place.midX, y: place.midY)
+                .opacity(pane.there)
+        }
+        .opacity(quiet ? 0 : 1)
+        .allowsHitTesting(!quiet)
+        .animation(.easeInOut(duration: 0.2), value: quiet)
+        .accessibilityHidden(true)
+    }
+}
+
+private extension StageMotion {
+    /// Where those are who lie over the others.
+    var small: [CGRect] { stage.panes.filter { $0.kind == .small || $0.kind == .round }.map(\.home) }
+}
+
+private extension AnyTransition {
+    /// On its way out it takes no more taps: they're for what's under it, which brings it back.
+    static var fades: AnyTransition { .modifier(active: Fading(gone: true), identity: Fading(gone: false)) }
+
+    struct Fading: ViewModifier {
+        let gone: Bool
+
+        func body(content: Content) -> some View { content.opacity(gone ? 0 : 1).allowsHitTesting(!gone) }
+    }
+}
+
 /// Somebody's name on their picture, or under it when it's a small round one; and what else there is to say about them.
 private struct MatesName: View {
     let motion: StageMotion
@@ -773,38 +807,51 @@ private struct MatesName: View {
     /// Whose picture it is doesn't go without saying.
     let named: Bool
     let quiet: Bool
+    let page: CallPage
+    /// What of them can be turned up or down, if that's beside their name.
+    let sounds: [Tile]
     /// Make them large, or show everybody again.
     let onLarge: (() -> Void)?
 
     private var sign: Sign? { mate.deafened ? .headphoneOff : mate.muted ? .micOff : nil }
     private var names: Bool { named && !quiet }
     private var shown: Bool { names || sign != nil || mate.said != nil }
+    private var loud: Bool { !sounds.isEmpty && !quiet }
 
     var body: some View {
         if let most = place.most {
             AtStage(motion: motion, id: mate.id) { pane in
                 // It's easier to hit than it looks.
-                let out = place.tiny || onLarge == nil ? 0 : 8.0
+                let out = place.tiny || onLarge == nil && sounds.isEmpty ? 0 : 8.0
                 PutName(place: here(pane), most: most, out: out) {
-                    if shown { chip(out).transition(.opacity) }
+                    if shown || loud {
+                        HStack(spacing: 0) {
+                            if shown { chip(EdgeInsets(top: out, leading: out, bottom: out, trailing: loud ? 3 : out)) }
+                            if loud {
+                                let round = EdgeInsets(top: out, leading: shown ? 3 : out, bottom: out, trailing: out)
+                                VolumeButton(page: page, tiles: sounds, side: 32, out: round).transition(.fades)
+                            }
+                        }
+                        .transition(.fades)
+                    }
                 }
                 .opacity(pane.there)
             }
             .animation(.easeInOut(duration: 0.25), value: quiet)
             .animation(.easeInOut(duration: 0.25), value: shown)
+            .animation(.easeInOut(duration: 0.25), value: loud)
             .accessibilityHidden(true)
         }
     }
 
     private func here(_ pane: Stage.Pane) -> NamePlace {
-        let small = motion.stage.panes.filter { $0.kind == .small || $0.kind == .round }.map(\.home)
-        return NamePlace(
+        NamePlace(
             kind: place.kind, place: pane.place, wide: place.wide, display: place.display, left: place.left, right: place.right,
-            head: place.head, low: motion.stage.low, cornered: place.cornered, small: small
+            head: place.head, low: motion.stage.low, cornered: place.cornered, small: motion.small
         )
     }
 
-    private func chip(_ out: Double) -> some View {
+    private func chip(_ out: EdgeInsets) -> some View {
         Button { onLarge?() } label: {
             words.padding(.horizontal, place.tiny ? 5 : 10).frame(minHeight: place.tiny ? 21 : 32).onPicture(place.tiny ? 7 : 10).padding(out)
                 .contentShape(.rect)

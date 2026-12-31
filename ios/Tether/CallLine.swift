@@ -101,6 +101,8 @@ final class CallPage {
     var large: String?
     /// How many things are open over it: the buttons stay for as long.
     var open = 0
+    /// Somebody's volume is being set.
+    var asked: Asked?
 }
 
 /// Whose voice moves whom on a call's page.
@@ -171,11 +173,13 @@ struct CallLine: View {
     @State private var awake = true
     /// Goes up to draw it once more although it rests.
     @State private var drawn = 0
-    /// How loud somebody is can be set for them.
-    @State private var chosen: String?
+    @State private var here = Here()
     /// Who's being pulled at, and where a finger holds them.
     @State private var held: (id: String, off: Spot)?
     @State private var voices = Voices()
+
+    /// Where on the display all of it is. Nothing is drawn again for that.
+    private final class Here { var at = CGPoint.zero }
 
     private var line: Line { motion.line }
     /// The ring round a picture, and the room between them.
@@ -193,8 +197,8 @@ struct CallLine: View {
                     lines(seats, size, timeline.date)
                 }
             }
-            .overlay(alignment: .topLeading) { cards(seats) }
             .coordinateSpace(.named("line"))
+            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { [here] in here.at = $0 }
             .onChange(of: Asked(mates: mates, seats: seats, still: still), initial: true) { before, asked in
                 seat(asked, size, new: before.mates)
             }
@@ -297,14 +301,14 @@ struct CallLine: View {
                 .frame(width: size.width, height: size.height)
                 .contentShape(.rect)
                 .onTapGesture { tap(mate) }
-                .onLongPressGesture { if mate.tile?.sound == true { chosen = mate.id } }
+                .onLongPressGesture { ask(mate) }
                 .gesture(pull(mate))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(mate.name)
                 .accessibilityValue(mate.state)
                 .accessibilityAddTraits(mate.away || mate.you ? [] : .isButton)
                 .accessibilityAction { tap(mate) }
-                .accessibilityActions { if mate.tile?.sound == true { Button("Volume") { chosen = mate.id } } }
+                .accessibilityActions { if mate.tile?.sound == true { Button("Volume") { ask(mate) } } }
                 .overlay {
                     if films(mate), !strip { YourSigns(mate: mate, onTurn: onTurn) }
                 }
@@ -315,7 +319,14 @@ struct CallLine: View {
 
     private func tap(_ mate: CallMate) {
         pluck(mate, 330)
-        if mate.tile?.sound == true { chosen = mate.id }
+        ask(mate)
+    }
+
+    /// How loud they are can be set for everybody.
+    private func ask(_ mate: CallMate) {
+        guard let tile = mate.tile, tile.sound, let place = line.place(mate.id) else { return }
+        let corner = CGPoint(x: here.at.x + place.at.x - place.width / 2, y: here.at.y + place.at.y - place.height / 2)
+        call.page.ask(tile, beside: CGRect(origin: corner, size: CGSize(width: place.width, height: place.height)))
     }
 
     private func draw(_ context: GraphicsContext, _ size: CGSize, _: Date, _: Int) {
@@ -334,20 +345,6 @@ struct CallLine: View {
             } else {
                 here.draw(name, at: CGPoint(x: 0, y: down + (strip ? 5 : 9)), anchor: .top)
             }
-        }
-    }
-
-    /// What opens where somebody is when nothing moves.
-    private func cards(_ seats: [Line.Seat]) -> some View {
-        ForEach(Array(zip(mates, seats)), id: \.0.id) { mate, seat in
-            Color.clear
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                .frame(width: seat.width, height: seat.high)
-                .popover(isPresented: Binding { chosen == mate.id } set: { if !$0 { chosen = nil } }) {
-                    if let tile = mate.tile { VolumeCard(tile: tile, name: mate.name, hue: mate.hue) }
-                }
-                .position(seat.at.point)
         }
     }
 }
@@ -389,7 +386,9 @@ private struct MatePicture: View, Equatable {
 
 /// A sign on a picture.
 struct Chip: ViewModifier {
-    func body(content: Content) -> some View { content.foregroundStyle(.ink).frame(width: 34, height: 34).onPicture() }
+    var side = 34.0
+
+    func body(content: Content) -> some View { content.foregroundStyle(.ink).frame(width: side, height: side).onPicture() }
 }
 
 /// Beside somebody's picture.
@@ -437,46 +436,5 @@ struct AtMost: Layout {
 
     private func within(_ proposal: ProposedViewSize) -> ProposedViewSize {
         ProposedViewSize(width: min(proposal.width ?? width, width), height: proposal.height)
-    }
-}
-
-/// How loud somebody's voice, or their shared screen's sound, plays.
-struct VolumeCard: View {
-    let tile: Tile
-    let name: String
-    let hue: Hue
-    @Environment(AppModel.self) private var model
-    /// Of the call it was opened in.
-    @State private var page: CallPage?
-
-    var body: some View {
-        let volume = model.calls.volume(tile)
-        VStack(spacing: 10) {
-            HStack {
-                Text(name).foregroundStyle(hue.line).lineLimit(1)
-                Spacer(minLength: 12)
-                Text("\(Int((volume * 100).rounded()))%").monospacedDigit().foregroundStyle(.dim)
-            }
-            .font(.look(15.5, .semibold))
-            HStack(spacing: 12) {
-                Image(sign: volume == 0 ? .volumeX : volume <= 1 ? .volume1 : .volume2).across(20).foregroundStyle(.dim)
-                Slider(value: Binding { volume } set: { model.calls.setVolume(tile, $0) }, in: 0...2, step: 0.05)
-                    .tint(hue.line)
-                    .accessibilityLabel(tile.screen ? "Stream Volume" : "Volume")
-            }
-            if volume != 1 {
-                Button("Reset") { model.calls.setVolume(tile, 1) }.buttonStyle(.quiet(small: true, wide: true))
-            }
-        }
-        .padding(16)
-        .frame(width: 268)
-        .foregroundStyle(.ink)
-        .presentationBackground(.up)
-        .presentationCompactAdaptation(.popover)
-        .onAppear {
-            page = model.calls.active?.page
-            page?.open += 1
-        }
-        .onDisappear { page?.open -= 1 }
     }
 }
