@@ -227,6 +227,7 @@ struct ChatView: View {
         return MessageList(
             place: place, ids: rows.map(\.id), opensAt: opensAt, mine: messages.last?.outgoing == true, kept: changing,
             older: more ? loadOlder : nil,
+            line: { rows.indices.contains($0) ? rows[$0].line(at: $1, of: $2, mine: mine) : nil },
             input: { spot in
                 switch spot {
                 case .top: return part(.top(more: more))
@@ -405,8 +406,8 @@ struct ChatView: View {
         default:
             Composer(
                 client: client, id: id, to: conversation?.title,
-                people: conversation?.kind == .group ? conversation?.members ?? [] : [], begun: !messages.isEmpty,
-                replyingTo: $replyingTo, error: $error, onSend: place.expect, onSay: say, onLost: lost
+                people: conversation?.kind == .group ? conversation?.members ?? [] : [], begun: !messages.isEmpty, place: place,
+                replyingTo: $replyingTo, error: $error, onSay: say, onLost: lost
             ) {
                 if let last = messages.last(where: \.editable) {
                     replyingTo = nil
@@ -617,7 +618,8 @@ struct ChatView: View {
     }
 
     /// They couldn't be sent. Those that have been stored all the same are in the chat as that.
-    private func lost(_ ids: [String]) {
+    private func lost(_ ids: [String], _ stored: Bool) {
+        if !stored { ids.forEach(place.hops.callOff) }
         coming.removeAll { ids.contains($0.id) }
         refresh()
     }
@@ -1077,6 +1079,30 @@ extension ShownMessage {
 
     @MainActor
     func hue(_ mine: Hue) -> Hue { message.outgoing ? mine : Hues.of(message.senderUsername) }
+
+    /// Whose what's next on the line is.
+    @MainActor
+    func next(_ mine: Hue) -> Hue {
+        switch tie.next {
+        case .you: mine
+        case .somebody(let name): Hues.of(name)
+        }
+    }
+
+    /// What the line is like so far under the upper edge of this row, which is so high. None where it's still the one's before.
+    @MainActor
+    func line(at y: Double, of high: Double, mine: Hue) -> LineAt? {
+        guard y >= beadAt else { return nil }
+        let hue = hue(mine)
+        // How high the mark of a day is, which has a piece of its own.
+        let mark = marked ? Strand.dayAt + 10 : 0
+        if marked, y < mark + beadUnderMark {
+            let (aside, turned) = Strand.at(y, Tie(below: beadUnderMark), from: Strand.dayAt, high: mark)
+            return LineAt(aside: aside, hue: new ? mine : hue, next: hue, turned: turned)
+        }
+        let (aside, turned) = Strand.at(y - mark, tie, from: beadUnderMark, high: high - mark)
+        return LineAt(aside: aside, hue: hue, next: next(mine), turned: turned)
+    }
 }
 
 extension [ShownMessage] {
@@ -1262,12 +1288,8 @@ struct MessageRow: View {
 
     /// This row's piece of the line, from what it has on it.
     private func strand(from: Double, half: Double) -> some View {
-        let next: Hue = switch shown.tie.next {
-        case .you: mine
-        case .somebody(let name): Hues.of(name)
-        }
-        return StrandPiece(
-            tie: shown.tie, hue: hue, next: next, from: from, start: half > 0 ? from + half + 1 : from, fresh: fresh != nil
+        StrandPiece(
+            tie: shown.tie, hue: hue, next: shown.next(mine), from: from, start: half > 0 ? from + half + 1 : from, fresh: fresh != nil
         )
     }
 
@@ -1772,21 +1794,19 @@ private struct QuoteHook: View {
     }
 }
 
-/// Under the newest message: the line goes on to where you write. Whoever is writing just now is on it.
+/// Under the newest message, whose line goes on through here to where you write. Whoever is writing just now is on it.
 private struct ChatEnd: View {
     /// How large their picture is.
     static let face = 20.0
     let typing: [String]
-    /// The message over it, if there is any: then there's a line.
+    /// The message over it, if there is any.
     let newest: String?
     /// What was being written is here now, and has taken its place.
     let taken: Bool
-    @Environment(\.mine) private var mine
 
     var body: some View {
         Color.clear
             .frame(height: Strand.end)
-            .overlay(alignment: .topLeading) { if newest != nil { StrandBeyond(hue: mine).offset(y: Strand.end).transition(.opacity) } }
             .overlay(alignment: .leading) {
                 if !typing.isEmpty {
                     TypingLine(names: typing)
@@ -2002,18 +2022,19 @@ private struct Composer: View {
     let people: [Person]
     /// There's something in the chat already: then the line comes down to you.
     let begun: Bool
+    /// Where the chat over it is.
+    let place: ListPlace
     @Binding var replyingTo: Message?
     @Binding var error: String?
-    /// Something's about to go: where it's written gets lower.
-    let onSend: () -> Void
     /// That goes. It's in the chat from then on, by the ids that are returned.
     let onSay: (Going) -> [String]
     /// Only those couldn't be sent.
-    let onLost: ([String]) -> Void
+    let onLost: ([String], _ stored: Bool) -> Void
     /// Up on a keyboard, in an empty box: change your last message.
     let onEditLast: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.mine) private var mine
+    @Environment(\.strung) private var strung
     @State private var draft = Writing()
     /// What the draft from last time answers, until that's been looked up.
     @State private var answered: String?
@@ -2143,10 +2164,12 @@ private struct Composer: View {
 
     /// The line, down to your picture.
     private var end: some View {
-        Rectangle().fill(mine.line)
-            .frame(width: Strand.thick)
-            .padding(.leading, Strand.x - Strand.thick / 2)
+        StrandEnd(place: place, mine: mine)
+            .frame(width: Strand.words)
             .padding(.bottom, 13 + Self.you / 2)
+            .opacity(strung ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     /// How large your picture is beside the box, and where the box begins.
@@ -2429,13 +2452,15 @@ private struct Composer: View {
             Drafts.save()
         }
         guard !text.isEmpty || !files.isEmpty else { return }
+        // Why it couldn't be sent the last time, for one.
+        error = nil
         let answer = answerAt.frame.map { Hops.Start(at: CGPoint(x: $0.minX, y: $0.midY), middle: true, fades: true) }
         let going = Going(text: text, answered: answeredNow(), files: files, start: start, answer: answer)
         withAnimation(.easeOut(duration: 0.1)) { gone = going.answered?.id }
         var ids = onSay(going)
         if ids.isEmpty {
             // So long that it only shows once it's a file.
-            onSend()
+            place.expect()
             ids = [Message.newId()]
         }
         Task {
@@ -2462,7 +2487,7 @@ private struct Composer: View {
             let id = try client.conversation(conversationId: id).id
             return try ids.contains { try client.message(conversationId: id, messageId: $0) != nil }
         }
-        onLost(ids)
+        onLost(ids, stored == true)
         error = failure.text
         guard stored != true, going.files.isEmpty || picks.giveBack(going.files.map(\.file)) else { return }
         draft.put([going.text, draft.text].filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: "\n"), eased: true)
@@ -2516,7 +2541,7 @@ private struct Composer: View {
                     error = "Too short to send."
                     return
                 }
-                onSend()
+                place.expect()
                 let reply = answeredNow()?.id
                 keepDraft()
                 _ = try await client.sendVoice(

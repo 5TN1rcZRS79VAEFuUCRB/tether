@@ -383,6 +383,15 @@ final class Hops {
     func fade(_ id: String) {
         guard let hop = all.removeValue(forKey: id), air.window != nil else { return }
         setOut(hop)
+        fade(hop)
+    }
+
+    /// It isn't going to be in the chat after all: it's back where it came from.
+    func callOff(_ id: String) {
+        if let hop = all.removeValue(forKey: id) { fade(hop) }
+    }
+
+    private func fade(_ hop: Hop) {
         UIView.animate(withDuration: 0.12) { for (_, piece) in hop.pieces { piece.fade() } } completion: { _ in
             for (_, piece) in hop.pieces { piece.remove() }
         }

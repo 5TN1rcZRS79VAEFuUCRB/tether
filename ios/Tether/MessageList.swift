@@ -19,6 +19,8 @@ struct MessageList<Input: Equatable, Row: View>: UIViewRepresentable {
     let kept: String?
     /// There are more before the first one, and this loads them.
     let older: (() -> Void)?
+    /// What the line is like so far under the upper edge of a row, which is so high. None where it's still the one's before.
+    var line: (_ row: Int, _ y: CGFloat, _ high: CGFloat) -> LineAt? = { _, _, _ in nil }
     /// What there is to see in a part of it. A part is only drawn anew when that's something else.
     let input: (ListPart) -> Input
     /// Nothing from around the list gets into its rows by itself, so whatever they need has to be given to them here.
@@ -32,6 +34,7 @@ struct MessageList<Input: Equatable, Row: View>: UIViewRepresentable {
         list.place = place
         list.make = { Host(input($0), row) }
         list.renew = { ($0 as? Host<Input, Row>)?.take(input($1), $2) ?? false }
+        list.line = line
         list.take(RowsView.News(
             ids: ids, opensAt: opensAt, mine: mine, kept: kept, older: older,
             eased: change.animation != nil && !change.disablesAnimations
@@ -63,6 +66,14 @@ final class ListPlace {
     @ObservationIgnored fileprivate var wish: Scrolling.Spot?
     /// The words of your own messages that are on their way there from where they've been written.
     @ObservationIgnored let hops = Hops()
+    /// It goes on from the one that's through the list.
+    @ObservationIgnored fileprivate weak var line: StrandEndView?
+
+    func take(_ line: StrandEndView) {
+        guard line !== self.line else { return }
+        self.line = line
+        list?.setNeedsLayout()
+    }
 
     func goToEnd() { go(to: .end) }
 
@@ -117,6 +128,7 @@ final class RowsView: UIScrollView {
     fileprivate var place: ListPlace?
     fileprivate var make: (ListPart) -> RowHost = { _ in RowHost(UIView()) }
     fileprivate var renew: (RowHost, ListPart, Pace?) -> Bool = { _, _, _ in false }
+    fileprivate var line: (Int, CGFloat, CGFloat) -> LineAt? = { _, _, _ in nil }
     private var scrolling = Scrolling()
     private var ids: [String] = []
     private var older: (() -> Void)?
@@ -360,6 +372,8 @@ final class RowsView: UIScrollView {
 
         show(eased: eased && !shifted && scrolling.leaving.isEmpty)
         glide(now)
+        // What moves it at every picture is a finger, or this list. Otherwise it's just somewhere else now.
+        place?.line?.goOn(from: lineAtEnd(), eased: now < glides || !moves)
         if moves || !full { run() } else { link?.isPaused = true }
         if !moves, isCrooked { lookAgain() }
         tell()
@@ -385,6 +399,17 @@ final class RowsView: UIScrollView {
         // There's room for all of it already. If there was more, that's only taken away now: UIKit doesn't let a list be beyond
         // its end, and it'd just be there.
         UIView.performWithoutAnimation { limit() }
+    }
+
+    /// What the line through the chat is like where the list ends, wherever in the chat that is.
+    private func lineAtEnd() -> LineAt? {
+        let (rows, end) = (scrolling.rows, scrolling.top + scrolling.high)
+        guard let last = rows.made.lastIndex(where: { $0.top < end }) else { return nil }
+        for number in (0...last).reversed() {
+            let row = rows.made[number]
+            if let line = line(rows.first + number, end - row.top, row.high) { return line }
+        }
+        return nil
     }
 
     /// It doesn't begin where counting does: some rows were higher or lower than it took them for. That's no harm, but

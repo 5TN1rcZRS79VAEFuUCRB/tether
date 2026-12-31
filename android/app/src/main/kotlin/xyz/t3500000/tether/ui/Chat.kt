@@ -952,6 +952,9 @@ internal fun Chat(
                     val quote = replyingTo?.let { written.answered(climb.hops.air) }
                     val picked = picks.ready.isNotEmpty()
                     if (picked || text.isNotEmpty()) {
+                        // Why it couldn't be sent the last time, for one.
+                        error = null
+                        picks.error = null
                         val answering = answered()
                         field.clearText()
                         keepDraft()

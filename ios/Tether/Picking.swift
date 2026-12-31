@@ -287,6 +287,8 @@ struct PickedTile: View {
         }
         .frame(width: Self.side, height: Self.side)
         .clipShape(.rect(cornerRadius: Hops.Spot.corner))
+        // What's cut off of a wide one would take the taps on those beside it.
+        .contentShape([.interaction, .accessibility], .rect)
     }
 }
 

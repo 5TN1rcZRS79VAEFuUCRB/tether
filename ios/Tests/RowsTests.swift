@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 @testable import Tether
@@ -57,6 +58,162 @@ final class RowsTests: XCTestCase {
         XCTAssertEqual(own.senderUsername, "You")
         XCTAssertEqual(own.preview, "hi")
         XCTAssertNil(own.picture)
+    }
+
+    /// So are pictures and files: what's written goes with the last of them, and what they answer with the first.
+    @MainActor
+    func testWhatYouPickIsThereAtOnce() throws {
+        let me = Account(userId: "me", username: "robin", deviceId: "phone", serverUrl: "https://example.org")
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).image { _ in }
+        let picked = [
+            Picks.Ready(file: try Outgoing(photo: photo), preview: photo), Picks.Ready(file: try Outgoing(text: "a log"), preview: nil),
+            Picks.Ready(file: try Outgoing(photo: photo), preview: photo),
+        ]
+        defer { for one in picked { one.file.delete() } }
+        func messages(_ files: ArraySlice<Picks.Ready>, _ text: String) -> [Message] {
+            Going(text: text, answered: self.text(1), files: files.map { ($0, nil) }, start: Hops.Start(at: .zero))
+                .messages(in: "chat", by: me, after: self.text(1))
+        }
+        func files(_ messages: [Message]) -> [Attachment] {
+            messages.compactMap { if case .attachment(let file) = $0.body { file } else { nil } }
+        }
+
+        let all = messages(picked[...], "look")
+        XCTAssertEqual(Set(all.map(\.id)).count, 3)
+        for message in all {
+            XCTAssertEqual(message.id.count, 32)
+            XCTAssertEqual(message.status, .sending)
+            XCTAssert(message.outgoing && message.made)
+        }
+        for (one, next) in zip([text(1)] + all, all) { XCTAssertGreaterThan(next.receivedAt, one.receivedAt) }
+        XCTAssertEqual(all.map { $0.reply?.messageId }, ["1", nil, nil])
+        let made = files(all)
+        XCTAssertEqual(made.map(\.caption), [nil, nil, "look"])
+        XCTAssertEqual(made.map(\.name), ["Photo.jpg", "Pasted text.txt", "Photo.jpg"])
+        XCTAssertEqual(made.map(\.size)[1], 5)
+        XCTAssertEqual(made.map(\.width), [UInt32(40 * photo.scale), nil, UInt32(40 * photo.scale)])
+        XCTAssertEqual(made.compactMap { $0.album?.index }, [0, 1, 2])
+        XCTAssertEqual(Set(made.map { $0.album?.id }).count, 1)
+        XCTAssertEqual(made[0].album?.count, 3)
+        // They're one row, and stay that when they're stored.
+        XCTAssertEqual(shownMessages([text(1)] + all, newFrom: nil, all: true).map(\.id), ["1", all[0].id])
+        XCTAssertEqual(Set(made.map(\.fileId)).count, 3)
+
+        let alone = messages(picked[..<1], "")
+        XCTAssertEqual(alone.count, 1)
+        XCTAssertNil(files(alone)[0].album)
+        XCTAssertNil(files(alone)[0].caption)
+        // What's too long for a message goes as another file, which nobody has made yet.
+        let long = String(repeating: "word ", count: 13_000)
+        XCTAssertEqual(files(messages(picked[..<1], long)).map(\.caption), [nil])
+        XCTAssertEqual(messages([], long), [])
+        XCTAssertEqual(messages([], "hi").map(\.body), [.text(text: "hi", replyTo: "1")])
+
+        // The picture that's there doesn't go when the file is another one.
+        Thumbnails.keep(photo, for: made[0])
+        var stored = made[0]
+        (stored.key, stored.sha256) = (Data([1]), Data([2]))
+        XCTAssertFalse(stored.made)
+        XCTAssertNil(Thumbnails.known(stored))
+        Thumbnails.keep(made[0], as: stored)
+        XCTAssertIdentical(Thumbnails.known(stored), photo)
+        XCTAssertNil(Thumbnails.known(made[2]))
+    }
+
+    /// Those that couldn't be sent are there to be sent again, but not when some of them have gone.
+    @MainActor
+    func testWhatCantBeSentComesBack() throws {
+        let model = AppModel()
+        let picks = model.picks("chat")
+        let files = try ["one", "two"].map { Picks.Ready(file: try Outgoing(text: $0), preview: nil) }
+        let later = Picks.Ready(file: try Outgoing(text: "three"), preview: nil)
+        XCTAssert(picks.giveBack([later]))
+        XCTAssert(picks.giveBack(files))
+        XCTAssertEqual(picks.ready.map(\.id), files.map(\.id) + [later.id])
+
+        let taken = picks.take()
+        XCTAssertEqual(taken.map(\.id), files.map(\.id) + [later.id])
+        XCTAssertFalse(picks.any)
+        // The core has read that one, so it's sent, or will be.
+        taken[1].file.delete()
+        XCTAssertFalse(picks.giveBack(taken))
+        XCTAssertFalse(picks.any)
+        for one in taken { one.file.delete() }
+    }
+
+    /// All the way down a chat the line goes on from what it was like just above: at whatever height the chat is cut off,
+    /// where one writes can go on from there.
+    @MainActor
+    func testTheLineIsWholeAllTheWayDown() throws {
+        let (mine, bob) = (Hue(3), Hues.of("bob"))
+        XCTAssertNotEqual(mine, bob)
+        var all = (0..<9).map { text($0) }
+        all[3] = message(3, .call(callId: "call", video: false, ended: true, text: "Call", missed: false))
+        for number in [2, 5, 6, 8] { (all[number].outgoing, all[number].senderUserId, all[number].senderUsername) = (true, "me", "robin") }
+        // A day later.
+        for number in 5..<9 { (all[number].sentAt, all[number].receivedAt) = (all[number].sentAt + 86_400_000, all[number].receivedAt + 86_400_000) }
+        let rows = shownMessages(all, newFrom: "7", all: true)
+        XCTAssertEqual(rows.count, 9)
+        XCTAssertEqual(rows.filter(\.marked).map(\.id), ["0", "5", "7"])
+        let high = 140.0
+        var before: LineAt?
+        var (most, least, colours) = (0.0, 0.0, Set<Hue>())
+        for number in rows.indices {
+            for y in stride(from: 0, to: high, by: 0.5) {
+                let own = rows[number].line(at: y, of: high, mine: mine)
+                guard let line = own ?? (number > 0 ? rows[number - 1].line(at: high + y, of: high, mine: mine) : nil) else {
+                    XCTAssertEqual(number, 0, "nothing's over the first one")
+                    continue
+                }
+                if let before {
+                    XCTAssertEqual(line.aside, before.aside, accuracy: 0.3, "\(number) \(y)")
+                    for (one, other) in zip(line.colour.components ?? [], before.colour.components ?? []) {
+                        XCTAssertEqual(one, other, accuracy: 0.03, "\(number) \(y)")
+                    }
+                }
+                (most, least) = (max(most, line.aside), min(least, line.aside))
+                if line.turned == 0 { colours.insert(line.hue) }
+                before = line
+            }
+        }
+        XCTAssertEqual(colours, [mine, bob])
+        XCTAssertGreaterThan(most - least, Strand.aside)
+        // It ends upright, in your colour.
+        let end = try XCTUnwrap(rows.last?.line(at: high + Strand.end, of: high, mine: mine))
+        XCTAssertEqual(end.aside, 0, accuracy: 0.01)
+        XCTAssertEqual(end.colour, LineAt(hue: mine, next: mine).colour)
+    }
+
+    /// While a row gets higher, what's under it is there sooner than the row's own end. The line goes on until there.
+    @MainActor
+    func testTheLineReachesWhatsUnderAGrowingRow() {
+        for (high, there) in [(100.0, 126.0), (108, 134), (80, 126), (300, 138)] {
+            let line = StrandCurve(bend: Bend(Tie(below: 26)), from: 37, start: 56, high: high)
+            XCTAssertEqual(line.path(in: CGRect(x: 0, y: 0, width: 56, height: 100)).boundingRect.maxY, there, accuracy: 0.01)
+        }
+    }
+
+    /// Beside where one writes, it goes from there to its place over your picture.
+    @MainActor
+    func testTheLineGoesBackToItsPlace() throws {
+        let view = StrandEndView(Hue(3))
+        view.frame = CGRect(x: 0, y: 0, width: 56, height: 40)
+        view.layoutIfNeeded()
+        func box() throws -> CGRect { try XCTUnwrap((view.layer.mask as? CAShapeLayer)?.path?.boundingBoxOfPath) }
+        func colours() throws -> [CGColor] { try XCTUnwrap((view.layer as? CAGradientLayer)?.colors as? [CGColor]) }
+        let mine = LineAt(hue: Hue(3), next: Hue(3)).colour
+        XCTAssertEqual(try box(), CGRect(x: Strand.x, y: 0, width: 0, height: 40))
+        XCTAssertEqual(try colours(), [mine, mine])
+        view.goOn(from: LineAt(aside: -5, hue: Hue(1), next: Hue(2), turned: 0.5), eased: false)
+        XCTAssertEqual(try box(), CGRect(x: Strand.x - 5, y: 0, width: 5, height: 40))
+        XCTAssertEqual(try colours()[1], mine)
+        XCTAssertNotEqual(try colours()[0], mine)
+        view.frame.size.height = 90
+        view.layoutIfNeeded()
+        XCTAssertEqual(try box().height, 90)
+        view.goOn(from: nil, eased: false)
+        XCTAssertEqual(try box().width, 0)
+        XCTAssertEqual(try colours(), [mine, mine])
     }
 
     private func text(_ number: Int) -> Message { message(number, .text(text: "hi", replyTo: nil)) }

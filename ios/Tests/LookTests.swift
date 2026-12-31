@@ -391,6 +391,33 @@ final class LookTests: XCTestCase {
         }
     }
 
+    /// Where the line is said to be beside a row is where it's drawn, and it takes on the next one's colour on the way there.
+    func testTheLineAtAnyHeight() {
+        for (first, last) in [(true, true), (true, false), (false, false), (false, true)] {
+            for ends in last ? [false, true] : [false] {
+                let tie = Tie(first: first, last: last, right: ends, below: Strand.end, ends: ends)
+                let from = first ? Strand.faceAt : 0
+                let long = 90 + Strand.end - from
+                let whole = Strand.piece(tie, from: from, start: from, high: 90)
+                var before = 0.0
+                for part in stride(from: 0.0, through: 1, by: 0.05) {
+                    let spot = whole.at(part)
+                    let (aside, turned) = Strand.at(spot.y, tie, from: from, high: 90)
+                    XCTAssertEqual(aside, spot.x - Strand.x, accuracy: 0.01)
+                    XCTAssertGreaterThanOrEqual(turned, before)
+                    before = turned
+                }
+                for (part, turned) in [(0.0, 0.0), (0.15, 0), (0.5, 0.5), (0.85, 1), (1, 1)] {
+                    XCTAssertEqual(Strand.at(from + part * long, tie, from: from, high: 90).turned, last ? turned : 0, accuracy: 0.001)
+                }
+                // Under all of it, it's as it ends.
+                let under = Strand.at(400, tie, from: from, high: 90)
+                XCTAssertEqual(under.aside, whole.d.x - Strand.x, accuracy: 0.01)
+                XCTAssertEqual(under.turned, last ? 1 : 0)
+            }
+        }
+    }
+
     /// What's behind a picture isn't drawn, and the rest is where it was.
     func testTheLineBeginsUnderAPicture() {
         let whole = Strand.piece(Tie(), from: Strand.faceAt, start: 0, high: 140)

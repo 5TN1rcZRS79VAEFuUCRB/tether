@@ -27,6 +27,19 @@ enum Strand {
     static func piece(_ tie: Tie, from: Double, start: Double, high: Double) -> Curve {
         Bend(tie).piece(from: from, start: start, high: high)
     }
+
+    /// For so much of a piece, at either end, its colour stays as it is.
+    static let even = 0.15
+
+    /// So far under that row's upper edge: how far aside the line is, and how much of its colour is that of what's next
+    /// already, from 0 to 1.
+    static func at(_ y: Double, _ tie: Tie, from: Double, high: Double) -> (aside: Double, turned: Double) {
+        let part = (y - from) / (high + tie.below - from)
+        return (
+            piece(tie, from: from, start: y, high: high).a.x - x,
+            tie.last ? min(max((part - even) / (1 - 2 * even), 0), 1) : 0
+        )
+    }
 }
 
 /// How a row's piece of the line bends. As numbers, so that it can go over into another little by little.

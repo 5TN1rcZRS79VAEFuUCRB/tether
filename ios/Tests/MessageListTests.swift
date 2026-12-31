@@ -265,6 +265,166 @@ final class MessageListTests: XCTestCase {
         XCTAssertLessThan(eyes.hole, 4, eyes.worst)
     }
 
+    /// Pictures grow out of where they were picked, one beside the other, and what's further on is cut off there.
+    func testPicturesFlyToTheirPlace() async throws {
+        let chat = try show(Chat(rows(60)))
+        await wait(0.4)
+        let eyes = try XCTUnwrap(eyes)
+        let images = (0..<2).map { _ in UIGraphicsImageRenderer(size: CGSize(width: 60, height: 40)).image { _ in } }
+        let row = CGRect(x: 56, y: Self.high + 4, width: 60, height: 40)
+        let spots = [0, 48].map { Hops.Spot(at: CGRect(x: 60 + $0, y: Self.high + 4, width: 40, height: 40), row: row) }
+        let id = send(.pictures, in: chat) { hops, id in
+            hops.add((0..<2).map { Hops.Picture(number: $0, image: images[$0], video: false, spot: spots[$0]) }, of: id)
+        }
+        var ways: [[CGRect]] = [[], []], cuts: [CGRect] = [], shown: [Double] = []
+        eyes.each = { _ in
+            let views = images.map(eyes.find)
+            guard let first = views[0], let last = views[1] else { return }
+            for (number, view) in [first, last].enumerated() { eyes.rect(view).map { ways[number].append($0) } }
+            first.superview.flatMap(eyes.rect).map { cuts.append($0) }
+            shown.append(eyes.shows(first) + eyes.shows("words of \(id)"))
+        }
+        await wait(1)
+        for (way, spot) in zip(ways, spots) {
+            let first = try XCTUnwrap(way.first)
+            XCTAssertEqual(first.minX, spot.at.minX, accuracy: 24)
+            XCTAssertEqual(first.minY, spot.at.minY, accuracy: 24)
+            XCTAssertLessThan(first.width, 80)
+            for (one, next) in zip(way, way.dropFirst()) {
+                XCTAssertGreaterThan(next.width, one.width - 0.6)
+                XCTAssertGreaterThan(next.height, one.height - 0.6)
+                XCTAssertLessThan(next.minY, one.minY + 0.6)
+            }
+        }
+        let there = try XCTUnwrap(eyes.find("words of \(id)"))
+        XCTAssertEqual(there.size, CGSize(width: 200, height: 150))
+        let (first, second) = (try XCTUnwrap(ways[0].last), try XCTUnwrap(ways[1].last))
+        for (one, x) in [(first, there.minX), (second, there.maxX)] {
+            XCTAssertEqual(one.minX, x, accuracy: 1)
+            XCTAssertEqual(one.minY, there.minY, accuracy: 1)
+            XCTAssertEqual(one.width, 200, accuracy: 1)
+            XCTAssertEqual(one.height, 150, accuracy: 1)
+        }
+        // To begin with no further than where they were picked, in the end only the first one.
+        XCTAssertEqual(try XCTUnwrap(cuts.first).maxX, row.maxX, accuracy: 24)
+        XCTAssertEqual(try XCTUnwrap(cuts.last).maxX, there.maxX, accuracy: 1)
+        for sum in shown { XCTAssertGreaterThan(sum, 0.99, "there in every picture") }
+        XCTAssertFalse(chat.rows.contains { $0.flies })
+        XCTAssertNil(eyes.find(images[0]))
+        XCTAssertEqual(eyes.shows("words of \(id)"), 1)
+    }
+
+    /// Another file turns into its card on the way.
+    func testAFileTurnsIntoItsCard() async throws {
+        let chat = try show(Chat(rows(60)))
+        await wait(0.4)
+        let eyes = try XCTUnwrap(eyes)
+        let spot = Hops.Spot(at: CGRect(x: 60, y: Self.high + 4, width: 40, height: 40), row: CGRect(x: 56, y: Self.high + 4, width: 300, height: 40))
+        let id = send(.file("a"), in: chat) { hops, id in
+            hops.add(.file("a"), of: id, from: spot, small: Mark(id: "small"), card: Mark(id: "card"))
+        }
+        var small: [Double] = [], card: [Double] = [], ways: [CGRect] = []
+        eyes.each = { _ in
+            guard let at = eyes.find("card") else { return }
+            ways.append(at)
+            small.append(eyes.shows("small"))
+            card.append(eyes.shows("card"))
+        }
+        await wait(1)
+        XCTAssertGreaterThan(try XCTUnwrap(small.first), 0.5)
+        XCTAssertLessThan(try XCTUnwrap(card.first), 0.5)
+        XCTAssertEqual(try XCTUnwrap(small.last), 0, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(card.last), 1, accuracy: 0.01)
+        let (last, there) = (try XCTUnwrap(ways.last), try XCTUnwrap(eyes.find("words of \(id)")))
+        XCTAssertEqual(last.minX, there.minX, accuracy: 1)
+        XCTAssertEqual(last.minY, there.minY, accuracy: 1)
+        XCTAssertEqual(last.size, there.size)
+        XCTAssertNil(eyes.find("card"))
+        XCTAssertEqual(eyes.shows("words of \(id)"), 1)
+    }
+
+    /// When the chat's end doesn't show there's nowhere to fly to. What was picked and written goes where it was, not at once.
+    func testWhatDoesntFlyFades() async throws {
+        let chat = try show(Chat(rows(60)))
+        await wait(0.4)
+        let (eyes, hops) = (try XCTUnwrap(eyes), chat.place.hops)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 40)).image { _ in }
+        let at = CGRect(x: 60, y: Self.high + 4, width: 40, height: 40)
+        let spot = Hops.Spot(at: at, row: at)
+        var landed = false
+        hops.start("it") { landed = true }
+        hops.add([Hops.Picture(number: 0, image: image, video: false, spot: spot)], of: "it")
+        hops.add(.file("a"), of: "it", from: spot, small: Mark(id: "small"), card: Mark(id: "card"))
+        hops.fade("it")
+        var shown: [Double] = []
+        eyes.each = { _ in
+            guard let view = eyes.find(image), let now = eyes.rect(view) else { return }
+            XCTAssertEqual(now.minX, at.minX, accuracy: 0.5)
+            XCTAssertEqual(now.minY, at.minY, accuracy: 0.5)
+            shown.append(eyes.shows(view))
+            XCTAssertEqual(eyes.shows("small"), eyes.shows(view), accuracy: 0.05)
+        }
+        await wait(0.5)
+        XCTAssertGreaterThan(shown.count, 3)
+        for (one, next) in zip(shown, shown.dropFirst()) { XCTAssertLessThan(next, one + 0.01) }
+        XCTAssertNil(eyes.find(image))
+        XCTAssertNil(eyes.find("small"))
+        XCTAssertTrue(hops.waiting.isEmpty)
+        await wait(1.3)
+        XCTAssertFalse(landed)
+    }
+
+    /// What couldn't be sent is back where it was written. It doesn't go on to the chat, and isn't just gone either.
+    func testWhatsCalledOffFadesOnItsWay() async throws {
+        let chat = try show(Chat(rows(60)))
+        await wait(0.4)
+        let eyes = try XCTUnwrap(eyes)
+        let id = write(in: chat)
+        await wait(0.12)
+        XCTAssertEqual(eyes.shows("copy of \(id)"), 1, accuracy: 0.01)
+        var shown: [Double] = []
+        chat.place.hops.callOff(id)
+        eyes.each = { _ in shown.append(eyes.shows("copy of \(id)")) }
+        await wait(0.4)
+        XCTAssertTrue(shown.contains { $0 > 0.1 && $0 < 0.9 }, "\(shown)")
+        for (one, next) in zip(shown, shown.dropFirst()) { XCTAssertLessThan(next, one + 0.01) }
+        XCTAssertNil(eyes.find("copy of \(id)"))
+        // It never got there.
+        await wait(1.3)
+        XCTAssertTrue(chat.rows.last!.flies)
+    }
+
+    /// The line beside where one writes goes on from the one through the chat, wherever that's cut off.
+    func testTheLineGoesOnFromWhereTheListEnds() async throws {
+        let chat = Chat(rows(60))
+        // Beside every third row it's still the one's before.
+        chat.line = { row, y, _ in row % 3 == 1 ? nil : LineAt(aside: Double(row) * 1000 + y, hue: Hue(0), next: Hue(1)) }
+        try show(chat)
+        let line = StrandEndView(Hue(0))
+        chat.place.take(line)
+        await wait(0.4)
+        var others = Set<Int>()
+        func check() throws {
+            let number = try XCTUnwrap(chat.rows.lastIndex { eyes.find($0.id).map { $0.minY < Self.high - 0.01 } ?? false })
+            let under = Double(Self.high - (try XCTUnwrap(eyes.find(chat.rows[number].id))).minY)
+            others.insert(number % 3)
+            let there = number % 3 == 1 ? Double(number - 1) * 1000 + Double(chat.rows[number - 1].high) + under : Double(number) * 1000 + under
+            XCTAssertEqual(try XCTUnwrap(line.from).aside, there, accuracy: 0.6)
+        }
+        try check()
+        let list = try XCTUnwrap(list)
+        for _ in 0..<14 {
+            list.contentOffset.y -= 77
+            await wait(0.04)
+            try check()
+        }
+        XCTAssertEqual(others, [0, 1, 2])
+        chat.place.goToEnd()
+        await wait(1.2)
+        try check()
+        XCTAssertEqual(chat.rows.count - 1, Int(try XCTUnwrap(line.from).aside / 1000))
+    }
+
     /// With a finger on the list they go along with the rows, and do the rest of their way there.
     func testAFingerTakesYourWordsAlong() async throws {
         let chat = try show(Chat(rows(60)))
@@ -448,10 +608,16 @@ final class MessageListTests: XCTestCase {
 
     /// A new message of your own that flies from there.
     private func write(in chat: Chat) -> String {
-        var row = rows(1, high: 40)[0]
-        (row.speaks, row.flies) = (true, true)
+        send(.words, in: chat, high: 40) { hops, id in
+            hops.add(.words, of: id, from: Hops.Start(at: Self.written, same: true), Mark(id: "copy of \(id)"))
+        }
+    }
+
+    private func send(_ what: Hops.What, in chat: Chat, high: CGFloat = 200, _ add: (Hops, String) -> Void) -> String {
+        var row = rows(1, high: high)[0]
+        (row.holds, row.flies) = (what, true)
         chat.place.hops.start(row.id) { chat.rows.firstIndex { $0.id == row.id }.map { chat.rows[$0].flies = false } }
-        chat.place.hops.add(.words, of: row.id, from: Hops.Start(at: Self.written, same: true), Mark(id: "copy of \(row.id)"))
+        add(chat.place.hops, row.id)
         withAnimation(.snappy(duration: 0.25)) {
             chat.mine = true
             chat.rows.append(row)
@@ -486,9 +652,16 @@ private final class Chat {
     struct Row: Equatable {
         let id: String
         var high: CGFloat
-        /// There are words in it, and they're still on their way.
-        var speaks = false
+        /// That's in it, and may still be on its way.
+        var holds: Hops.What?
         var flies = false
+        var room: CGSize {
+            switch holds {
+            case .pictures: CGSize(width: 200, height: 150)
+            case .file: CGSize(width: 200, height: 50)
+            default: CGSize(width: 120, height: 20)
+            }
+        }
     }
 
     var rows: [Row]
@@ -504,6 +677,7 @@ private final class Chat {
     var restless: String?
     /// How often older ones were asked for.
     @ObservationIgnored var asked = 0
+    @ObservationIgnored var line: (Int, CGFloat, CGFloat) -> LineAt? = { _, _, _ in nil }
 
     init(_ rows: [Row], opensAt: Scrolling.Spot = .end, more: Bool = false) {
         (self.rows, self.opensAt, self.more) = (rows, opensAt, more)
@@ -520,6 +694,7 @@ private struct Showing: View {
             MessageList(
                 place: chat.place, ids: rows.map(\.id), opensAt: chat.opensAt, mine: chat.mine, kept: chat.kept,
                 older: chat.more ? { chat.asked += 1 } : nil,
+                line: chat.line,
                 input: { part -> Chat.Row in
                     switch part {
                     case .top: Chat.Row(id: "top", high: 12)
@@ -530,11 +705,11 @@ private struct Showing: View {
             ) { row in
                 Block(high: row.high + (chat.grown[row.id] ?? 0)) { Mark(id: row.id) }
                     .overlay(alignment: .topLeading) {
-                        if row.speaks {
+                        if let what = row.holds {
                             Mark(id: "words of \(row.id)")
-                                .opacity(row.flies ? 0 : 1)
-                                .background { if row.flies { HopsEnd(hops: chat.place.hops, what: .words, id: row.id) } }
-                                .frame(width: 120, height: 20)
+                                .lands(what)
+                                .environment(\.flying, row.flies ? Flying(hops: chat.place.hops, id: row.id, what: [what]) : nil)
+                                .frame(width: row.room.width, height: row.room.height)
                                 .padding(.leading, 56)
                         }
                     }
@@ -656,15 +831,23 @@ private final class Watcher: NSObject {
 
     func find(_ id: String) -> CGRect? { Mark.all.first { $0.window === window && $0.id == id }.flatMap(rect) }
 
+    /// The view with that picture in it.
+    func find(_ image: UIImage) -> UIView? {
+        func find(_ view: UIView) -> UIView? { (view as? UIImageView)?.image === image ? view : view.subviews.lazy.compactMap(find).first }
+        return find(window)
+    }
+
     /// How much of it there is to see: 1 is all of it.
-    func shows(_ id: String) -> Double {
-        guard let view = Mark.all.first(where: { $0.window === window && $0.id == id }), rect(view) != nil else { return 0 }
+    func shows(_ id: String) -> Double { Mark.all.first { $0.window === window && $0.id == id }.map(shows) ?? 0 }
+
+    func shows(_ view: UIView) -> Double {
+        guard rect(view) != nil else { return 0 }
         return sequence(first: view.layer, next: \.superlayer).reduce(1) { $0 * Double($1.presentation()?.opacity ?? 0) }
     }
 
     /// As it was on the screen just now, movements and all.
-    private func rect(_ view: UIView) -> CGRect? {
-        var rect = view.bounds
+    func rect(_ view: UIView) -> CGRect? {
+        guard var rect = view.layer.presentation()?.bounds else { return nil }
         var here: UIView? = view
         while let now = here, now !== window {
             guard let layer = now.layer.presentation(), !layer.isHidden else { return nil }
