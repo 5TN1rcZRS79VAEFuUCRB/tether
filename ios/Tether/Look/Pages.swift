@@ -6,7 +6,7 @@ import SwiftUI
 extension View {
     /// A page with a head of its own, on a stack of them: a swipe from the edge still goes back.
     func ownHead() -> some View {
-        toolbar(.hidden, for: .navigationBar).background(SwipeBack().accessibilityHidden(true))
+        modifier(OwnHead())
     }
 
     /// In a list, with nothing of the system's around it.
@@ -15,17 +15,75 @@ extension View {
     }
 }
 
+private struct OwnHead: ViewModifier {
+    /// How high what stands on the keyboard is kept while this page goes back.
+    @State private var kept: CGFloat?
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaPadding(.bottom, kept ?? 0)
+            .ignoresSafeArea(.keyboard, edges: kept == nil ? [] : .bottom)
+            .toolbar(.hidden, for: .navigationBar)
+            .background(SwipeBack { kept = $0 }.accessibilityHidden(true))
+    }
+}
+
 /// Without the system's bar iOS leaves out the swipe back. This asks for it again.
 private struct SwipeBack: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> Asker { Asker() }
+    /// The page goes back, and the keyboard is this high on it. Or it stays after all.
+    let onKeep: (CGFloat?) -> Void
+
+    func makeUIViewController(context: Context) -> Asker { Asker(onKeep) }
     func updateUIViewController(_ asker: Asker, context: Context) {}
 
     final class Asker: UIViewController {
+        private let onKeep: (CGFloat?) -> Void
+        private var keeps = false
+        /// The page that a way back leads to.
+        private weak var under: UIViewController?
+
+        /// The page this is on.
+        private var page: UIViewController? {
+            sequence(first: self as UIViewController) { $0.parent }.first { $0.parent is UINavigationController }
+        }
+
+        init(_ onKeep: @escaping (CGFloat?) -> Void) {
+            self.onKeep = onKeep
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             guard let swipe = navigationController?.interactivePopGestureRecognizer else { return }
             swipe.delegate = Gate.shared
             swipe.isEnabled = true
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            if let page, let pages = navigationController?.viewControllers, let here = pages.firstIndex(of: page), here > 0 {
+                under = pages[here - 1]
+            }
+            // Asked for once, it keeps up with the keyboard.
+            _ = page?.view.keyboardLayoutGuide
+            if keeps {
+                keeps = false
+                onKeep(nil)
+            }
+        }
+
+        /// The keyboard goes along with a page that goes back. SwiftUI counts it as gone at once, and what stands on it
+        /// would sink behind it on the way.
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            // Not if it's only covered by a further page.
+            guard let page, let under, page.transitionCoordinator?.viewController(forKey: .to) === under else { return }
+            let high = page.view.bounds.maxY - page.view.keyboardLayoutGuide.layoutFrame.minY - page.view.safeAreaInsets.bottom
+            guard high > 0 else { return }
+            keeps = true
+            onKeep(high)
         }
     }
 

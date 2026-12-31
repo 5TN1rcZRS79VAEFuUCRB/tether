@@ -162,7 +162,9 @@ struct ConversationsView: View {
     // MARK: The list
 
     private var list: some View {
-        List(selection: Binding { showing } set: { if let chat = $0 { go(to: chat) } else { open = nil } }) {
+        // Only beside its chat does the list have a chosen row. On the way back to a list that has a page to itself, giving
+        // the choice up as the finger lets go made iOS leave out the rest of the way: the chat was gone in one picture.
+        List(selection: Binding { beside ? showing : nil } set: { if let chat = $0 { go(to: chat) } else { open = nil } }) {
             if search.isEmpty, !people.isEmpty {
                 PeopleLine(mates: mates, around: around, onTap: talk)
                     .plainRow(.init(top: 0, leading: 0, bottom: 6, trailing: 0))
