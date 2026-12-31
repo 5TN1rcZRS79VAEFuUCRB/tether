@@ -56,9 +56,14 @@ private struct SwipeBack: UIViewControllerRepresentable {
 
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
-            guard let swipe = navigationController?.interactivePopGestureRecognizer else { return }
-            swipe.delegate = Gate.shared
-            swipe.isEnabled = true
+            guard let stack = navigationController else { return }
+            var swipes = [stack.interactivePopGestureRecognizer]
+            // Newer ones also go back from anywhere on the page.
+            if #available(iOS 26, *) { swipes.append(stack.interactiveContentPopGestureRecognizer) }
+            for swipe in swipes {
+                swipe?.delegate = Gate.shared
+                swipe?.isEnabled = true
+            }
         }
 
         override func viewDidAppear(_ animated: Bool) {
@@ -92,8 +97,18 @@ private struct SwipeBack: UIViewControllerRepresentable {
 
         /// Not on the first page, and not while a page is still on its way: the app would freeze.
         func gestureRecognizerShouldBegin(_ swipe: UIGestureRecognizer) -> Bool {
-            guard let stack = swipe.view?.next as? UINavigationController else { return false }
-            return stack.viewControllers.count > 1 && stack.transitionCoordinator == nil
+            guard let view = swipe.view, let stack = view.next as? UINavigationController else { return false }
+            guard stack.viewControllers.count > 1, stack.transitionCoordinator == nil else { return false }
+            if swipe is UIScreenEdgePanGestureRecognizer { return true }
+            // Further in, what's there may go that way itself: photos sent together that are turned back like pages, or a
+            // voice message's slider.
+            var under = view.hitTest(swipe.location(in: view), with: nil)
+            while let here = under, here !== view {
+                if here is UISlider { return false }
+                if let scroll = here as? UIScrollView, scroll.contentOffset.x + scroll.adjustedContentInset.left > 1 { return false }
+                under = here.superview
+            }
+            return true
         }
     }
 }

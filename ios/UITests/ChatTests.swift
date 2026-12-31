@@ -102,6 +102,19 @@ final class ChatTests: XCTestCase {
         wait(item, line: line)
     }
 
+    /// Back by a swipe: from further in, where iOS has that, and from the page's edge. A swipe that
+    /// isn't quick enough is one that's given up, for iOS.
+    private func swipeBack(_ head: XCUIElement, line: UInt = #line) {
+        var starts: [CGFloat] = [-4]
+        if #available(iOS 26, *) { starts.insert(120, at: 0) }
+        for start in starts + starts {
+            let from = head.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: start, dy: 200))
+            from.press(forDuration: 0.01, thenDragTo: from.withOffset(CGVector(dx: 220, dy: 0)), withVelocity: 1500, thenHoldForDuration: 0)
+            if head.waitForNonExistence(timeout: 5) { return }
+        }
+        XCTFail("a swipe doesn't go back", line: line)
+    }
+
     /// Swipe to what's on the right. A slow Mac loses a swipe now and then, so
     /// it's made again when nothing came of it.
     private func swipeLeft(_ element: XCUIElement, to item: XCUIElement, line: UInt = #line) {
@@ -1217,7 +1230,7 @@ final class ChatTests: XCTestCase {
         credits.tap()
         wait(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'SIL Open Font License'")).firstMatch, 10)
         shot("6-credits")
-        tapTop(page("Credits").buttons["Back"])
+        swipeBack(page("Credits"))
         wait(credits, 10)
 
         // Deleting the account starts over.
