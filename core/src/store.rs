@@ -256,6 +256,40 @@ ALTER TABLE came ADD COLUMN times INTEGER NOT NULL DEFAULT 1;
 -- `replenish_key_packages`): those of versions up to 0.2.51 didn't.
 ALTER TABLE account ADD COLUMN lasting_keys INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- Emoji that somebody made (see own.rs), by the hash of the encrypted
+-- picture.
+CREATE TABLE emojis (
+    id TEXT PRIMARY KEY,
+    -- Where it is on the server, and when this device put it there itself.
+    blob_id TEXT NOT NULL,
+    put_at INTEGER NOT NULL DEFAULT 0,
+    key BLOB NOT NULL,
+    mime TEXT NOT NULL,
+    -- As it is there. NULL until it's here.
+    sealed BLOB,
+    -- It isn't there any more.
+    gone INTEGER NOT NULL DEFAULT 0,
+    seen_at INTEGER NOT NULL
+);
+-- The account's own, and those that were.
+CREATE TABLE own_emojis (
+    id TEXT PRIMARY KEY REFERENCES emojis(id),
+    name TEXT NOT NULL,
+    added_at INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0
+);
+-- Which were used here last, of all emoji there are: the highest turn is the
+-- last one. Those that somebody made are here by their ids.
+CREATE TABLE emoji_used (
+    emoji TEXT PRIMARY KEY,
+    turn INTEGER NOT NULL
+);
+-- What somebody reacted with, as JSON, if somebody made it. In `emoji` is its
+-- name between colons then.
+ALTER TABLE reactions ADD COLUMN custom TEXT;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

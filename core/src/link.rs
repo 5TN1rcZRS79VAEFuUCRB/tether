@@ -452,13 +452,15 @@ pub(crate) fn apply_preview(
             |row| row.get(0),
         )
         .optional()?;
-    let Some(Ok(MessageBody::Text { text, reply_to, .. })) = body.map(|body| serde_json::from_str(&body)) else {
+    let Some(Ok(MessageBody::Text { text, reply_to, emojis, .. })) = body.map(|body| serde_json::from_str(&body))
+    else {
         return Ok(false);
     };
     if !has_link(&text, &preview.url) {
         return Ok(false);
     }
-    let body = serde_json::to_string(&MessageBody::Text { text, reply_to, link: Some(Box::new(preview.clone())) })
+    let link = Some(Box::new(preview.clone()));
+    let body = serde_json::to_string(&MessageBody::Text { text, reply_to, link, emojis })
         .map_err(|error| Error::Invalid(error.to_string()))?;
     connection.execute(
         "UPDATE messages SET body = ?3 WHERE group_id = ?1 AND id = ?2",

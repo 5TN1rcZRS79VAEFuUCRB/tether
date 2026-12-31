@@ -26,32 +26,51 @@ pub fn play<W: IsA<gtk::Widget>>(
     longest: usize,
     show: impl Fn(&W, gdk::Texture) + 'static,
 ) {
-    let widget = widget.downgrade();
-    glib::spawn_future_local(async move {
-        // The next frames, while it's playing.
-        let mut playing = None;
-        loop {
-            let Some(seen) = widget.upgrade().map(|widget| seen(widget.upcast_ref())) else { return };
-            if !seen {
-                playing = None;
-                glib::timeout_future(LOOK).await;
-                continue;
-            }
-            if playing.is_none() {
-                let Some(bytes) = load().await.filter(|bytes| tether_core::shape::moves(bytes)) else { return };
-                playing = Some(decode(bytes, longest));
-            }
-            let Some(frames) = &playing else { continue };
-            let Ok((texture, shown_for)) = frames.recv().await else { return };
-            let Some(widget) = widget.upgrade() else { return };
-            show(&widget, texture);
-            drop(widget);
-            glib::timeout_future(shown_for).await;
+    let (there, widget) = (widget.downgrade(), widget.downgrade());
+    let seen = move || there.upgrade().map(|widget| seen(widget.upcast_ref()));
+    let show = move |picture| {
+        if let Some(widget) = widget.upgrade() {
+            show(&widget, picture);
         }
-    });
+    };
+    let make = move |frame| {
+        let texture = pictures::texture(frame, longest);
+        let size = pictures::size_of(&texture);
+        (texture, size)
+    };
+    glib::spawn_future_local(async move { go_on(seen, load, (make, KEEP), show).await });
 }
 
-fn seen(widget: &gtk::Widget) -> bool {
+/// The same for as long as `seen` says whether anybody can see it now: until
+/// that's `None`. `make` turns a frame into what's shown, and says how much
+/// memory that needs; `keep` is the most for all of them.
+pub async fn go_on<T: Clone + Send + 'static>(
+    seen: impl Fn() -> Option<bool>,
+    load: impl AsyncFn() -> Option<glib::Bytes>,
+    (make, keep): (impl Fn(image::RgbaImage) -> (T, usize) + Clone + Send + 'static, usize),
+    show: impl Fn(T),
+) {
+    // The next frames, while it's playing.
+    let mut playing = None;
+    while let Some(in_sight) = seen() {
+        if !in_sight {
+            playing = None;
+            glib::timeout_future(LOOK).await;
+            continue;
+        }
+        if playing.is_none() {
+            let Some(bytes) = load().await.filter(|bytes| tether_core::shape::moves(bytes)) else { return };
+            playing = Some(decode(bytes, make.clone(), keep));
+        }
+        let Some(frames) = &playing else { continue };
+        let Ok((picture, shown_for)) = frames.recv().await else { return };
+        show(picture);
+        glib::timeout_future(shown_for).await;
+    }
+}
+
+/// Whether anybody can see it, and wants things to move.
+pub fn seen(widget: &gtk::Widget) -> bool {
     let Some(window) = widget.root().and_downcast::<gtk::Window>() else { return false };
     let all = graphene::Rect::new(0.0, 0.0, window.width() as f32, window.height() as f32);
     widget.is_mapped()
@@ -66,7 +85,11 @@ const KEEP: usize = 32_000_000;
 
 /// Frames and how long each stays, from the first to the last and again,
 /// until nobody takes them any more.
-fn decode(bytes: glib::Bytes, longest: usize) -> async_channel::Receiver<(gdk::Texture, Duration)> {
+fn decode<T: Clone + Send + 'static>(
+    bytes: glib::Bytes,
+    make: impl Fn(image::RgbaImage) -> (T, usize) + Send + 'static,
+    keep: usize,
+) -> async_channel::Receiver<(T, Duration)> {
     let (sender, receiver) = async_channel::bounded(2);
     std::thread::spawn(move || {
         let mut kept = Vec::new();
@@ -76,14 +99,14 @@ fn decode(bytes: glib::Bytes, longest: usize) -> async_channel::Receiver<(gdk::T
             for frame in frames(&bytes).into_iter().flatten().map_while(Result::ok) {
                 any = true;
                 let shown_for = shown_for(Duration::from(frame.delay()));
-                let texture = pictures::texture(frame.into_buffer(), longest);
-                size += texture.width() as usize * texture.height() as usize * 4;
-                if size <= KEEP {
-                    kept.push((texture.clone(), shown_for));
+                let (picture, needs) = make(frame.into_buffer());
+                size += needs;
+                if size <= keep {
+                    kept.push((picture.clone(), shown_for));
                 } else {
                     kept = Vec::new();
                 }
-                if sender.send_blocking((texture, shown_for)).is_err() {
+                if sender.send_blocking((picture, shown_for)).is_err() {
                     return;
                 }
             }
@@ -131,7 +154,7 @@ mod tests {
             }
         }
         assert!(tether_core::shape::moves(&file));
-        let playing = decode(glib::Bytes::from_owned(file), 4);
+        let playing = decode(glib::Bytes::from_owned(file), |frame| (pictures::texture(frame, 4), 0), KEEP);
         let red = |texture: &gdk::Texture| {
             let mut downloader = gdk::TextureDownloader::new(texture);
             downloader.set_format(gdk::MemoryFormat::R8g8b8a8);

@@ -15,7 +15,9 @@ use gtk::{
 use tether_core::{Device, Event};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{autostart, call, clock, dialogs, look, microphone, notify, people, pictures, rt, ui::Ui, zoom::px};
+use crate::{
+    autostart, call, clock, dialogs, emojis, look, microphone, notify, people, pictures, rt, ui::Ui, zoom::px,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -217,6 +219,17 @@ fn account(ui: &Rc<Ui>, dialog: &adw::Dialog) -> adw::PreferencesPage {
         }
     ));
     you.add(&username);
+    let own = row("Your Emojis", "emoji-own-symbolic");
+    own.set_subtitle("Pictures and GIFs you can use like any emoji");
+    onward(&own);
+    own.connect_activated(clone!(
+        #[weak]
+        ui,
+        #[weak]
+        dialog,
+        move |_| push(&dialog, &emojis::page(&ui, &dialog))
+    ));
+    you.add(&own);
     page.add(&you);
 
     page.add(&recovery(ui, dialog));

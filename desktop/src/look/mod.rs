@@ -11,6 +11,7 @@ mod pages;
 mod rope;
 mod settings;
 mod thread;
+mod tips;
 mod wave;
 
 use std::cell::{Cell, RefCell};
@@ -26,6 +27,7 @@ pub use pages::{Flight, Pages, Turn};
 pub use rope::{Leaving, Mate, Rope};
 pub use settings::page as settings_page;
 pub use thread::{Bead, LINE, Piece, Reader, Thread};
+pub use tips::{is_covered, tip};
 pub use wave::{Levels, Wave};
 
 /// Bricolage Grotesque, by Mathieu Triay and others (SIL Open Font License,

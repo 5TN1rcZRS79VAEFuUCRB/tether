@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::payload::Attachment;
+use crate::payload::{Attachment, CustomEmoji};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
@@ -99,6 +99,9 @@ pub enum MessageBody {
         /// What a link in it leads to.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<Box<crate::payload::LinkPreview>>,
+        /// Those in it that somebody made.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        emojis: Vec<CustomEmoji>,
     },
     Attachment(Attachment),
     Call {
@@ -271,7 +274,9 @@ pub struct Reader {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reaction {
+    /// Its name between colons, if somebody made it.
     pub emoji: String,
+    pub custom: Option<CustomEmoji>,
     pub count: u32,
     /// Who, the first one first; "You" for you.
     pub names: Vec<String>,
@@ -412,6 +417,14 @@ impl MessageBody {
         match self {
             Self::Text { reply_to, .. } | Self::Attachment(Attachment { reply_to, .. }) => reply_to.as_deref(),
             _ => None,
+        }
+    }
+
+    /// Those in its text, or in its caption, that somebody made.
+    pub fn emojis(&self) -> &[CustomEmoji] {
+        match self {
+            Self::Text { emojis, .. } | Self::Attachment(Attachment { emojis, .. }) => emojis,
+            _ => &[],
         }
     }
 
@@ -558,6 +571,13 @@ pub enum Event {
     PictureChanged {
         id: String,
     },
+    /// What an emoji looks like that somebody made is here now, or it turned
+    /// out that it can't be had: ask `Client::emoji_picture`.
+    EmojiChanged {
+        id: String,
+    },
+    /// This account's own emoji changed: ask `Client::own_emojis`.
+    OwnEmojisChanged,
 }
 
 #[cfg(test)]

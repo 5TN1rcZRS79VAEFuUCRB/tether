@@ -8,6 +8,8 @@ use tether_core::Client;
 
 use crate::{choosing, look, zoom::px};
 
+pub const UNREADABLE: &str = "That isn't a picture Tether can read.";
+
 /// The side of the square that's shared, in pixels.
 pub const SIZE: usize = 256;
 
@@ -260,22 +262,82 @@ fn decoded(bytes: &[u8]) -> Option<gdk::Texture> {
     if pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
         pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
     }
-    Some(texture_of(pixels, width as usize, height as usize))
+    Some(texture_of(pixels, (width as usize, height as usize), gdk::MemoryFormat::R8g8b8a8))
 }
 
-fn texture_of(pixels: Vec<u8>, width: usize, height: usize) -> gdk::Texture {
+fn texture_of(pixels: Vec<u8>, (width, height): (usize, usize), format: gdk::MemoryFormat) -> gdk::Texture {
     let pixels = glib::Bytes::from_owned(pixels);
-    gdk::MemoryTexture::new(width as i32, height as i32, gdk::MemoryFormat::R8g8b8a8, &pixels, width * 4).upcast()
+    gdk::MemoryTexture::new(width as i32, height as i32, format, &pixels, width * 4).upcast()
 }
 
 /// One frame of a picture that moves, smaller when it's more than twice as
 /// long as `longest`.
-pub fn texture(frame: image::RgbaImage, longest: usize) -> gdk::Texture {
+pub fn texture(mut frame: image::RgbaImage, longest: usize) -> gdk::Texture {
     let (width, height) = (frame.width() as usize, frame.height() as usize);
     match (width.max(height) / longest).min(width.min(height)) {
-        0 | 1 => texture_of(frame.into_raw(), width, height),
-        by => texture_of(shrink(&frame, width * 4, width / by, height / by, by), width / by, height / by),
+        0 | 1 => texture_of(frame.into_raw(), (width, height), gdk::MemoryFormat::R8g8b8a8),
+        by => {
+            // Or whatever colour it has where nothing shows would get into its edges.
+            for pixel in frame.pixels_mut() {
+                let alpha = u16::from(pixel[3]);
+                pixel.0[..3].iter_mut().for_each(|part| *part = (u16::from(*part) * alpha / 255) as u8);
+            }
+            let small = shrink(&frame, width * 4, width / by, height / by, by);
+            texture_of(small, (width / by, height / by), gdk::MemoryFormat::R8g8b8a8Premultiplied)
+        }
     }
+}
+
+/// The memory it needs.
+pub fn size_of(texture: &gdk::Texture) -> usize {
+    texture.width() as usize * texture.height() as usize * 4
+}
+
+/// A small one such as an emoji, at most about twice as long as `longest`: as
+/// it begins, if it moves.
+pub fn little(bytes: &glib::Bytes, longest: usize) -> Option<gdk::Texture> {
+    upright_within(bytes, longest).ok()
+}
+
+/// This one, and others that are half as large as the one before, down to about
+/// `smallest`. Shrunk further than that all at once it gets blurred, or loses
+/// its thin lines.
+pub fn halves(texture: gdk::Texture, smallest: usize) -> Vec<gdk::Texture> {
+    let format = gdk::MemoryFormat::R8g8b8a8Premultiplied;
+    let (mut width, mut height) = (texture.width() as usize, texture.height() as usize);
+    let mut downloader = gdk::TextureDownloader::new(&texture);
+    downloader.set_format(format);
+    let (pixels, mut stride) = downloader.download_bytes();
+    let mut pixels = pixels.to_vec();
+    let mut all = vec![texture];
+    while width.max(height) >= smallest * 2 && width.min(height) >= 2 {
+        (width, height) = (width / 2, height / 2);
+        pixels = shrink(&pixels, stride, width, height, 2);
+        stride = width * 4;
+        all.push(texture_of(pixels.clone(), (width, height), format));
+    }
+    all
+}
+
+/// The same as a small picture, upright and at most `longest`, as PNG. `None`:
+/// that isn't one.
+pub fn small_png(file: &glib::Bytes, longest: u32) -> Option<glib::Bytes> {
+    let texture = upright_within(file, longest as usize).ok()?;
+    let (width, height) = (texture.width() as u32, texture.height() as u32);
+    if width.max(height) <= longest {
+        return Some(texture.save_to_png_bytes());
+    }
+    // What nothing shows of mustn't get into its edges.
+    let format = gdk::MemoryFormat::R8g8b8a8Premultiplied;
+    let mut downloader = gdk::TextureDownloader::new(&texture);
+    downloader.set_format(format);
+    let (pixels, stride) = downloader.download_bytes();
+    let lines = pixels.chunks(stride).flat_map(|line| line[..width as usize * 4].iter().copied());
+    let picture = image::RgbaImage::from_raw(width, height, lines.collect())?;
+    let part = |side: u32| (side * longest / width.max(height)).max(1);
+    let small = image::imageops::resize(&picture, part(width), part(height), image::imageops::FilterType::Triangle);
+    let size = (small.width() as usize, small.height() as usize);
+    Some(texture_of(small.into_raw(), size, format).save_to_png_bytes())
 }
 
 /// The picture that was copied, if that's what was.
@@ -297,21 +359,26 @@ pub async fn copied(clipboard: &gdk::Clipboard) -> Result<Option<gdk::Texture>, 
     read.ok().flatten().map(Some).ok_or(error)
 }
 
-/// Ask for a picture file and make the small square that's shared from it.
-/// `None` if nothing was chosen; `Err` says why it can't be used.
-pub async fn choose(window: &impl IsA<gtk::Window>) -> Option<Result<glib::Bytes, String>> {
+/// Ask for a picture file.
+pub async fn choose_file(window: &impl IsA<gtk::Window>) -> Option<gio::File> {
     let images = gtk::FileFilter::new();
     images.set_name(Some("Pictures"));
     for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
         images.add_mime_type(mime);
     }
-    let file = choosing::file(window, "Choose a Picture", &images).await?;
+    choosing::file(window, "Choose a Picture", &images).await
+}
+
+/// Ask for a picture file and make the small square that's shared from it.
+/// `None` if nothing was chosen; `Err` says why it can't be used.
+pub async fn choose(window: &impl IsA<gtk::Window>) -> Option<Result<glib::Bytes, String>> {
+    let file = choose_file(window).await?;
     let bytes = match file.load_bytes_future().await {
         Ok((bytes, _)) => bytes,
         Err(error) => return Some(Err(format!("Couldn't open that: {error}"))),
     };
     let square = gio::spawn_blocking(move || read(&bytes).map(|texture| square_png(&texture))).await;
-    Some(square.ok().and_then(Result::ok).ok_or_else(|| "That isn't a picture Tether can read.".into()))
+    Some(square.ok().and_then(Result::ok).ok_or_else(|| UNREADABLE.into()))
 }
 
 /// The middle square of an image, shrunk to at most `SIZE` across, as PNG.
@@ -556,6 +623,57 @@ mod tests {
         // A quarter clockwise puts the left end on top; the other way, the right end.
         assert_eq!(turned(6), ("AB".into(), 1, 2));
         assert_eq!(turned(8), ("BA".into(), 1, 2));
+    }
+
+    /// The left half is red, and there's nothing in the right half.
+    fn half_red(width: usize, height: usize) -> gtk::gdk::Texture {
+        let line = (0..width).flat_map(|x| if x * 2 < width { [255, 0, 0, 255] } else { [0; 4] });
+        let line: Vec<u8> = line.collect();
+        super::texture_of(line.repeat(height), (width, height), gtk::gdk::MemoryFormat::R8g8b8a8)
+    }
+
+    fn pixel(texture: &gtk::gdk::Texture, x: usize, y: usize) -> [u8; 4] {
+        let mut downloader = gtk::gdk::TextureDownloader::new(texture);
+        downloader.set_format(gtk::gdk::MemoryFormat::R8g8b8a8);
+        let (pixels, stride) = downloader.download_bytes();
+        std::array::from_fn(|at| pixels[y * stride + x * 4 + at])
+    }
+
+    #[test]
+    fn has_halves_down_to_the_smallest() {
+        use gtk::prelude::*;
+        let sizes = |width, height, smallest| {
+            let all = super::halves(half_red(width, height), smallest);
+            assert!(all.iter().all(|one| pixel(one, 0, 0) == [255, 0, 0, 255]), "the red got lighter");
+            assert!(
+                all.iter().all(|one| pixel(one, one.width() as usize - 1, 0)[3] == 0),
+                "something came from nothing"
+            );
+            all.iter().map(|one| (one.width(), one.height())).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(64, 48, 10), [(64, 48), (32, 24), (16, 12)]);
+        assert_eq!(sizes(20, 20, 10), [(20, 20), (10, 10)]);
+        assert_eq!(sizes(19, 19, 10), [(19, 19)]);
+        // As far as there's something to halve.
+        assert_eq!(sizes(64, 2, 10), [(64, 2), (32, 1)]);
+    }
+
+    #[test]
+    fn makes_small_ones_and_leaves_what_is_small() {
+        use gtk::{gdk, glib, prelude::*};
+        let small = |width, height| {
+            let png = half_red(width, height).save_to_png_bytes();
+            let small = super::small_png(&png, 100).expect("a picture");
+            let texture = gdk::Texture::from_bytes(&small).expect("a PNG");
+            // Its edge is red all the way: nothing black got in.
+            let edge = (0..texture.width() as usize).map(|x| pixel(&texture, x, 0));
+            assert!(edge.filter(|pixel| pixel[3] > 0).all(|pixel| pixel[0] > 250 && pixel[1] == 0));
+            (texture.width(), texture.height())
+        };
+        assert_eq!(small(640, 320), (100, 50));
+        assert_eq!(small(30, 90), (30, 90));
+        assert_eq!(small(5000, 3), (100, 1));
+        assert!(super::small_png(&glib::Bytes::from_static(b"not a picture"), 100).is_none());
     }
 
     #[test]

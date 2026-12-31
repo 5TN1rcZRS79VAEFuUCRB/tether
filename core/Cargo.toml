@@ -13,9 +13,11 @@ ciborium = "0.2"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 flate2 = "1"
 futures-util = "0.3"
+gif = "0.14"
 hex = "0.4"
 hkdf = "0.12"
 httpdate = "1"
+image-webp = "0.2"
 memchr = "2"
 openmls.workspace = true
 openmls_basic_credential.workspace = true

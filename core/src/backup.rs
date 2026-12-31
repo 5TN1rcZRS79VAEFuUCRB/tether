@@ -33,19 +33,31 @@ const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
 /// How often this device uploads its own.
 const UPLOAD_EVERY_MS: i64 = 6 * 3600 * 1000;
 
-/// The key backups are encrypted with: the same on every device of the
-/// account, and nothing else can make it.
-fn backup_key(identity_secret: &[u8; 32]) -> [u8; 32] {
+/// What something is that only this account's devices can read.
+#[derive(Clone, Copy)]
+pub(crate) enum Use {
+    Backup,
+    /// Said in a conversation, for those of them that are in it (see own.rs).
+    Said,
+}
+
+/// The key for that: the same on every device of the account, and nothing
+/// else can make it.
+fn key(identity_secret: &[u8; 32], what: Use) -> [u8; 32] {
+    let label: &[u8] = match what {
+        Use::Backup => b"tether history backup v1",
+        Use::Said => b"tether own devices v1",
+    };
     let mut key = [0; 32];
     Hkdf::<Sha256>::new(Some(b"tether"), identity_secret)
-        .expand(b"tether history backup v1", &mut key)
+        .expand(label, &mut key)
         .expect("32 bytes is a valid HKDF output length");
     key
 }
 
-/// Nonce, then AES-256-GCM over the history, bound to the account.
-pub(crate) fn encrypt(identity_secret: &[u8; 32], user_id: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
-    let cipher = Aes256Gcm::new_from_slice(&backup_key(identity_secret)).map_err(Error::crypto)?;
+/// Nonce, then AES-256-GCM over it, bound to the account.
+pub(crate) fn encrypt(identity_secret: &[u8; 32], what: Use, user_id: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
+    let cipher = Aes256Gcm::new_from_slice(&key(identity_secret, what)).map_err(Error::crypto)?;
     let mut nonce = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce);
     let mut sealed = nonce.to_vec();
@@ -55,16 +67,16 @@ pub(crate) fn encrypt(identity_secret: &[u8; 32], user_id: &str, plaintext: &[u8
     Ok(sealed)
 }
 
-pub(crate) fn decrypt(identity_secret: &[u8; 32], user_id: &str, sealed: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn decrypt(identity_secret: &[u8; 32], what: Use, user_id: &str, sealed: &[u8]) -> Result<Vec<u8>> {
     if sealed.len() < 12 {
-        return Err(Error::Crypto("the backup is truncated".into()));
+        return Err(Error::Crypto("it's truncated".into()));
     }
     let (nonce, body) = sealed.split_at(12);
     let nonce: [u8; 12] = nonce.try_into().expect("split at 12");
-    let cipher = Aes256Gcm::new_from_slice(&backup_key(identity_secret)).map_err(Error::crypto)?;
+    let cipher = Aes256Gcm::new_from_slice(&key(identity_secret, what)).map_err(Error::crypto)?;
     cipher
         .decrypt(&nonce.into(), Payload { msg: body, aad: user_id.as_bytes() })
-        .map_err(|_| Error::Crypto("the backup can't be decrypted".into()))
+        .map_err(|_| Error::Crypto("it can't be decrypted".into()))
 }
 
 impl Client {
@@ -96,7 +108,7 @@ impl Client {
             let sealed = self.api().download(&format!("/v1/blobs/{blob_id}")).await?;
             let opened = {
                 let user_id = user_id.clone();
-                self.in_background(move |_| History::unpack(&decrypt(&secret, &user_id, &sealed)?)).await
+                self.in_background(move |_| History::unpack(&decrypt(&secret, Use::Backup, &user_id, &sealed)?)).await
             };
             let contents = match opened {
                 Ok(history) => {
@@ -140,7 +152,7 @@ impl Client {
         let compress = self.all_read_compressed(&history).await;
         let sealed = {
             let user_id = user_id.clone();
-            self.in_background(move |_| encrypt(&secret, &user_id, &history.pack(compress)?)).await?
+            self.in_background(move |_| encrypt(&secret, Use::Backup, &user_id, &history.pack(compress)?)).await?
         };
         let bytes = sealed.len();
         let uploaded: BlobUploaded = self.api().upload("/v1/blobs", sealed, |_| {}).await?.json().await?;
@@ -177,12 +189,13 @@ mod tests {
     #[test]
     fn only_the_same_account_opens_it() {
         let secret = [7u8; 32];
-        let sealed = encrypt(&secret, "alice", b"history").unwrap();
-        assert_eq!(decrypt(&secret, "alice", &sealed).unwrap(), b"history");
-        assert!(decrypt(&[8u8; 32], "alice", &sealed).is_err(), "another identity");
-        assert!(decrypt(&secret, "bob", &sealed).is_err(), "moved to another account");
+        let sealed = encrypt(&secret, Use::Backup, "alice", b"history").unwrap();
+        assert_eq!(decrypt(&secret, Use::Backup, "alice", &sealed).unwrap(), b"history");
+        assert!(decrypt(&[8u8; 32], Use::Backup, "alice", &sealed).is_err(), "another identity");
+        assert!(decrypt(&secret, Use::Backup, "bob", &sealed).is_err(), "moved to another account");
+        assert!(decrypt(&secret, Use::Said, "alice", &sealed).is_err(), "taken for something else");
         let mut changed = sealed.clone();
         *changed.last_mut().unwrap() ^= 1;
-        assert!(decrypt(&secret, "alice", &changed).is_err(), "changed on the server");
+        assert!(decrypt(&secret, Use::Backup, "alice", &changed).is_err(), "changed on the server");
     }
 }

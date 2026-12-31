@@ -13,14 +13,16 @@ use gtk::{
     glib::{self, clone},
 };
 use tether_core::{
-    Attachment, Content, Conversation, ConversationKind, ConversationState, LinkPreview, MAX_FILE_SIZE, MAX_TEXT_SIZE,
-    Message, MessageBody, MessageStatus, NewFile, Person, pasted_as_file,
+    Attachment, Content, Conversation, ConversationKind, ConversationState, CustomEmoji, LinkPreview, MAX_FILE_SIZE,
+    MAX_TEXT_SIZE, Message, MessageBody, MessageStatus, NewFile, Offered, Person, pasted_as_file,
 };
 
 use crate::{
     actions, choosing, clock,
     details::{Details, Page},
-    dialogs, files, forward,
+    dialogs,
+    emojis::{self, Said, Sign},
+    files, forward,
     look::{self, Bead, Flight, Head, Hue, Leaving, Thread},
     media::{self, Video},
     moving, people, pictures, rt,
@@ -28,10 +30,9 @@ use crate::{
     ui::{Ui, sign_of},
     viewer::{self, Sight},
     voice, words,
-    zoom::px,
+    zoom::{among_letters, px},
 };
 
-mod emoji;
 mod finding;
 mod mentions;
 mod request;
@@ -43,6 +44,9 @@ use mentions::Mentions;
 const ALBUM_PAGE: u32 = 320;
 /// The same as on phones.
 const COMMON_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+/// As many emoji of one message as its menu offers to save.
+const MOST_TO_SAVE: usize = 6;
 
 /// How many messages are drawn at first: enough to fill a window, few enough
 /// that a conversation opens at once.
@@ -91,7 +95,7 @@ pub struct ConversationView {
     others: RefCell<Vec<Person>>,
     /// Everyone else, also in a chat with one person.
     members: RefCell<Vec<Person>>,
-    mentions: Mentions,
+    mentions: OnceCell<Rc<Mentions>>,
     /// Its details, while they're open.
     details: RefCell<Weak<Details>>,
     /// Blocks of messages, each in a row of its own. Not a box: one added on
@@ -264,6 +268,8 @@ struct Editing {
     /// The box and what's under it; moved into the message when it's redrawn.
     frame: gtk::Box,
     editor: gtk::TextView,
+    /// Kept for as long as it's edited.
+    _mentions: Rc<Mentions>,
 }
 
 /// Easing down to a message that just came.
@@ -602,15 +608,13 @@ impl ConversationView {
         let emoji = round("face-smile-symbolic", "Insert an Emoji (Ctrl+.)");
         emoji.add_css_class("flat");
         // Made when it's first wanted: there's a lot in it.
-        let chooser = OnceCell::new();
+        let panel = OnceCell::new();
         emoji.connect_clicked(clone!(
             #[weak]
+            ui,
+            #[weak]
             input,
-            move |button| {
-                let chooser = chooser.get_or_init(|| emoji::chooser_for(&input, button));
-                chooser.popup();
-                emoji::mark_tab(chooser);
-            }
+            move |button| panel.get_or_init(|| emojis::Panel::over_box(&ui, &input, button)).popup()
         ));
         // The keys that would open GTK's own, at the cursor.
         let choose = gtk::CallbackAction::new(clone!(
@@ -721,7 +725,6 @@ impl ConversationView {
         bottom.append(&end);
         bottom.append(&writing);
         let instead = adw::Bin::builder().visible(false).build();
-        let mentions = Mentions::new(&frame);
 
         let root = adw::ToolbarView::new();
         root.add_css_class("chat");
@@ -815,7 +818,7 @@ impl ConversationView {
             active: Cell::new(true),
             others: RefCell::default(),
             members: RefCell::default(),
-            mentions,
+            mentions: OnceCell::new(),
             details: RefCell::default(),
             messages,
             thread,
@@ -891,7 +894,7 @@ impl ConversationView {
         view.add_tools(&over);
         view.add_dropping(&dropping);
         view.add_finding();
-        view.add_mentions();
+        let _ = view.mentions.set(Mentions::new(&view, &view.input, &view.frame));
         to_newest.connect_clicked(clone!(
             #[weak]
             view,
@@ -1086,7 +1089,7 @@ impl ConversationView {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, state| {
-                if view.mention_key(key) {
+                if view.mentions.get().is_some_and(|mentions| mentions.key(key)) {
                     return glib::Propagation::Stop;
                 }
                 let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
@@ -2696,7 +2699,10 @@ impl ConversationView {
                     let text = label.text();
                     let start = if index == from { selection::boundary(&text, start) } else { 0 };
                     let end = if index == to { selection::boundary(&text, end) } else { text.len() };
-                    (start, end)
+                    match Said::of(label) {
+                        Some(said) if start < end => said.whole((start, end)),
+                        _ => (start, end),
+                    }
                 });
                 // Nothing of it: the drag only touched its edge.
                 let empty = part.is_some_and(|(start, end)| start >= end) || (part.is_none() && from == to);
@@ -2841,7 +2847,7 @@ impl ConversationView {
             line.append(&sender);
             let time = gtk::Label::builder().label(time).valign(gtk::Align::Baseline).build();
             time.add_css_class("meta");
-            time.set_tooltip_text(Some(&clock::full(message.sent_at)));
+            look::tip(&time, &clock::full(message.sent_at));
             line.append(&time);
             content.append(&line);
         }
@@ -2902,19 +2908,17 @@ impl ConversationView {
         };
         let mut words = None;
         match &message.body {
-            MessageBody::Text { text, link, .. } => {
+            MessageBody::Text { text, link, emojis, .. } => {
                 let label = text_label(text);
-                if let Some(markup) = words::formatted(text, &self.mentionable(ui)) {
-                    label.set_markup(&markup);
-                }
                 label.add_css_class("message-text");
                 label.set_cursor_from_name(Some("text"));
-                content.append(&label);
+                let shown = self.format(ui, &label, text, emojis);
+                content.append(&shown);
                 if let Some(editing) = self.editing.borrow().as_ref().filter(|editing| editing.id == message.id) {
                     let focused = editing.editor.has_focus();
                     editing.frame.unparent();
                     content.append(&editing.frame);
-                    label.set_visible(false);
+                    shown.set_visible(false);
                     if focused {
                         editing.editor.grab_focus();
                     }
@@ -2947,7 +2951,7 @@ impl ConversationView {
                 label.set_hexpand(false);
                 line.append(&label);
                 let when = gtk::Label::builder().label(time).css_classes(["meta"]).build();
-                when.set_tooltip_text(Some(&clock::full(message.sent_at)));
+                look::tip(&when, &clock::full(message.sent_at));
                 line.append(&when);
                 let button = |text: &str, class: &str| {
                     let button = gtk::Button::builder().label(text).valign(gtk::Align::Center).build();
@@ -3015,24 +3019,36 @@ impl ConversationView {
             pills.set_margin_top(px(3));
             pills.set_margin_bottom(px(3));
             for reaction in &message.reactions {
-                let label = if reaction.count > 1 {
-                    format!("{} {}", reaction.emoji, reaction.count)
-                } else {
-                    reaction.emoji.clone()
-                };
                 let who = reaction.names.join(", ");
                 let does = if reaction.mine { "Click to take yours back" } else { "Click to react the same" };
-                let pill = gtk::Button::builder().label(&label).tooltip_text(format!("{who}\n{does}")).build();
-                pill.update_property(&[gtk::accessible::Property::Label(&format!("{} from {who}", reaction.emoji))]);
+                let pill = gtk::Button::new();
+                look::tip(&pill, &format!("{who}\n{does}"));
+                let sign = Sign::from(reaction);
+                let count = (reaction.count > 1).then(|| reaction.count.to_string());
+                if let Some(custom) = &reaction.custom {
+                    let both = gtk::Box::new(gtk::Orientation::Horizontal, px(5));
+                    both.append(&ui.emojis.face(&ui.client, &custom.id(), &custom.name, among_letters(19)));
+                    if let Some(count) = &count {
+                        both.append(&gtk::Label::new(Some(count)));
+                    }
+                    pill.set_child(Some(&both));
+                } else {
+                    let count = count.map(|count| format!(" {count}")).unwrap_or_default();
+                    pill.set_label(&format!("{}{count}", reaction.emoji));
+                }
+                pill.update_property(&[
+                    gtk::accessible::Property::Label(&format!("{} from {who}", reaction.emoji)),
+                    gtk::accessible::Property::Description(does),
+                ]);
                 pill.add_css_class("reaction");
                 if reaction.mine {
                     pill.add_css_class("mine");
                 }
-                let (id, emoji, mine) = (message.id.clone(), reaction.emoji.clone(), reaction.mine);
+                let (id, mine) = (message.id.clone(), reaction.mine);
                 pill.connect_clicked(clone!(
                     #[weak(rename_to = view)]
                     self,
-                    move |_| view.react(&id, (!mine).then(|| emoji.clone()))
+                    move |_| view.react(&id, (!mine).then_some(&sign))
                 ));
                 pills.append(&pill);
             }
@@ -3053,10 +3069,24 @@ impl ConversationView {
         others.iter().map(|person| person.username.clone()).chain([ui.client.username()]).collect()
     }
 
+    /// Have a label show a text that somebody wrote. What to put in the window
+    /// for it is more than the label if there are pictures in it.
+    fn format(&self, ui: &Ui, label: &gtk::Label, text: &str, emojis: &[CustomEmoji]) -> gtk::Widget {
+        let Some(formatted) = words::formatted(text, &self.mentionable(ui), emojis) else {
+            return label.clone().upcast();
+        };
+        label.set_markup(&formatted.markup);
+        if formatted.emojis.is_empty() {
+            return label.clone().upcast();
+        }
+        ui.emojis.said(&ui.client, label, formatted.emojis, formatted.big).upcast()
+    }
+
     /// Send (or with `None`, take back) this account's reaction.
-    fn react(self: &Rc<Self>, message_id: &str, emoji: Option<String>) {
+    fn react(self: &Rc<Self>, message_id: &str, sign: Option<&Sign>) {
         let Some(ui) = self.ui.upgrade() else { return };
         let (client, id, message_id) = (ui.client.clone(), self.id.clone(), message_id.to_owned());
+        let emoji = sign.map(Sign::id);
         glib::spawn_future_local(async move {
             if let Err(error) = rt::run(async move { client.react(&id, &message_id, emoji.as_deref()).await }).await {
                 ui.toast(&error.to_string());
@@ -3259,14 +3289,16 @@ impl ConversationView {
             column.append(&file);
         }
         // A caption goes on one of them (the last, from Tether).
-        for caption in attachments.iter().filter_map(|(_, attachment)| attachment.caption.as_deref()) {
-            column.append(&self.caption(ui, caption));
+        for (caption, emojis) in
+            attachments.iter().filter_map(|(_, attachment)| Some((attachment.caption.as_deref()?, &attachment.emojis)))
+        {
+            column.append(&self.caption(ui, caption, emojis));
         }
         column.upcast()
     }
 
     /// What was written with a file, formatted like any other text.
-    fn caption(&self, ui: &Ui, text: &str) -> gtk::Label {
+    fn caption(&self, ui: &Ui, text: &str, emojis: &[CustomEmoji]) -> gtk::Widget {
         let label = gtk::Label::builder()
             .label(text)
             .wrap(true)
@@ -3274,10 +3306,7 @@ impl ConversationView {
             .xalign(0.0)
             .css_classes(["message-text"])
             .build();
-        if let Some(markup) = words::formatted(text, &self.mentionable(ui)) {
-            label.set_markup(&markup);
-        }
-        label
+        self.format(ui, &label, text, emojis)
     }
 
     /// A video that plays in the conversation. It's the same one when its
@@ -3406,7 +3435,7 @@ impl ConversationView {
             column.append(&files::card(ui, attachment));
         }
         if let Some(caption) = &attachment.caption {
-            column.append(&self.caption(ui, caption));
+            column.append(&self.caption(ui, caption, &attachment.emojis));
         }
         column.upcast()
     }
@@ -3811,7 +3840,7 @@ impl ConversationView {
         let unsent = unsent(message, part);
         let sent = message.status != MessageStatus::Failed;
         let answerable = matches!(message.body, MessageBody::Text { .. } | MessageBody::Attachment(_));
-        let mine = message.reactions.iter().find(|reaction| reaction.mine).map(|reaction| reaction.emoji.clone());
+        let mine = message.reactions.iter().find(|reaction| reaction.mine).map(Sign::from);
         let add = |section: &gio::Menu, name: &str, label: &str, run: Box<dyn Fn(Rc<Self>, Rc<Ui>)>| {
             let action = gio::SimpleAction::new(name, None);
             action.connect_activate(clone!(
@@ -3869,6 +3898,12 @@ impl ConversationView {
             actions.add_action(&react);
             let message = message.clone();
             add(&section, "reply", "Reply", Box::new(move |view, _| view.set_reply(Some(&message))));
+        }
+        // Those that somebody made, for whoever wants one, too.
+        let customs = customs(&members);
+        let saving = gio::Menu::new();
+        if !customs.is_empty() {
+            menu.append_section(None, &saving);
         }
         if answerable && sent {
             let ids = ids.clone();
@@ -3960,7 +3995,21 @@ impl ConversationView {
         let popup = Rc::new(move |bubble: &gtk::Box, x: i32, y: i32| {
             let Some(view) = view.upgrade() else { return };
             view.menu_at.set(Some((x, y)));
+            let Some(ui) = view.ui.upgrade() else { return };
+            let own: Vec<_> = ui.emojis.own().iter().map(CustomEmoji::id).collect();
+            // Those that are there to be had, and aren't yours.
+            let is_new = |emoji: &&CustomEmoji| !own.contains(&emoji.id()) && !ui.emojis.is_gone(&emoji.id());
+            let new: Vec<_> = customs.iter().filter(is_new).take(MOST_TO_SAVE).collect();
+            saving.remove_all();
+            for at in 0..new.len() {
+                let item = gio::MenuItem::new(None, None);
+                item.set_attribute_value("custom", Some(&format!("save-{at}").to_variant()));
+                saving.append_item(&item);
+            }
             let popover = gtk::PopoverMenu::from_model(Some(&menu));
+            for (at, emoji) in new.into_iter().enumerate() {
+                popover.add_child(&view.save_emoji(emoji, popover.upcast_ref()), &format!("save-{at}"));
+            }
             // Goes nowhere when the menu has no place for it.
             popover.add_child(&view.common_reactions(bubble, &id, mine.clone(), popover.upcast_ref()), "reactions");
             popover.set_has_arrow(false);
@@ -4060,18 +4109,42 @@ impl ConversationView {
         dialogs::open_on(popover, bubble.upcast_ref());
     }
 
+    /// What's in a message's menu to keep an emoji that somebody made.
+    fn save_emoji(self: &Rc<Self>, emoji: &CustomEmoji, popover: &gtk::Popover) -> gtk::Button {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
+        if let Some(ui) = self.ui.upgrade() {
+            line.append(&ui.emojis.face(&ui.client, &emoji.id(), &emoji.name, among_letters(20)));
+        }
+        line.append(&gtk::Label::new(Some(&format!("Save :{}:", emoji.name))));
+        let button = gtk::Button::builder().child(&line).css_classes(["flat", "save-emoji"]).build();
+        let emoji = emoji.clone();
+        button.connect_clicked(clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[weak]
+            popover,
+            move |_| {
+                popover.popdown();
+                if let Some(ui) = view.ui.upgrade() {
+                    emojis::save(&ui, &emoji);
+                }
+            }
+        ));
+        button
+    }
+
     /// A row with the usual reactions, and a way to any other, as on phones.
     /// `mine` is there already.
     fn common_reactions(
         self: &Rc<Self>,
         bubble: &gtk::Box,
         id: &str,
-        mine: Option<String>,
+        mine: Option<Sign>,
         popover: &gtk::Popover,
     ) -> gtk::Box {
         let row = gtk::Box::builder().spacing(px(2)).build();
         row.add_css_class("common-reactions");
-        let mut shown = COMMON_REACTIONS.map(str::to_owned);
+        let mut shown = COMMON_REACTIONS.map(Sign::usual);
         // Yours is among them even when it's another, to take it back.
         if let Some(mine) = &mine
             && !shown.contains(mine)
@@ -4079,9 +4152,15 @@ impl ConversationView {
             shown.rotate_right(1);
             shown[0] = mine.clone();
         }
-        for emoji in shown {
-            let is_mine = mine.as_ref() == Some(&emoji);
-            let button = gtk::Button::builder().label(&emoji).build();
+        for sign in shown {
+            let is_mine = mine.as_ref() == Some(&sign);
+            let button = gtk::Button::new();
+            match (&sign.custom, self.ui.upgrade()) {
+                (Some(emoji), Some(ui)) => {
+                    button.set_child(Some(&ui.emojis.face(&ui.client, &emoji.id(), &emoji.name, among_letters(24))));
+                }
+                _ => button.set_label(&sign.text),
+            }
             if is_mine {
                 button.set_tooltip_text(Some("Take Back"));
                 button.add_css_class("mine");
@@ -4095,7 +4174,7 @@ impl ConversationView {
                 popover,
                 move |_| {
                     popover.popdown();
-                    view.react(&id, (!is_mine).then(|| emoji.clone()));
+                    view.react(&id, (!is_mine).then_some(&sign));
                 }
             ));
             row.append(&button);
@@ -4119,20 +4198,32 @@ impl ConversationView {
     }
 
     /// Any emoji, for a reaction to that message. `mine` is there already.
-    fn choose_reaction(self: &Rc<Self>, bubble: &gtk::Box, id: &str, mine: Option<String>) {
-        let chooser = gtk::EmojiChooser::new();
-        chooser.connect_emoji_picked(clone!(
+    fn choose_reaction(self: &Rc<Self>, bubble: &gtk::Box, id: &str, mine: Option<Sign>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let choose = clone!(
             #[weak(rename_to = view)]
             self,
             #[to_owned]
             id,
-            move |_, emoji| {
+            #[strong]
+            mine,
+            move |offered: &Offered| {
                 // Choosing your current reaction again takes it back.
-                view.react(&id, (mine.as_deref() != Some(emoji)).then(|| emoji.to_owned()));
+                let sign = Sign::from(offered);
+                view.react(&id, (mine.as_ref() != Some(&sign)).then_some(&sign));
             }
-        ));
-        self.pop_up(chooser.upcast_ref(), bubble, id);
-        emoji::mark_tab(&chooser);
+        );
+        // It's there with the others then.
+        let again = clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[weak]
+            bubble,
+            #[to_owned]
+            id,
+            move |_: &Offered| view.choose_reaction(&bubble, &id, mine.clone())
+        );
+        self.pop_up(emojis::Panel::new(&ui, choose, again).upcast_ref(), bubble, id);
     }
 
     /// Change a message of yours where it is: its text turns into a box.
@@ -4164,6 +4255,7 @@ impl ConversationView {
         let field = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         field.add_css_class("composer-frame");
         field.append(&editor);
+        let mentions = Mentions::new(self, &editor, &field);
         let hint = gtk::Label::builder().label("Escape to cancel · Enter to save").xalign(0.0).build();
         hint.add_css_class("meta");
         let cancel = gtk::Button::builder().label("Cancel").build();
@@ -4181,17 +4273,23 @@ impl ConversationView {
         frame.add_css_class("editing");
         frame.append(&field);
         frame.append(&line);
-        if let Some(content) = label.parent().and_downcast::<gtk::Box>() {
-            content.insert_child_after(&frame, Some(&label));
+        let shown = emojis::around(&label);
+        if let Some(content) = shown.parent().and_downcast::<gtk::Box>() {
+            content.insert_child_after(&frame, Some(&shown));
         }
-        label.set_visible(false);
+        shown.set_visible(false);
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         keys.connect_key_pressed(clone!(
             #[weak(rename_to = view)]
             self,
+            #[weak]
+            mentions,
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, state| {
+                if mentions.key(key) {
+                    return glib::Propagation::Stop;
+                }
                 let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
                 if enter && !state.contains(gdk::ModifierType::SHIFT_MASK) {
                     view.end_edit(true);
@@ -4215,7 +4313,8 @@ impl ConversationView {
             self,
             move |_| view.end_edit(true)
         ));
-        *self.editing.borrow_mut() = Some(Editing { id: id.to_owned(), original, frame, editor: editor.clone() });
+        let id = id.to_owned();
+        *self.editing.borrow_mut() = Some(Editing { id, original, frame, editor: editor.clone(), _mentions: mentions });
         editor.grab_focus();
         let buffer = editor.buffer();
         buffer.place_cursor(&buffer.end_iter());
@@ -4240,8 +4339,8 @@ impl ConversationView {
         let had_focus = editing.editor.has_focus();
         if let Some(content) = editing.frame.parent().and_downcast::<gtk::Box>() {
             // The text it stood in for.
-            if let Some(label) = editing.frame.prev_sibling() {
-                label.set_visible(true);
+            if let Some(shown) = editing.frame.prev_sibling() {
+                shown.set_visible(true);
             }
             content.remove(&editing.frame);
         }
@@ -4565,6 +4664,20 @@ fn members<'a>(message: &'a Message, part: &'a Part) -> &'a [Message] {
     }
 }
 
+/// The emoji in these messages, and on them, that somebody made.
+fn customs(messages: &[Message]) -> Vec<CustomEmoji> {
+    let mut found: Vec<CustomEmoji> = Vec::new();
+    for message in messages {
+        let reactions = message.reactions.iter().filter_map(|reaction| reaction.custom.as_ref());
+        for emoji in message.body.emojis().iter().chain(reactions) {
+            if found.iter().all(|other| other.id() != emoji.id()) {
+                found.push(emoji.clone());
+            }
+        }
+    }
+    found
+}
+
 /// The ones that weren't sent, of a message and what's shown with it.
 fn unsent(message: &Message, part: &Part) -> Vec<String> {
     let members = members(message, part);
@@ -4878,6 +4991,7 @@ mod tests {
             mime: "image/png".into(),
             name: "a.png".into(),
             caption: None,
+            emojis: Vec::new(),
             voice: false,
             duration_ms: None,
             loudness: Vec::new(),

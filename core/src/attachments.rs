@@ -300,9 +300,11 @@ impl Client {
         if self.conversation(conversation_id)?.state != ConversationState::Active {
             return Ok(());
         }
+        let messages = self.messages(conversation_id, None, AHEAD_MESSAGES)?;
+        self.fetch_emojis_of(&messages).await?;
         let mut left = AHEAD_TOTAL;
         let mut learned = None;
-        for message in self.messages(conversation_id, None, AHEAD_MESSAGES)?.iter().rev() {
+        for message in messages.iter().rev() {
             let Some(file) = file_in(&message.body) else { continue };
             let shown = ["image/", "video/", "audio/"].iter().any(|kind| file.mime.starts_with(kind));
             if !shown || file.size >= AHEAD_FILE {

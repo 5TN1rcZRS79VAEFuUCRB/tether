@@ -36,6 +36,7 @@ const icons = {
   "info-outline": "info", "edit-delete": "trash-2", "edit-undo": "undo-2", "edit-redo": "redo-2",
   "emoji-recent": "clock", "emoji-people": "smile", "emoji-body": "hand", "emoji-nature": "leaf", "emoji-food": "utensils",
   "emoji-activities": "volleyball", "emoji-travel": "car", "emoji-objects": "lightbulb", "emoji-symbols": "hash", "emoji-flags": "flag",
+  "emoji-own": "sticker",
 };
 
 // ---- Each piece as a shape as wide as the line, with round ends. Together, filled, they are the line.

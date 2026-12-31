@@ -13,15 +13,36 @@
 //! Anybody can write anything, so a text that's twice as long takes twice the
 //! time and no more, whatever is in it, and none falls into more parts than an
 //! app can show at once.
+//!
+//! Emoji that somebody made stand in it as `:their_name:`, and what they look
+//! like is beside the text (see own.rs).
 
 use std::{cell::Cell, ops::Range};
 
-use crate::link::links;
+use crate::{emoji, link::links, payload::CustomEmoji};
 
 /// So many stretches of a message can differ from the text around them,
 const MOST_SPANS: usize = 1000;
+/// so many of them can be emoji that somebody made (each is a picture),
+const MOST_EMOJIS: usize = 200;
 /// and so many blocks can it have. Whatever comes after that stays as typed.
 const MOST_BLOCKS: usize = 300;
+
+/// How many more of them a message can have.
+struct Left {
+    spans: Cell<usize>,
+    emojis: Cell<usize>,
+}
+
+impl Left {
+    fn all() -> Self {
+        Self { spans: Cell::new(MOST_SPANS), emojis: Cell::new(MOST_EMOJIS) }
+    }
+
+    fn take(cell: &Cell<usize>, many: usize) {
+        cell.set(cell.get() - many);
+    }
+}
 
 /// A stretch of text with one style.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -35,15 +56,19 @@ pub struct Span {
     pub link: Option<String>,
     /// An `@username` of someone in the conversation.
     pub mention: bool,
+    /// Which one it is, when it's the name of an emoji that somebody made.
+    pub emoji: Option<String>,
 }
 
 impl Span {
     /// It's a part of the same stretch, if they're neighbours.
     fn looks_like(&self, other: &Self) -> bool {
-        let Self { text: _, bold, italic, strike, code, link, mention } = self;
+        let Self { text: _, bold, italic, strike, code, link, mention, emoji } = self;
         (*bold, *italic, *strike, *code, *mention)
             == (other.bold, other.italic, other.strike, other.code, other.mention)
             && *link == other.link
+            && emoji.is_none()
+            && other.emoji.is_none()
     }
 }
 
@@ -61,12 +86,11 @@ pub enum Block {
 
 /// The text, formatted.
 pub fn format(text: &str) -> Vec<Block> {
-    blocks(text, &Cell::new(MOST_SPANS))
+    blocks(text, &[], &Left::all())
 }
 
-/// `left`: how many stretches of it may still look different.
-fn blocks(text: &str, left: &Cell<usize>) -> Vec<Block> {
-    let inline = |text: &str| inline(text, left);
+fn blocks(text: &str, emojis: &[CustomEmoji], left: &Left) -> Vec<Block> {
+    let inline = |text: &str| inline(text, emojis, left);
     let lines: Vec<&str> = text.split('\n').collect();
     let fenced = lines.iter().rposition(|line| line.trim_end().ends_with("```")).unwrap_or(0);
     let mut blocks = Vec::new();
@@ -118,10 +142,11 @@ fn blocks(text: &str, left: &Cell<usize>) -> Vec<Block> {
     blocks
 }
 
-/// The text, formatted, with the `@username`s of these people marked.
-pub fn format_for(text: &str, people: &[String]) -> Vec<Block> {
-    let left = Cell::new(MOST_SPANS);
-    let mut blocks = blocks(text, &left);
+/// The text, formatted, with the `@username`s of these people marked, and the
+/// emoji in it that somebody made.
+pub fn format_for(text: &str, people: &[String], emojis: &[CustomEmoji]) -> Vec<Block> {
+    let left = Left::all();
+    let mut blocks = blocks(text, emojis, &left);
     if !people.is_empty() && text.contains('@') {
         for block in &mut blocks {
             match block {
@@ -136,17 +161,17 @@ pub fn format_for(text: &str, people: &[String]) -> Vec<Block> {
 }
 
 /// One span, cut up where it mentions someone.
-fn mark(span: Span, people: &[String], left: &Cell<usize>) -> Vec<Span> {
+fn mark(span: Span, people: &[String], left: &Left) -> Vec<Span> {
     if span.code || span.link.is_some() {
         return vec![span];
     }
     let mut found: Vec<Range<usize>> = people.iter().flat_map(|name| mentions(&span.text, name)).collect();
     found.sort_by_key(|range| range.start);
-    found.truncate(left.get());
+    found.truncate(left.spans.get());
     if found.is_empty() {
         return vec![span];
     }
-    left.set(left.get() - found.len());
+    Left::take(&left.spans, found.len());
     let mut spans = Vec::new();
     let mut done = 0;
     let mut push = |range: Range<usize>, mention: bool| {
@@ -270,28 +295,29 @@ fn item(line: &str) -> Option<(String, u8, &str)> {
     None
 }
 
-/// What can't hold markers: code and links.
+/// What can't hold markers: code, links, and the names of emoji.
 enum Kept {
     Code(Range<usize>, Range<usize>),
     Link(Range<usize>),
+    Emoji(Range<usize>, String),
 }
 
 impl Kept {
     fn whole(&self) -> &Range<usize> {
         match self {
-            Self::Code(whole, _) | Self::Link(whole) => whole,
+            Self::Code(whole, _) | Self::Link(whole) | Self::Emoji(whole, _) => whole,
         }
     }
 }
 
-fn inline(text: &str, left: &Cell<usize>) -> Vec<Span> {
-    let mut kept = kept(text);
-    kept.truncate(left.get());
-    left.set(left.get() - kept.len());
+fn inline(text: &str, emojis: &[CustomEmoji], left: &Left) -> Vec<Span> {
+    let mut kept = kept(text, emojis, left);
+    kept.truncate(left.spans.get());
+    Left::take(&left.spans, kept.len());
     let mut spans = Vec::new();
     Inline { text, kept: &kept, left, unclosed: Default::default(), spans: &mut spans }
         .run(0..text.len(), &Span::default());
-    // Neighbours alike are one.
+    // Neighbours alike are one, but for emoji.
     let mut merged: Vec<Span> = Vec::new();
     for span in spans.into_iter().filter(|span| !span.text.is_empty()) {
         match merged.last_mut() {
@@ -302,7 +328,8 @@ fn inline(text: &str, left: &Cell<usize>) -> Vec<Span> {
     merged
 }
 
-fn kept(text: &str) -> Vec<Kept> {
+/// In order, and none within another.
+fn kept(text: &str, emojis: &[CustomEmoji], left: &Left) -> Vec<Kept> {
     let mut kept = Vec::new();
     let bytes = text.as_bytes();
     let mut at = 0;
@@ -344,17 +371,38 @@ fn kept(text: &str) -> Vec<Kept> {
             _ => at += run,
         }
     }
-    // Those in code don't matter: nothing looks for them there.
-    kept.extend(links(text).into_iter().map(Kept::Link));
+    let links: Vec<_> = links(text).into_iter().map(Kept::Link).filter(|link| is_free(&kept, link)).collect();
+    kept.extend(links);
+    kept.sort_by_key(|kept| kept.whole().start);
+    if emojis.is_empty() {
+        return kept;
+    }
+    let called = |name: &str| emojis.iter().find(|emoji| emoji.name.eq_ignore_ascii_case(name));
+    let names: Vec<_> = emoji::names(text, |name| called(name).is_some())
+        .into_iter()
+        .filter_map(|name| {
+            let id = called(&text[name.start + 1..name.end - 1])?.id();
+            Some(Kept::Emoji(name, id)).filter(|name| is_free(&kept, name))
+        })
+        .take(left.emojis.get())
+        .collect();
+    Left::take(&left.emojis, names.len());
+    kept.extend(names);
     kept.sort_by_key(|kept| kept.whole().start);
     kept
+}
+
+/// Whether nothing of what's `kept` is where that one is.
+fn is_free(kept: &[Kept], one: &Kept) -> bool {
+    let next = kept.partition_point(|other| other.whole().end <= one.whole().start);
+    kept.get(next).is_none_or(|other| one.whole().end <= other.whole().start)
 }
 
 struct Inline<'a> {
     text: &'a str,
     /// In order.
     kept: &'a [Kept],
-    left: &'a Cell<usize>,
+    left: &'a Left,
     /// Up to where nothing closes a marker: for each of `*`, `_` and `~`, by
     /// how long it is.
     unclosed: [[usize; 3]; 3],
@@ -389,6 +437,10 @@ impl<'a> Inline<'a> {
                         self.push(&address, &Span { link: Some(address.clone()), ..style.clone() });
                         at = link.end;
                     }
+                    Kept::Emoji(name, id) => {
+                        self.push(&text[name.clone()], &Span { emoji: Some(id.clone()), ..style.clone() });
+                        at = name.end;
+                    }
                 }
                 plain = at;
                 continue;
@@ -408,10 +460,10 @@ impl<'a> Inline<'a> {
                 continue;
             }
             if matches!(character, '*' | '_' | '~')
-                && self.left.get() > 0
+                && self.left.spans.get() > 0
                 && let Some((length, close)) = self.closing(at, range.end, character)
             {
-                self.left.set(self.left.get() - 1);
+                Left::take(&self.left.spans, 1);
                 self.push(&text[plain..at], style);
                 let mut inner = style.clone();
                 match (character, length) {
@@ -541,7 +593,7 @@ mod tests {
         let people = ["bob".to_owned(), "mia.k".to_owned()];
         let mention = |text: &str| Span { mention: true, ..span(text) };
         assert_eq!(
-            format_for("hi @Bob and @mia.k, not @sam or `@bob`", &people),
+            format_for("hi @Bob and @mia.k, not @sam or `@bob`", &people, &[]),
             [Block::Paragraph(vec![
                 span("hi "),
                 mention("@Bob"),
@@ -551,8 +603,49 @@ mod tests {
                 Span { code: true, ..span("@bob") },
             ])]
         );
-        let Block::Paragraph(bold) = &format_for("**ask @bob**", &people)[0] else { panic!() };
+        let Block::Paragraph(bold) = &format_for("**ask @bob**", &people, &[])[0] else { panic!() };
         assert_eq!(bold, &[Span { bold: true, ..span("ask ") }, Span { bold: true, ..mention("@bob") }]);
+    }
+
+    fn emoji(name: &str, hash: u8) -> CustomEmoji {
+        CustomEmoji::called(name.into(), &hex::encode([hash; 32]))
+    }
+
+    #[test]
+    fn emoji_that_somebody_made_are_marked() {
+        let emojis = [emoji("toast", 1), emoji("bob_hat", 2), emoji("http", 3)];
+        let marked = |text: &str| match format_for(text, &["bob".into()], &emojis).as_slice() {
+            [Block::Paragraph(spans)] => spans.clone(),
+            other => panic!("{other:?}"),
+        };
+        let toast = |text: &str| Span { emoji: Some("01".repeat(32)), ..span(text) };
+        let hat = Span { emoji: Some("02".repeat(32)), ..span(":bob_hat:") };
+        assert_eq!(
+            marked("a :toast:, :Toast: and :fire:"),
+            [span("a "), toast(":toast:"), span(", "), toast(":Toast:"), span(" and :fire:")]
+        );
+        // Each is one of its own, also next to each other.
+        assert_eq!(marked(":toast::toast::bob_hat:"), [toast(":toast:"), toast(":toast:"), hat.clone()]);
+        let code = |text: &str| Span { code: true, ..span(text) };
+        assert_eq!(marked(":toast:`a`:toast:"), [toast(":toast:"), code("a"), toast(":toast:")]);
+        assert_eq!(
+            marked("**:toast: _:bob_hat:_**"),
+            [
+                Span { bold: true, ..toast(":toast:") },
+                Span { bold: true, ..span(" ") },
+                Span { bold: true, italic: true, ..hat }
+            ]
+        );
+        // Not in code, nor in a link.
+        assert_eq!(marked("`https://b.example :toast:`:toast:"), [code("https://b.example :toast:"), toast(":toast:")]);
+        for text in ["`:toast:`", "https://example.com/:toast:/", "a:http://example.com", "\\:toast"] {
+            assert!(marked(text).iter().all(|span| span.emoji.is_none()), "{text}");
+        }
+        for block in format_for("> :toast:\n- :toast:", &[], &emojis) {
+            let (Block::Quote(spans) | Block::Item { spans, .. }) = block else { panic!("{block:?}") };
+            assert_eq!(spans, [toast(":toast:")]);
+        }
+        assert_eq!(format("a :toast:"), [Block::Paragraph(vec![span("a :toast:")])]);
     }
 
     fn span(text: &str) -> Span {
@@ -613,7 +706,7 @@ mod tests {
         assert_eq!(spans.last(), Some(&span(" *a* *a* ")));
         // Whatever it is that looks different, all through a message.
         let text = "- https://a.example\n`b` @bob @bob\n".repeat(MOST_BLOCKS);
-        let blocks = format_for(&text, &["bob".into()]);
+        let blocks = format_for(&text, &["bob".into()], &[]);
         let spans = blocks.iter().flat_map(|block| match block {
             Block::Paragraph(spans) | Block::Item { spans, .. } => spans.as_slice(),
             _ => panic!("{block:?}"),
@@ -625,6 +718,11 @@ mod tests {
             people += usize::from(span.mention);
         }
         assert_eq!((links, codes, people), (MOST_BLOCKS, MOST_BLOCKS, MOST_SPANS - 2 * MOST_BLOCKS));
+
+        for text in [":toast: ", "- :toast:\n", ":toast:", "`https://b.example :toast:` :toast: "] {
+            let blocks = format_for(&text.repeat(MOST_EMOJIS + 2), &[], &[emoji("toast", 1)]);
+            assert_eq!(format!("{blocks:?}").matches("emoji: Some").count(), MOST_EMOJIS, "{text}");
+        }
 
         let mut blocks = format(&"- a\n".repeat(MOST_BLOCKS + 2));
         assert_eq!(blocks.pop(), Some(Block::Paragraph(vec![span("- a\n- a\n")])));
@@ -660,10 +758,14 @@ mod tests {
             full("```a b\n"),
             full("@bob "),
             full("- *a\n"),
+            full(":ab:"),
+            full("*a :ab: "),
+            full(":ab: https://b.example `:ab:` "),
             "*a ".repeat(10_000) + &"b* ".repeat(10_000),
             "https://a.example/".to_owned() + &")".repeat(65_000),
         ] {
-            format_for(&text, &["bob".into()]);
+            format_for(&text, &["bob".into()], &[emoji("ab", 1)]);
+            emoji::few(&text, &["ab".into()]);
             plain(&text);
             // (Half a second for all of them here, but a computer may be busy.)
             assert!(began.elapsed() < std::time::Duration::from_secs(30), "{:.40}", text);

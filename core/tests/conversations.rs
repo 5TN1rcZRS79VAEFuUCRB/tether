@@ -44,7 +44,10 @@ async fn direct_messages_reach_offline_devices() {
     alice.sync().await.unwrap();
     let edited = alice.messages(&dm, None, 10).unwrap().pop().unwrap();
     assert!(edited.edited);
-    assert_eq!(edited.body, MessageBody::Text { text: "hey alice!".into(), reply_to: None, link: None });
+    assert_eq!(
+        edited.body,
+        MessageBody::Text { text: "hey alice!".into(), reply_to: None, link: None, emojis: Vec::new() }
+    );
 
     alice.react(&dm, &reply.id, Some("👍")).await.unwrap();
     bob.sync().await.unwrap();
@@ -515,7 +518,8 @@ async fn live_stream_delivers_without_polling() {
     let got = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             if let Ok(Event::Message { message, .. }) = events.recv().await
-                && message.body == (MessageBody::Text { text: "live!".into(), reply_to: None, link: None })
+                && message.body
+                    == (MessageBody::Text { text: "live!".into(), reply_to: None, link: None, emojis: Vec::new() })
             {
                 return message;
             }

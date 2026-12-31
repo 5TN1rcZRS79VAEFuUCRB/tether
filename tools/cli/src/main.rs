@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
 use rand::RngCore;
 mod rpc;
 
-use tether_core::{CallJoin, Client, ClientConfig, Conversation, Event, Message, MessageBody};
+use tether_core::{CallJoin, Client, ClientConfig, Conversation, EmojiPicture, Event, Message, MessageBody};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -112,7 +112,8 @@ enum Command {
         message: String,
         text: Vec<String>,
     },
-    /// React to a message; leave out the emoji to take yours back.
+    /// React to a message, also with the :name: of one of your own emoji;
+    /// leave out the emoji to take yours back.
     React {
         conversation: String,
         message: String,
@@ -174,6 +175,28 @@ enum Command {
     /// Save someone's profile picture (yours too), if this device has it.
     GetPicture {
         username: String,
+        output: PathBuf,
+    },
+    /// List your own emoji.
+    Emojis,
+    /// Make an emoji of a small PNG, JPEG or WebP, or of a GIF.
+    AddEmoji {
+        name: String,
+        path: PathBuf,
+    },
+    /// Keep somebody's emoji (`read` shows its id) as one of yours, or give one
+    /// of yours another name.
+    SaveEmoji {
+        id: String,
+        name: String,
+    },
+    /// Take one away from yours.
+    RemoveEmoji {
+        name: String,
+    },
+    /// Save what an emoji looks like.
+    GetEmoji {
+        id: String,
         output: PathBuf,
     },
     /// Fetch everything waiting on the server.
@@ -303,6 +326,10 @@ fn print_message(message: &Message) {
             if reaction.count > 1 { reaction.count.to_string() } else { String::new() }
         ));
     }
+    let theirs = message.reactions.iter().filter_map(|reaction| reaction.custom.as_ref());
+    for emoji in message.body.emojis().iter().chain(theirs) {
+        extras.push_str(&format!(" [emoji {} id {}]", emoji.name, emoji.id()));
+    }
     if message.seen_by > 0 {
         extras.push_str(&format!(" [seen by {}]", message.seen_by));
     }
@@ -318,6 +345,13 @@ fn resolve_message(client: &Client, conversation_id: &str, prefix: &str) -> Resu
         .find(|message| message.id.starts_with(prefix))
         .map(|message| message.id)
         .ok_or_else(|| anyhow::anyhow!("no message starting with {prefix}"))
+}
+
+/// The id of one of this account's own emoji, if `emoji` is its name between
+/// colons, as `Client::react` wants it.
+fn sign(client: &Client, emoji: String) -> Result<String> {
+    let own = client.own_emojis()?.into_iter().find(|own| format!(":{}:", own.name) == emoji);
+    Ok(own.map_or(emoji, |own| own.id()))
 }
 
 /// Say so when the server couldn't be reached.
@@ -474,6 +508,7 @@ async fn main() -> Result<()> {
         Command::React { conversation, message, emoji } => {
             let id = resolve(&client, &conversation)?;
             let target = resolve_message(&client, &id, &message)?;
+            let emoji = emoji.map(|emoji| sign(&client, emoji)).transpose()?;
             client.react(&id, &target, emoji.as_deref()).await?;
         }
         Command::Edit { conversation, message, text } => {
@@ -543,6 +578,28 @@ async fn main() -> Result<()> {
                 None => println!("no picture for @{username}"),
             }
         }
+        Command::Emojis => {
+            for emoji in client.own_emojis()? {
+                println!(":{}:  {}", emoji.name, emoji.id());
+            }
+        }
+        Command::AddEmoji { name, path } => {
+            let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            println!("{}", client.add_emoji(&name, &bytes)?.id());
+        }
+        Command::SaveEmoji { id, name } => client.save_emoji(&id, &name)?,
+        Command::RemoveEmoji { name } => {
+            let own = client.own_emojis()?.into_iter().find(|own| own.name == name);
+            client.remove_emoji(&own.with_context(|| format!("none of yours is called {name}"))?.id())?;
+        }
+        Command::GetEmoji { id, output } => match client.emoji_picture(&id)? {
+            EmojiPicture::Here { bytes, mime } => {
+                std::fs::write(&output, &bytes).with_context(|| format!("writing {}", output.display()))?;
+                println!("saved {} bytes, {mime}", bytes.len());
+            }
+            EmojiPicture::Coming => bail!("it isn't here yet"),
+            EmojiPicture::Gone => bail!("it can't be had"),
+        },
         Command::GetFile { conversation, message_id, output } => {
             let id = resolve(&client, &conversation)?;
             let message = client

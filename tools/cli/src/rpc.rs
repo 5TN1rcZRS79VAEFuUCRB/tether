@@ -13,7 +13,8 @@
 //!   means it waits for the connection
 //! - `send_file {conversation_id, path, caption?}` → `{message_id, status}`
 //! - `get_file {conversation_id, message_id, output}` → `{path, size, mime}`
-//! - `react {conversation_id, message_id, emoji?}`
+//! - `react {conversation_id, message_id, emoji?}`; one of your own is its `:name:`
+//! - `emojis` → your own, `[{name, id}]`, `add_emoji {name, path}` → `{id}`, `save_emoji {id, name}`: somebody else's
 //! - `typing {conversation_id, typing}`
 //! - `mark_read {conversation_id}`
 //! - `accept {conversation_id}`
@@ -41,7 +42,9 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tether_core::{Client, Conversation, ConversationKind, ConversationState, Event, Message, MessageBody};
+use tether_core::{
+    Client, Conversation, ConversationKind, ConversationState, CustomEmoji, Event, Message, MessageBody,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::mpsc,
@@ -159,6 +162,18 @@ struct GetFileParams {
     conversation_id: String,
     message_id: String,
     output: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct AddEmojiParams {
+    name: String,
+    path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct SaveEmojiParams {
+    id: String,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -326,7 +341,19 @@ async fn handle(client: &Client, watching: &AtomicBool, method: &str, params: Va
         "react" => {
             let ReactParams { conversation_id, message_id, emoji } = parse(params)?;
             known(client, &conversation_id)?;
+            let emoji = emoji.map(|emoji| crate::sign(client, emoji)).transpose()?;
             client.react(&conversation_id, &message_id, emoji.as_deref()).await?;
+            Ok(json!({"ok": true}))
+        }
+        "emojis" => Ok(emojis_json(&client.own_emojis()?)),
+        "add_emoji" => {
+            let AddEmojiParams { name, path } = parse(params)?;
+            let bytes = tokio::fs::read(&path).await.with_context(|| format!("reading {}", path.display()))?;
+            Ok(json!({"id": client.add_emoji(&name, &bytes)?.id()}))
+        }
+        "save_emoji" => {
+            let SaveEmojiParams { id, name } = parse(params)?;
+            client.save_emoji(&id, &name)?;
             Ok(json!({"ok": true}))
         }
         "typing" => {
@@ -476,6 +503,10 @@ fn conversation_json(conversation: &Conversation) -> Value {
     })
 }
 
+fn emojis_json(emojis: &[CustomEmoji]) -> Value {
+    emojis.iter().map(|emoji| json!({"name": emoji.name, "id": emoji.id()})).collect()
+}
+
 /// A message as a notification. Attachment keys stay on this device; use
 /// `get_file` to fetch the decrypted file.
 fn message_json(client: &Client, message: &Message, silent: bool) -> Value {
@@ -511,6 +542,9 @@ fn message_json(client: &Client, message: &Message, silent: bool) -> Value {
         MessageBody::Deleted => json!({"type": "deleted"}),
     };
     value["body"] = body;
+    if !message.body.emojis().is_empty() {
+        value["emojis"] = emojis_json(message.body.emojis());
+    }
     if let Some(quote) = &message.reply {
         value["reply"] = json!({
             "message_id": quote.message_id,

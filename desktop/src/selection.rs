@@ -4,6 +4,8 @@
 
 use gtk::pango;
 
+use crate::emojis::Said;
+
 /// A place in the conversation: a message, and how far into its text (bytes).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spot {
@@ -96,18 +98,23 @@ pub fn word(text: &str, at: usize) -> (usize, usize) {
     if start == end { (at, at + text[at..].chars().next().map_or(0, char::len_utf8)) } else { (start, end) }
 }
 
-/// Colour in part of a label, or nothing.
-pub fn highlight(label: &gtk::Label, part: Option<(usize, usize)>) {
-    // GTK mixes the colour into a formatted label's own styling, where taking
-    // it away doesn't reach: start again from the markup.
-    if label.uses_markup() && label.attributes().is_some() {
+/// Take a label's attributes away. GTK mixes them into a formatted label's own
+/// styling, where taking them away doesn't reach: start again from the markup.
+pub fn plain_again(label: &gtk::Label) {
+    let formatted = label.uses_markup() && label.attributes().is_some();
+    label.set_attributes(None);
+    if formatted {
         let markup = label.label();
-        label.set_attributes(None);
         label.set_label("");
         label.set_markup(&markup);
     }
+}
+
+/// Colour in part of a label, or nothing.
+pub fn highlight(label: &gtk::Label, part: Option<(usize, usize)>) {
+    let said = Said::of(label);
     let Some((start, end)) = part.filter(|(start, end)| start < end) else {
-        return label.set_attributes(None);
+        return said.map_or_else(|| plain_again(label), |said| said.mark(None));
     };
     let color = crate::look::mine().line();
     let channel = |value: f32| (value * 65535.0) as u16;
@@ -119,6 +126,10 @@ pub fn highlight(label: &gtk::Label, part: Option<(usize, usize)>) {
     };
     add(pango::AttrColor::new_background(channel(color.red()), channel(color.green()), channel(color.blue())).into());
     add(pango::AttrInt::new_background_alpha(channel(0.35)).into());
+    if let Some(said) = said {
+        return said.mark(Some(attributes));
+    }
+    plain_again(label);
     label.set_attributes(Some(&attributes));
 }
 

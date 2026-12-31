@@ -11,6 +11,22 @@ pub fn size_of(bytes: &[u8]) -> Option<(u32, u32)> {
     sensible(width, height)
 }
 
+/// What kind of picture this is, by how it starts, of those that all apps
+/// can show.
+pub(crate) fn kind_of(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else {
+        None
+    }
+}
+
 /// Anyone can claim any size: nothing that would make a chat unusable.
 pub(crate) fn sensible(width: u32, height: u32) -> Option<(u32, u32)> {
     let range = 1..=50_000;
@@ -26,36 +42,45 @@ pub fn orientation(bytes: &[u8]) -> u8 {
 /// Whether a picture moves: a GIF or WebP with more than one frame.
 pub fn moves(bytes: &[u8]) -> bool {
     let webp = bytes.starts_with(b"RIFF") && bytes.get(8..16) == Some(b"WEBPVP8X");
-    (webp && bytes.get(20).is_some_and(|flags| flags & 2 != 0)) || gif_frames(bytes, 2) == Some(2)
+    (webp && bytes.get(20).is_some_and(|flags| flags & 2 != 0)) || gif_frames(bytes, 2) == 2
 }
 
-/// Counts a GIF's frames, up to `most`.
-fn gif_frames(bytes: &[u8], most: usize) -> Option<usize> {
-    bytes.starts_with(b"GIF8").then_some(())?;
-    // How long the table of colours is that these flags announce.
-    let colours = |flags: u8| if flags & 0x80 != 0 { 3 << ((flags & 7) + 1) } else { 0 };
-    let mut at = 13 + colours(*bytes.get(10)?);
+/// How many whole frames a GIF has, up to `most`.
+pub(crate) fn gif_frames(bytes: &[u8], most: usize) -> usize {
     let mut frames = 0;
-    while frames < most {
-        match *bytes.get(at)? {
-            // Something about the next frame, or a comment.
-            0x21 => at += 2,
-            0x2c => {
-                frames += 1;
-                at += 11 + colours(*bytes.get(at + 9)?);
+    // `None`: it ends too early.
+    let mut count = || {
+        bytes.starts_with(b"GIF8").then_some(())?;
+        // How long the table of colours is that these flags announce.
+        let colours = |flags: u8| if flags & 0x80 != 0 { 3 << ((flags & 7) + 1) } else { 0 };
+        let mut at = 13 + colours(*bytes.get(10)?);
+        while frames < most {
+            let frame = match *bytes.get(at)? {
+                // Something about the next frame, or a comment.
+                0x21 => {
+                    at += 2;
+                    0
+                }
+                0x2c => {
+                    at += 11 + colours(*bytes.get(at + 9)?);
+                    1
+                }
+                _ => break,
+            };
+            // What's in it comes in pieces, each after its length.
+            loop {
+                let length = usize::from(*bytes.get(at)?);
+                at += 1 + length;
+                if length == 0 {
+                    break;
+                }
             }
-            _ => break,
+            frames += frame;
         }
-        // What's in it comes in pieces, each after its length.
-        loop {
-            let length = usize::from(*bytes.get(at)?);
-            at += 1 + length;
-            if length == 0 {
-                break;
-            }
-        }
-    }
-    Some(frames)
+        Some(())
+    };
+    count();
+    frames
 }
 
 fn number<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {

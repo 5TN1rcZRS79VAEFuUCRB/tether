@@ -15,6 +15,7 @@ mod copied;
 mod details;
 mod devices;
 mod dialogs;
+mod emojis;
 mod files;
 #[cfg(windows)]
 mod fonts;

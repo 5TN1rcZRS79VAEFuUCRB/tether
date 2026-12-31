@@ -50,7 +50,7 @@ pub struct Profile {
     pub picture: Option<Picture>,
 }
 
-/// A profile picture: encrypted on the server like an attachment.
+/// A profile picture, or an emoji's: encrypted on the server like an attachment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picture {
     pub blob_id: String,
@@ -61,6 +61,28 @@ pub struct Picture {
     pub mime: String,
 }
 
+/// An emoji that somebody made (see own.rs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomEmoji {
+    /// What they call it: `toast`, for the `:toast:` that stands in the text.
+    pub name: String,
+    pub picture: Picture,
+}
+
+impl CustomEmoji {
+    /// The same for everybody who has it, whatever they call it.
+    pub fn id(&self) -> String {
+        hex::encode(&self.picture.sha256)
+    }
+
+    /// As much of one as it takes to find it in a text: by its `id`, and what
+    /// it's called there.
+    pub fn called(name: String, id: &str) -> Self {
+        let sha256 = hex::decode(id).unwrap_or_default();
+        Self { name, picture: Picture { blob_id: String::new(), key: Vec::new(), sha256, mime: String::new() } }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Body {
@@ -68,11 +90,16 @@ pub enum Body {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_to: Option<String>,
+        /// Those in it that somebody made. Apps from before show their names.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        emojis: Vec<CustomEmoji>,
     },
     Attachment(Attachment),
     Edit {
         target: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        emojis: Vec<CustomEmoji>,
     },
     Delete {
         target: String,
@@ -82,6 +109,10 @@ pub enum Body {
         emoji: String,
         #[serde(default)]
         remove: bool,
+        /// One that somebody made. `emoji` is as much of its name then as apps
+        /// from before take for one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        custom: Option<CustomEmoji>,
     },
     /// The sender has read everything up to this server time.
     Read {
@@ -138,9 +169,28 @@ pub enum Body {
         /// that's what this asked for.
         epoch: u64,
     },
+    /// What only the sender's other devices can read, and is about them: that
+    /// their own emoji changed (see own.rs).
+    Own {
+        #[serde(with = "serde_bytes_compat")]
+        sealed: Vec<u8>,
+    },
     /// Anything this version doesn't understand.
     #[serde(other)]
     Unknown,
+}
+
+impl Body {
+    /// The emoji in it that somebody made.
+    pub(crate) fn emojis_mut(&mut self) -> &mut [CustomEmoji] {
+        match self {
+            Self::Text { emojis, .. } | Self::Edit { emojis, .. } | Self::Attachment(Attachment { emojis, .. }) => {
+                emojis
+            }
+            Self::Reaction { custom, .. } => custom.as_mut_slice(),
+            _ => &mut [],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +272,9 @@ pub struct Attachment {
     /// before that show the file without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// Those in its caption that somebody made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emojis: Vec<CustomEmoji>,
 }
 
 /// Where an attachment belongs among those sent together.
@@ -311,6 +364,7 @@ impl Attachment {
             height: None,
             album: None,
             reply_to: None,
+            emojis: Vec::new(),
         }
     }
 
@@ -439,13 +493,13 @@ mod tests {
         let come = |body: Body| Envelope::decode(&Envelope::new(body).encode()).unwrap().body;
         let (long, most, some) = ("é".repeat(40_000), "é".repeat(MAX_TEXT_SIZE / 2), "é".repeat(2000));
         for text in [&long, &(long.clone() + "a"), &("a".to_owned() + &long)] {
-            let there = come(Body::Text { text: text.clone(), reply_to: None });
+            let there = come(Body::Text { text: text.clone(), emojis: Vec::new(), reply_to: None });
             let Body::Text { text: there, .. } = there else { panic!("{there:?}") };
             assert!(text.starts_with(&there) && (MAX_TEXT_SIZE - 1..=MAX_TEXT_SIZE).contains(&there.len()));
         }
         assert_eq!(
-            come(Body::Edit { target: "a".into(), text: long.clone() }),
-            Body::Edit { target: "a".into(), text: most.clone() }
+            come(Body::Edit { target: "a".into(), text: long.clone(), emojis: Vec::new() }),
+            Body::Edit { target: "a".into(), text: most.clone(), emojis: Vec::new() }
         );
         let group = |name: &str| Body::Meta {
             kind: ConversationKind::Group,
@@ -488,7 +542,7 @@ mod tests {
     #[test]
     fn round_trips() {
         let envelopes = [
-            Envelope::new(Body::Text { text: "hi".into(), reply_to: None }),
+            Envelope::new(Body::Text { text: "hi".into(), reply_to: None, emojis: Vec::new() }),
             Envelope::new(Body::Meta {
                 kind: ConversationKind::Group,
                 name: Some("Friends".into()),
@@ -514,6 +568,7 @@ mod tests {
                 height: Some(480),
                 album: Some(Album { id: "x1".into(), index: 1, count: 3 }),
                 reply_to: Some("ab".repeat(16)),
+                emojis: Vec::new(),
             })),
             Envelope::new(Body::Attachment(Attachment {
                 blob_id: "v".into(),
@@ -530,6 +585,7 @@ mod tests {
                 height: None,
                 album: None,
                 reply_to: None,
+                emojis: Vec::new(),
             })),
         ];
         for envelope in envelopes {
@@ -556,7 +612,7 @@ mod tests {
             id: String,
             body: Body,
         }
-        let mut envelope = Envelope::new(Body::Text { text: "hi".into(), reply_to: None });
+        let mut envelope = Envelope::new(Body::Text { text: "hi".into(), reply_to: None, emojis: Vec::new() });
         envelope.profile = Some(Profile { changed_at: 1, picture: None });
         let old: Old = ciborium::from_reader(envelope.encode().as_slice()).unwrap();
         assert_eq!(old.id, envelope.id);

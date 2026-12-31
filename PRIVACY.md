@@ -1,7 +1,7 @@
 # Privacy policy
 
 This covers the Tether apps and the Tether server at t.3500000.xyz.
-Last changed: December 30, 2026.
+Last changed: December 31, 2026.
 
 **In short:** your messages, files, pictures and calls are end-to-end
 encrypted, so the server can't read, see or hear them. Tether has no ads,
@@ -16,9 +16,9 @@ no analytics and no tracking, and nothing about you is sold.
 | Your devices: name, type, when each was last connected, and its push token | Until you delete your account |
 | Which accounts are in a conversation together (not its name or messages) | Until you leave it or delete your account |
 | Messages on their way, encrypted, with who sent them and when | Until each of your devices has fetched them |
-| Files you send, encrypted | 30 days |
+| Files you send, and what your own emojis look like, encrypted | 30 days, for an emoji counted from the last time it was used |
 | Your profile picture and groups' pictures, encrypted | Until they're replaced or removed, or the account that uploaded them is deleted |
-| A backup of your conversation history, encrypted with a key only your devices and your recovery key can unlock | Until a newer one replaces it or you delete your account |
+| A backup of your conversation history and your own emojis, encrypted with a key only your devices and your recovery key can unlock | Until a newer one replaces it or you delete your account |
 | Whom you've written to for the first time, so that one account can't reach any number of strangers in a day | 30 days |
 | Whom you've blocked | Until you unblock them, or either account is deleted |
 | Reports you send about someone: both usernames, your reason and any message you include, all readable by whoever runs the server | Until the report has been dealt with or you delete your account |
