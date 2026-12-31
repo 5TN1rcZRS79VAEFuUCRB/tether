@@ -23,7 +23,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::{
     Client,
     error::{Error, Result},
-    payload::{Body, LinkPreview},
+    payload::{Body, LONGEST_ABOUT, LONGEST_SITE, LONGEST_TITLE, LinkPreview},
     todo::{self, Task},
     views::{Event, MessageBody},
 };
@@ -210,11 +210,11 @@ impl Fetcher {
             title: page
                 .first(&["og:title", "twitter:title"])
                 .or(page.title.as_deref())
-                .and_then(|text| tidy(text, 200)),
+                .and_then(|text| tidy(text, LONGEST_TITLE)),
             description: page
                 .first(&["og:description", "twitter:description", "description"])
-                .and_then(|text| tidy(text, 300)),
-            site: page.first(&["og:site_name"]).and_then(|text| tidy(text, 60)),
+                .and_then(|text| tidy(text, LONGEST_ABOUT)),
+            site: page.first(&["og:site_name"]).and_then(|text| tidy(text, LONGEST_SITE)),
             media: None,
         };
         // A short clip, such as a GIF site's, rather than its still picture.

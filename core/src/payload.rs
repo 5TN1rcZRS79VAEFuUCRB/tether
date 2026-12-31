@@ -4,9 +4,28 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    groups::MAX_TEXT_SIZE,
+};
 
 pub const VERSION: u8 = 1;
+
+/// How many letters a group's name can have, and what a page says about
+/// itself: its title, what it's about, and what the site is called.
+pub(crate) const LONGEST_NAME: usize = 80;
+pub(crate) const LONGEST_TITLE: usize = 200;
+pub(crate) const LONGEST_ABOUT: usize = 300;
+pub(crate) const LONGEST_SITE: usize = 60;
+/// A file's name is no longer than this anywhere, in bytes.
+const LONGEST_FILE_NAME: usize = 1024;
+/// How a recording sounds is told in fewer steps than this.
+const MOST_LOUDNESS: usize = 256;
+/// An id is 32 letters.
+const LONGEST_ID: usize = 64;
+/// Nothing that an app sends is nearly this large, in bytes: files go another
+/// way.
+const LARGEST: usize = 4 * MAX_TEXT_SIZE;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
@@ -216,7 +235,50 @@ pub struct Album {
     pub count: u32,
 }
 
+/// Anybody can send anything, and whoever gets it still has to be able to open
+/// that chat: what's longer than any app makes it is cut off.
+fn shorten(text: &mut String, bytes: usize) {
+    text.truncate(text.floor_char_boundary(bytes));
+}
+
+fn shorten_to(text: &mut String, letters: usize) {
+    if let Some((end, _)) = text.char_indices().nth(letters) {
+        text.truncate(end);
+    }
+}
+
+impl Body {
+    fn shorten(&mut self) {
+        match self {
+            Self::Text { text, .. } | Self::Edit { text, .. } => shorten(text, MAX_TEXT_SIZE),
+            Self::Attachment(file) => file.shorten(),
+            Self::Meta { name: Some(name), .. } => shorten_to(name, LONGEST_NAME),
+            Self::Preview { preview: LinkPreview { url: _, title, description, site, media }, .. } => {
+                for (text, longest) in [(title, LONGEST_TITLE), (description, LONGEST_ABOUT), (site, LONGEST_SITE)] {
+                    text.iter_mut().for_each(|text| shorten_to(text, longest));
+                }
+                media.iter_mut().for_each(Attachment::shorten);
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Attachment {
+    fn shorten(&mut self) {
+        shorten(&mut self.mime, LONGEST_FILE_NAME);
+        self.caption.iter_mut().for_each(|caption| shorten(caption, MAX_TEXT_SIZE));
+        self.loudness.truncate(MOST_LOUDNESS);
+        if self.name.len() > LONGEST_FILE_NAME {
+            // What it is stands at the end.
+            let end = self.name.ceil_char_boundary(self.name.len() - 100);
+            let end = self.name.split_off(end);
+            shorten(&mut self.name, LONGEST_FILE_NAME - 200);
+            self.name += "…";
+            self.name += &end;
+        }
+    }
+
     /// Names the file on this device. Unlike `blob_id`, it's the same before
     /// and after the upload.
     pub fn file_id(&self) -> String {
@@ -348,7 +410,13 @@ impl Envelope {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        ciborium::from_reader(bytes).map_err(|error| Error::Invalid(format!("unreadable message: {error}")))
+        let mut envelope: Self =
+            ciborium::from_reader(bytes).map_err(|error| Error::Invalid(format!("unreadable message: {error}")))?;
+        if bytes.len() > LARGEST || envelope.id.len() > LONGEST_ID {
+            return Err(Error::Invalid("a message no app makes".into()));
+        }
+        envelope.body.shorten();
+        Ok(envelope)
     }
 }
 
@@ -364,6 +432,57 @@ mod tests {
             let file = Attachment::file(String::new(), Vec::new(), Vec::new(), 0, "", name);
             assert_eq!(file.plainly_named().name, plain);
         }
+    }
+
+    #[test]
+    fn nothing_is_longer_than_an_app_makes_it() {
+        let come = |body: Body| Envelope::decode(&Envelope::new(body).encode()).unwrap().body;
+        let (long, most, some) = ("é".repeat(40_000), "é".repeat(MAX_TEXT_SIZE / 2), "é".repeat(2000));
+        for text in [&long, &(long.clone() + "a"), &("a".to_owned() + &long)] {
+            let there = come(Body::Text { text: text.clone(), reply_to: None });
+            let Body::Text { text: there, .. } = there else { panic!("{there:?}") };
+            assert!(text.starts_with(&there) && (MAX_TEXT_SIZE - 1..=MAX_TEXT_SIZE).contains(&there.len()));
+        }
+        assert_eq!(
+            come(Body::Edit { target: "a".into(), text: long.clone() }),
+            Body::Edit { target: "a".into(), text: most.clone() }
+        );
+        let group = |name: &str| Body::Meta {
+            kind: ConversationKind::Group,
+            name: Some(name.into()),
+            named_at: None,
+            picture: None,
+        };
+        assert_eq!(come(group(&some)), group(&"é".repeat(80)));
+        assert_eq!(come(group("Friends")), group("Friends"));
+
+        let mut file = Attachment::file("b".into(), vec![1; 32], vec![2; 32], 10, &some, &(some.clone() + ".exe"));
+        file.caption = Some(long);
+        file.loudness = vec![9; 1000];
+        let Body::Attachment(there) = come(Body::Attachment(file.clone())) else { panic!() };
+        assert!(there.name.starts_with("éé") && there.name.contains("é…é") && there.name.ends_with("é.exe"));
+        assert!(there.name.len() <= LONGEST_FILE_NAME && there.mime.len() <= LONGEST_FILE_NAME);
+        assert_eq!((there.caption, there.loudness.len()), (Some(most), MOST_LOUDNESS));
+
+        let preview = LinkPreview {
+            url: "https://example.com".into(),
+            title: Some(some.clone()),
+            description: Some(some.clone()),
+            site: Some(some.clone()),
+            media: Some(file),
+        };
+        let Body::Preview { preview, .. } = come(Body::Preview { target: "a".into(), preview }) else { panic!() };
+        let letters = |text: Option<String>| text.unwrap().chars().count();
+        assert_eq!((letters(preview.title), letters(preview.description), letters(preview.site)), (200, 300, 60));
+        assert!(preview.media.unwrap().name.len() <= LONGEST_FILE_NAME);
+
+        // Where there's nothing to cut off, it's not a message.
+        let there = |body: Body, id: &str| {
+            Envelope::decode(&Envelope { id: id.into(), ..Envelope::new(body) }.encode()).is_ok()
+        };
+        let gone = |target: &str| Body::Delete { target: target.into() };
+        assert!(there(gone("a"), &"b".repeat(64)) && !there(gone("a"), &"b".repeat(65)));
+        assert!(there(gone(&"a".repeat(200_000)), "b") && !there(gone(&"a".repeat(300_000)), "b"));
     }
 
     #[test]

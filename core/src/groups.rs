@@ -22,7 +22,7 @@ use tether_proto::{
 use crate::{
     client::{CIPHERSUITE, Client, person},
     error::{Error, Result},
-    payload::{self, Album, Attachment, Body, CallAction, Envelope},
+    payload::{self, Album, Attachment, Body, CallAction, Envelope, LONGEST_NAME},
     provider::Provider,
     seal,
     sync::IS_CALL,
@@ -435,7 +435,7 @@ impl Client {
     /// Start a group conversation with these people.
     pub async fn create_group(&self, name: &str, usernames: &[String]) -> Result<String> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 80 {
+        if name.is_empty() || name.chars().count() > LONGEST_NAME {
             return Err(Error::Invalid("Group names are 1 to 80 characters.".into()));
         }
         let mut people = Vec::new();
@@ -528,7 +528,7 @@ impl Client {
     /// Rename a group.
     pub async fn rename_group(&self, conversation_id: &str, name: &str) -> Result<()> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 80 {
+        if name.is_empty() || name.chars().count() > LONGEST_NAME {
             return Err(Error::Invalid("Group names are 1 to 80 characters.".into()));
         }
         self.check_active(conversation_id)?;
