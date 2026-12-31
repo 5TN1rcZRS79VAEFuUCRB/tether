@@ -84,10 +84,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.emoji2.emojipicker.EmojiPickerView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Attachment
+import xyz.t3500000.tether.core.CustomEmoji
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
@@ -124,6 +127,7 @@ import xyz.t3500000.tether.look.rememberAroundWords
 import xyz.t3500000.tether.look.signOf
 import xyz.t3500000.tether.look.strand
 import xyz.t3500000.tether.look.written
+import xyz.t3500000.tether.toast
 
 /** What a chat does for its messages. */
 internal class RowActions(
@@ -166,6 +170,8 @@ private val quoteName = look(14.0, FontWeight.SemiBold)
 private val quoteWords = look(14.0)
 private val againWords = look(13.0, FontWeight.SemiBold)
 private val reactionWords = look(14.0)
+private val quickWords = look(28.0)
+private val whoWords = look(14.5)
 private val reactionCount = look(12.5, FontWeight.SemiBold).copy(fontFeatureSettings = "tnum")
 
 /** Lines longer than this are hard to read. */
@@ -442,11 +448,11 @@ private fun Said(
                             val around = if (high) null else rememberAroundWords(editing)
                             // The box to change it in is higher.
                             Box(Modifier.eased(by = editing)) {
-                                if (editing) EditBox(body.text, around, { actions.saveEdit(message, it) }, actions.cancelEdit)
+                                if (editing) EditBox(tether, client, body.text, around, { actions.saveEdit(message, it) }, actions.cancelEdit)
                                 else Column(
                                     held.then(around?.inTheChat(LocalGround.current.row) ?: Modifier).landing(hop?.words), Arrangement.spacedBy(2.dp),
                                 ) {
-                                    FormattedText(body.text)
+                                    FormattedText(body.text, body.emojis)
                                     message.link?.let { LinkCard(client, it) }
                                 }
                             }
@@ -523,7 +529,7 @@ private fun Said(
         SeenBy(tether, seen.map { it.userId to it.username }, Modifier.align(Alignment.BottomStart).offset(y = if (showSeen) 0.dp else SEEN.dp))
         if (pull.any) PullSign(pull, turn, Modifier.align(Alignment.CenterStart))
     }
-    MessageSheets(client, shown, now, answerable, unsent, menu, { menu = it }, actions)
+    MessageSheets(tether, client, shown, now, answerable, unsent, menu, { menu = it }, actions)
 }
 
 /** For what only knows taps: held, a link opens the message's menu like the rest of it, and not what it leads to. */
@@ -649,13 +655,13 @@ private fun Reactions(message: Message, canAnswer: Boolean, modifier: Modifier, 
                         onClickLabel = if (reaction.mine) "take yours back" else "react the same",
                         onLongClickLabel = "open the message's menu",
                         onLongClick = onMenu,
-                    ) { if (canAnswer) onReact(if (reaction.mine) null else reaction.emoji) }
-                    .clearAndSetSemantics { contentDescription = "${reaction.emoji} from ${reaction.names.joinToString(", ")}" }
+                    ) { if (canAnswer) onReact(if (reaction.mine) null else reaction.what.sent) }
+                    .clearAndSetSemantics { contentDescription = "${reaction.what.spoken} from ${reaction.names.joinToString(", ")}" }
                     .heightIn(min = 28.dp).padding(start = 8.dp, end = 10.dp),
                 Arrangement.spacedBy(6.dp),
                 Alignment.CenterVertically,
             ) {
-                Text(reaction.emoji, style = reactionWords)
+                EmojiSign(reaction.what, reactionWords, 19.sp)
                 Text(reaction.count.toString(), color = if (reaction.mine) mine.count else Shade.dim, style = reactionCount)
             }
         }
@@ -665,6 +671,7 @@ private fun Reactions(message: Message, canAnswer: Boolean, modifier: Modifier, 
 /** Held: everything there is to do with a message. */
 @Composable
 private fun MessageSheets(
+    tether: Tether,
     client: TetherClient,
     shown: ShownMessage,
     now: RowsNow,
@@ -676,21 +683,35 @@ private fun MessageSheets(
 ) {
     val message = shown.message
     val body = message.body
-    val reacted = message.reactions.firstOrNull { it.mine }?.emoji
+    val reacted = message.reactions.firstOrNull { it.mine }?.what
     var picker by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
+    /** Somebody else's emoji, whose name one of yours has. */
+    var saving by remember { mutableStateOf<CustomEmoji?>(null) }
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val yours = LocalEmojis.current.own
+    // Choosing your current reaction again takes it back.
+    fun react(emoji: Emoji) = actions.react(message, if (reacted == emoji) null else emoji.sent)
+    fun save(emoji: CustomEmoji) {
+        if (yours.value.any { it.name.equals(emoji.name, ignoreCase = true) }) {
+            saving = emoji
+            return
+        }
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) { runCatching { client.saveEmoji(emoji.id, emoji.name) } }
+            toast(context, saved.fold({ "Saved. Write :${emoji.name}: to use it." }, { it.message ?: "Couldn't save it." }))
+        }
+    }
     if (menu) {
         Sheet({ onMenu(false) }) { close ->
             /** The files in it, of the whole album. */
             val files = shown.all.mapNotNull { (it.body as? MessageBody.Attachment)?.attachment }
-            if (answerable) {
-                // Choosing your current reaction again takes it back.
-                QuickReactions(reacted, onMore = { close { picker = true } }) { emoji ->
-                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                    close { actions.react(message, if (reacted == emoji) null else emoji) }
-                }
+            if (answerable) QuickReactions(reacted, onMore = { close { picker = true } }) { emoji ->
+                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                close { react(emoji) }
             }
             val latest = shown.latest
             val seen = when {
@@ -700,15 +721,21 @@ private fun MessageSheets(
                 else -> "Seen"
             }
             Note(
-                listOfNotNull("${dayName(LocalContext.current, message.sentAt)}, ${clockTime(message.sentAt)}", seen)
+                listOfNotNull("${dayName(context, message.sentAt)}, ${clockTime(message.sentAt)}", seen)
                     .joinToString(" · "),
             )
             // With one person, whose it is shows already.
             if (now.group && message.reactions.isNotEmpty()) {
                 FlowRow(Modifier.padding(horizontal = 2.dp), Arrangement.spacedBy(16.dp), Arrangement.spacedBy(4.dp)) {
-                    message.reactions.forEach { Text("${it.emoji} ${it.names.joinToString(", ")}", style = look(14.5)) }
+                    message.reactions.forEach {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            EmojiSign(it.what, whoWords, 20.sp, Modifier.semantics { contentDescription = it.what.spoken })
+                            Text(it.names.joinToString(", "), style = whoWords)
+                        }
+                    }
                 }
             }
+            SaveEmojis(shown.all.made()) { one -> close { save(one) } }
             // What a picture or file has written with it can be copied too.
             val words = (body as? MessageBody.Text)?.text ?: files.mapNotNull { it.caption }.joinToString("\n").ifEmpty { null }
             Bunch {
@@ -738,9 +765,12 @@ private fun MessageSheets(
             }
         }
     }
-    if (picker) {
-        // Choosing your current reaction again takes it back.
-        EmojiPicker({ picker = false }) { picker = false; actions.react(message, if (reacted == it) null else it) }
+    if (picker) EmojiPicker({ picker = false }, ::react)
+    saving?.let { one ->
+        MakingEmoji(tether, client, Making.Theirs(one)) { name ->
+            saving = null
+            if (name != null) toast(context, "Saved as :$name:.")
+        }
     }
     if (selecting && body is MessageBody.Text) {
         // Press and hold a word here to start selecting; drag the handles for more.
@@ -756,7 +786,7 @@ private fun MessageSheets(
 
 /** A tap reacts; the last one opens every emoji. */
 @Composable
-private fun QuickReactions(mine: String?, onMore: () -> Unit, onPick: (String) -> Unit) {
+private fun QuickReactions(mine: Emoji?, onMore: () -> Unit, onPick: (Emoji) -> Unit) {
     val hue = LocalMine.current
     // Yours is among them even when it's another, to take it back.
     val shown = QUICK_REACTIONS.let { if (mine == null || mine in it) it else listOf(mine) + it.dropLast(1) }
@@ -765,9 +795,10 @@ private fun QuickReactions(mine: String?, onMore: () -> Unit, onPick: (String) -
         shown.forEach { emoji ->
             Box(
                 room.background(if (emoji == mine) hue.high else Color.Transparent)
-                    .clickable(onClickLabel = if (emoji == mine) "take it back" else "react with it", role = Role.Button) { onPick(emoji) },
+                    .clickable(onClickLabel = if (emoji == mine) "take it back" else "react with it", role = Role.Button) { onPick(emoji) }
+                    .semantics { contentDescription = emoji.spoken },
                 Alignment.Center,
-            ) { Text(emoji, fontSize = 28.sp) }
+            ) { EmojiSign(emoji, quickWords, 32.sp) }
         }
         Box(room.background(Shade.higher).clickable(role = Role.Button, onClick = onMore), Alignment.Center) {
             Icon(Sign.Plus, "More Reactions")
@@ -776,14 +807,15 @@ private fun QuickReactions(mine: String?, onMore: () -> Unit, onPick: (String) -
 }
 
 /** The same as on iPhones. */
-private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏").map(::Emoji)
 
 /**
- * Every emoji, to react with: an app can't open the keyboard at its emoji.
- * (In the message box, the keyboard's own do.)
+ * Every emoji, to react with, and above them yours: an app can't open the
+ * keyboard at its emoji. (In the message box, the keyboard's own do.)
  */
 @Composable
-private fun EmojiPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) = Sheet(onDismiss, scrolls = false) {
+private fun EmojiPicker(onDismiss: () -> Unit, onPick: (Emoji) -> Unit) = Sheet(onDismiss, scrolls = false) { close ->
+    OwnEmojis(aside = 14.dp) { close { onPick(it) } }
     AndroidView(
         factory = { context ->
             // Its headings are a fixed height, and large text was cut in half.
@@ -791,10 +823,11 @@ private fun EmojiPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) = Sheet
                 Configuration(context.resources.configuration).apply { fontScale = minOf(fontScale, 1f) },
             )
             val picker = EmojiPickerView(ContextThemeWrapper(sized, android.R.style.Theme_DeviceDefault))
-            picker.setOnEmojiPickedListener { onPick(it.emoji) }
+            picker.setOnEmojiPickedListener { close { onPick(Emoji(it.emoji)) } }
             KeepsSwipes(context).apply { addView(picker) }
         },
-        modifier = Modifier.fillMaxWidth().height(440.dp),
+        // With a phone on its side there's less room.
+        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).height(440.dp),
     )
 }
 

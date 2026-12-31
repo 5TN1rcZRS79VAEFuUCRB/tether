@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -730,23 +729,22 @@ private fun lastWords(
 fun pictureId(conversation: Conversation): String? =
     if (conversation.kind == ConversationKind.GROUP) conversation.id else conversation.members.firstOrNull()?.userId
 
+/** A picture of another app's, upright: a large one, no larger than what's small needs to be made of. */
+internal fun readPicture(context: Context, uri: Uri): Bitmap {
+    // The older ones don't turn it by themselves.
+    if (Build.VERSION.SDK_INT < 28) {
+        return context.contentResolver.openInputStream(uri)?.use { decode(it.readBytes(), 2048) } ?: error("not a picture")
+    }
+    return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val side = minOf(info.size.width, info.size.height)
+        if (side > 1024) decoder.setTargetSampleSize(side / 1024)
+    }
+}
+
 /** The middle square of a picture, upright and at most 256 pixels across: JPEG, or PNG if it's see-through. */
 fun squarePicture(context: Context, uri: Uri): Pair<ByteArray, String> {
-    val decoded = if (Build.VERSION.SDK_INT >= 28) {
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val side = minOf(info.size.width, info.size.height)
-            if (side > 1024) decoder.setTargetSampleSize(side / 1024)
-        }
-    } else {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, bounds) }
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = (minOf(bounds.outWidth, bounds.outHeight) / 1024).coerceAtLeast(1)
-        }
-        context.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, options) }
-            ?: error("not a picture")
-    }
+    val decoded = readPicture(context, uri)
     val side = minOf(decoded.width, decoded.height)
     val square = Bitmap.createBitmap(decoded, (decoded.width - side) / 2, (decoded.height - side) / 2, side, side)
     val target = minOf(side, 256)

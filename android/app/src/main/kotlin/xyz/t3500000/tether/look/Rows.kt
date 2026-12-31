@@ -34,6 +34,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -160,6 +163,22 @@ fun LongRows(
     content: LazyListScope.() -> Unit,
 ) = BoxWithConstraints(modifier.fillMaxSize()) {
     LazyColumn(Modifier.fillMaxSize(), state, inTheMiddle(padding, maxWidth, bottom = 12.dp), content = content)
+}
+
+/** Many things beside each other, each at least that wide, made as they're scrolled to. */
+@Composable
+fun Tiles(padding: PaddingValues, least: Dp, content: LazyGridScope.() -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val direction = LocalLayoutDirection.current
+    val room = inTheMiddle(padding, maxWidth, bottom = 12.dp)
+    LazyVerticalGrid(
+        GridCells.Adaptive(least), Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            room.calculateStartPadding(direction) + 18.dp, 8.dp, room.calculateEndPadding(direction) + 18.dp, room.calculateBottomPadding(),
+        ),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        content = content,
+    )
 }
 
 /** Something else among many rows, with as much room round it as between bunches. */

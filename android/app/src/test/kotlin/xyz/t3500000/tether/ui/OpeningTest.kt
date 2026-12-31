@@ -9,9 +9,11 @@ import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
+import xyz.t3500000.tether.core.CustomEmoji
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
+import xyz.t3500000.tether.core.Reaction
 
 /** What a chat opens with, and where. */
 class OpeningTest {
@@ -21,7 +23,7 @@ class OpeningTest {
         muted = false, mutedUntil = null, mentioned = false, ongoingCall = null,
     )
 
-    private fun said(number: Int, body: MessageBody = MessageBody.Text("hello", null)) = Message(
+    private fun said(number: Int, body: MessageBody = MessageBody.Text("hello", null, emptyList())) = Message(
         id = "$number", conversationId = "chat", senderUserId = "mia's id", senderUsername = "mia", outgoing = false, sentAt = number * 60_000L,
         receivedAt = number * 60_000L, body = body, preview = "hello", status = MessageStatus.RECEIVED, edited = false, reactions = emptyList(),
         seenBy = 0u, readers = emptyList(), reply = null, link = null, uploaded = null,
@@ -33,6 +35,7 @@ class OpeningTest {
             Attachment(
                 blobId = "$number", key = ByteArray(0), sha256 = ByteArray(0), size = 1u, mime = "image/webp", name = "a.webp", caption = null,
                 voice = false, durationMs = null, loudness = ByteArray(0), width = null, height = null, album = null,
+                emojis = emptyList(),
             ),
         ),
     )
@@ -89,6 +92,30 @@ class OpeningTest {
         val pictures = opening(60, newFrom = 30, asked = 80u) { if (it % 2 == 0) picture(it) else said(it) }.pictures.map { it.blobId.toInt() }
         assertTrue("$pictures", pictures.all { it in 21..38 } && 30 in pictures && pictures.size in 7..9)
         assertEquals(emptyList<Attachment>(), opening(30).pictures)
+    }
+
+    /** Also those in a caption and under a message, as large as they are there. */
+    @Test
+    fun theEmojisNearbyAreReadAhead() {
+        val crab = CustomEmoji("crab", "party_crab")
+        fun with(number: Int, caption: CustomEmoji?, reaction: CustomEmoji?) = picture(number).let { message ->
+            val attachment = (message.body as MessageBody.Attachment).attachment
+            message.copy(
+                body = MessageBody.Attachment(attachment.copy(caption = "look", emojis = listOfNotNull(caption))),
+                reactions = listOfNotNull(reaction).map { Reaction(":${it.name}:", it, 1u, listOf("mia"), false) },
+            )
+        }
+        val near = opening(60, newFrom = 30, asked = 80u) {
+            when (it) {
+                31 -> with(it, caption = crab, reaction = null)
+                29 -> with(it, caption = null, reaction = CustomEmoji("toast", "toast"))
+                // Far from where it opens.
+                50 -> with(it, caption = CustomEmoji("far", "far"), reaction = null)
+                else -> said(it)
+            }
+        }
+        assertEquals(mapOf("crab" to 1.45f * 16, "toast" to 1.45f * 16), near.emojis)
+        assertEquals(emptyMap<String, Float>(), opening(30).emojis)
     }
 
     @Test

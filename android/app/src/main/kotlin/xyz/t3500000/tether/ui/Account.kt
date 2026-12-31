@@ -120,6 +120,7 @@ fun AccountPage(
     client: TetherClient,
     onBack: () -> Unit,
     onLink: () -> Unit,
+    onEmojis: () -> Unit,
     onBlocked: () -> Unit,
     onCredits: () -> Unit,
 ) {
@@ -138,7 +139,7 @@ fun AccountPage(
             Above(padding) { Tabs(tab) { tab = it } }
             // Each has its own place to be scrolled to.
             when (tab) {
-                Tab.You -> Rows(padding) { AboutYou(tether, client, onBlocked, onCredits) }
+                Tab.You -> Rows(padding) { AboutYou(tether, client, onEmojis, onBlocked, onCredits) }
                 Tab.Devices -> Rows(padding) {
                     Bunch(note = "Your chats and calls are on each of them.") {
                         for (device in devices) DeviceRow(client, device) { scope.launch { load() } }
@@ -179,7 +180,7 @@ private fun Tabs(chosen: Tab, onChoose: (Tab) -> Unit) {
 
 /** Your picture and your name, and everything about the account. */
 @Composable
-private fun AboutYou(tether: Tether, client: TetherClient, onBlocked: () -> Unit, onCredits: () -> Unit) {
+private fun AboutYou(tether: Tether, client: TetherClient, onEmojis: () -> Unit, onBlocked: () -> Unit, onCredits: () -> Unit) {
     val account by tether.me.collectAsStateWithLifecycle()
     val me = account ?: return
     val context = LocalContext.current
@@ -190,6 +191,7 @@ private fun AboutYou(tether: Tether, client: TetherClient, onBlocked: () -> Unit
     YourPicture(tether, client, me)
     Bunch {
         RowButton("Change Username", Sign.Pencil) { renaming = true }
+        RowButton("Your Emojis", Sign.Sticker, goes = true, onClick = onEmojis)
         RowButton("Invite a Friend", Sign.UserRoundPlus) { Files.invite(context, client) }
         RowButton("Blocked People", Sign.Ban, goes = true, onClick = onBlocked)
     }
@@ -611,12 +613,13 @@ private val SHOWN = listOf(
     Triple(NotificationContent.NOTHING, "Neither", "Only that there's a new message"),
 )
 
-/** Whose work the look is made with, and on what terms. */
+/** Whose work is in here, and on what terms. */
 @Composable
 fun CreditsPage(onBack: () -> Unit) = Page("Credits", onBack) { padding ->
     Rows(padding) {
         Terms("Bricolage Grotesque, the typeface", R.raw.ofl)
         Terms("Lucide, the small signs", R.raw.license_lucide)
+        Terms("Emojibase, the names of the emojis", R.raw.license_emojibase)
     }
 }
 

@@ -148,7 +148,7 @@ val coreBindings by tasks.registering(Exec::class) {
 }
 
 // The letters are the iPhone app's (design/fonts makes them), under names that Android takes.
-// Their licence and the signs' come along, for the page that shows them.
+// Their licence, the signs' and that of the emojis' names come along, for the page that shows them.
 val letters by tasks.registering(Copy::class) {
     into(lettersOut)
     from(repo.resolve("ios/Tether/Look/Fonts")) {
@@ -163,6 +163,10 @@ val letters by tasks.registering(Copy::class) {
     from(repo.resolve("design/icons/LICENSE-Lucide.txt")) {
         into("raw")
         rename { "license_lucide.txt" }
+    }
+    from(repo.resolve("core/data/LICENSE-Emojibase.txt")) {
+        into("raw")
+        rename { "license_emojibase.txt" }
     }
 }
 

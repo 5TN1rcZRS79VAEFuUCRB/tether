@@ -3,11 +3,7 @@ package xyz.t3500000.tether.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.icu.lang.UCharacter
-import android.icu.lang.UProperty
-import android.icu.text.BreakIterator
 import android.media.ExifInterface
-import android.os.Build
 import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -34,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +68,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,11 +91,13 @@ import xyz.t3500000.tether.Outgoing
 import xyz.t3500000.tether.Picks
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Attachment
+import xyz.t3500000.tether.core.CustomEmoji
 import xyz.t3500000.tether.core.LinkPreview
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.core.TetherException
 import xyz.t3500000.tether.core.TextBlock
 import xyz.t3500000.tether.core.TextSpan
+import xyz.t3500000.tether.core.fewEmoji
 import xyz.t3500000.tether.core.formatText
 import xyz.t3500000.tether.firstFrame
 import xyz.t3500000.tether.look.Hops
@@ -419,48 +419,32 @@ internal fun PlayMark(modifier: Modifier = Modifier, size: Dp = 54.dp) {
     }
 }
 
-/** Nothing but one to three emoji, which are shown big. */
-internal fun fewEmoji(text: String): Boolean {
-    val said = text.trim()
-    // Android knows which characters are emoji from version 9 on.
-    if (Build.VERSION.SDK_INT < 28 || said.isEmpty() || said.length > 48) return false
-    val breaks = BreakIterator.getCharacterInstance().apply { setText(said) }
-    var start = breaks.first()
-    var count = 0
-    while (true) {
-        val end = breaks.next()
-        if (end == BreakIterator.DONE) return count in 1..3
-        val one = said.substring(start, end)
-        start = end
-        if (one.isBlank()) continue
-        val first = one.codePointAt(0)
-        // Like ❤, some are only emoji when followed by a mark that says so.
-        val emoji = UCharacter.hasBinaryProperty(first, UProperty.EMOJI_PRESENTATION) || '\uFE0F' in one
-        if (!emoji) return false
-        count++
-    }
-}
-
 /** Who can be mentioned where a text is shown, and which of them is you. */
 class Names(val people: List<String>, val me: String)
 
 val LocalNames = compositionLocalOf { Names(emptyList(), "") }
 
 /** Nothing in this one is formatted: it looks as it was written. */
-internal fun plain(text: String, people: List<String>): Boolean {
-    val said = (formatText(text, people).singleOrNull() as? TextBlock.Paragraph)?.spans?.singleOrNull() ?: return false
-    return said == TextSpan(text, bold = false, italic = false, strike = false, code = false, link = null, mention = false)
+internal fun plain(text: String, people: List<String>, emojis: List<CustomEmoji>): Boolean {
+    val said = (formatText(text, people, emojis).singleOrNull() as? TextBlock.Paragraph)?.spans?.singleOrNull() ?: return false
+    return said == TextSpan(text, bold = false, italic = false, strike = false, code = false, link = null, mention = false, emoji = null)
 }
 
-/** A message's text, formatted (see `formatText`), with its links tappable and mentions marked. */
+/**
+ * A message's text, formatted (see `formatText`), with its links tappable,
+ * mentions marked, and the [emojis] that somebody made in place of their names.
+ * Nothing but a few emojis is shown large.
+ */
 @Composable
-fun FormattedText(text: String) {
-    if (remember(text) { fewEmoji(text) }) {
-        Text(text.trim(), fontSize = 40.sp, lineHeight = 48.sp)
-        return
-    }
+fun FormattedText(text: String, emojis: List<CustomEmoji> = emptyList()) {
     val names = LocalNames.current
-    val blocks = remember(text, names) { formatText(text, names.people) }
+    val looks = LocalEmojis.current
+    // Of one that can't be had any more there's its name.
+    val there = emojis.filterNot { looks.look(it.id).gone }
+    val large = remember(text, there) { fewEmoji(text, there) }
+    val blocks = remember(text, names, there) { formatText(if (large) text.trim() else text, names.people, there) }
+    val made = remember(looks, there) { there.associate { it.id to inText(looks.look(it.id)) } }
+    val said = if (large) largeWords else if (made.isEmpty()) said else saidAmong
     val uris = LocalUriHandler.current
     val mine = LocalMine.current
     val linkStyle = TextLinkStyles(SpanStyle(Shade.link, textDecoration = TextDecoration.Underline))
@@ -474,19 +458,17 @@ fun FormattedText(text: String) {
             ).merge(if (span.code) codeStyle else null)
                 .merge(if (span.mention) SpanStyle(mine.line, fontWeight = FontWeight.SemiBold) else null)
             withStyle(style) {
-                val link = span.link
-                if (link != null) {
-                    withLink(LinkAnnotation.Url(link, linkStyle) { runCatching { uris.openUri(link) } }) { append(span.text) }
-                } else {
-                    append(span.text)
-                }
+                val (link, emoji) = span.link to span.emoji
+                // Blanks keep it apart from what's right beside it, for a screen reader. A line may end after the second.
+                val words = { if (emoji == null) append(span.text) else appendInlineContent(emoji, "\u00A0${spoken(span.text)} ") }
+                if (link == null) words() else withLink(LinkAnnotation.Url(link, linkStyle) { runCatching { uris.openUri(link) } }) { words() }
             }
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         blocks.forEach { block ->
             when (block) {
-                is TextBlock.Paragraph -> Text(styled(block.spans), style = said)
+                is TextBlock.Paragraph -> Text(styled(block.spans), style = said, inlineContent = made)
                 is TextBlock.Code -> Text(
                     block.text,
                     Modifier.fillMaxWidth().background(Shade.up, RoundedCornerShape(10.dp)).horizontalScroll(rememberScrollState())
@@ -494,15 +476,19 @@ fun FormattedText(text: String) {
                     style = codeWords,
                     softWrap = false,
                 )
-                is TextBlock.Quote -> Text(styled(block.spans), Modifier.quoted().padding(start = 13.dp), Shade.dim, style = said)
+                is TextBlock.Quote -> Text(styled(block.spans), Modifier.quoted().padding(start = 13.dp), Shade.dim, style = said, inlineContent = made)
                 is TextBlock.Item -> Row(Modifier.padding(start = (block.indent.toInt() * 16).dp), Arrangement.spacedBy(7.dp)) {
                     Text(block.marker, color = Shade.dim, style = said)
-                    Text(styled(block.spans), style = said)
+                    Text(styled(block.spans), style = said, inlineContent = made)
                 }
             }
         }
     }
 }
+
+/** How large words are in a chat, and a few emojis by themselves, in sp. */
+internal const val SAID = 16f
+internal const val LARGE = 40f
 
 /** The bar beside a quote. It's only drawn, because somebody's quote can be higher than a thing beside it is allowed to be. */
 private fun Modifier.quoted() = drawBehind {
@@ -511,7 +497,11 @@ private fun Modifier.quoted() = drawBehind {
     drawRoundRect(Shade.highest, Offset(at, 0f), bar, CornerRadius(bar.width / 2))
 }
 
-private val said = look(16.0).written
+private val said = look(SAID.toDouble()).written
+
+/** With pictures in it, a line gets as high as those need. */
+private val saidAmong = said.copy(lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None, LineHeightStyle.Mode.PerLine))
+private val largeWords = saidAmong.copy(fontSize = LARGE.sp, lineHeight = 48.sp)
 private val codeWords = said.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp)
 
 /** What a link leads to. The sender's device looked; this one doesn't. */

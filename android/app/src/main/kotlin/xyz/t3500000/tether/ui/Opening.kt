@@ -1,5 +1,7 @@
 package xyz.t3500000.tether.ui
 
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,6 +12,7 @@ import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.core.fewEmoji
 
 /**
  * What a chat opens with. It's read before the chat's page comes in, so that
@@ -43,10 +46,22 @@ internal class Opening(
     /** The newest one that had been seen. */
     val lastSeen = messages.getOrNull(left + 1)?.id
 
-    /** Pictures that show at once, or nearly. */
-    val pictures: List<Attachment>
-        get() = rows.subList((at - 7).coerceAtLeast(0), (at + 9).coerceAtMost(rows.size)).flatMap { it.all }
-            .mapNotNull { (it.body as? MessageBody.Attachment)?.attachment?.takeIf(Attachment::viewable) }
+    /** What shows at once, or nearly. */
+    private val near get() = rows.subList((at - 7).coerceAtLeast(0), (at + 9).coerceAtMost(rows.size)).flatMap { it.all }
+
+    /** The pictures of that, */
+    val pictures get() = near.mapNotNull { (it.body as? MessageBody.Attachment)?.attachment?.takeIf(Attachment::viewable) }
+
+    /** and the emojis that somebody made: by their ids, how large they are there, in sp. */
+    val emojis: Map<String, Float>
+        get() {
+            val sides = HashMap<String, Float>()
+            for (message in near) {
+                val large = (message.body as? MessageBody.Text)?.let { it.emojis.isNotEmpty() && fewEmoji(it.text, it.emojis) } == true
+                listOf(message).made().forEach { sides.merge(it.id, AMONG_WORDS * if (large) LARGE else SAID, ::maxOf) }
+            }
+            return sides
+        }
 
     companion object {
         /** A few screens of them. The rest comes once the page is there. */
@@ -79,7 +94,7 @@ internal class Opening(
 }
 
 /** Reads what a chat opens with, and keeps it until its page takes it. */
-internal class Openings(private val tether: Tether, private val client: TetherClient) {
+internal class Openings(private val tether: Tether, private val client: TetherClient, private val density: Density) {
     private var chat: String? = null
     private var reading: Deferred<Opening?>? = null
     private var ready: Opening? = null
@@ -90,6 +105,7 @@ internal class Openings(private val tether: Tether, private val client: TetherCl
         return tether.finishing {
             withContext(Dispatchers.IO) { runCatching { Opening.read(client, id, wanted, answered) }.getOrNull() }?.also { opening ->
                 tether.pictures.look(client, opening.messages.mapTo(HashSet()) { it.senderUserId })
+                tether.emojis.look(with(density) { opening.emojis.mapValues { (_, side) -> side.sp.roundToPx() } })
             }
         }.also { reading = it }
     }

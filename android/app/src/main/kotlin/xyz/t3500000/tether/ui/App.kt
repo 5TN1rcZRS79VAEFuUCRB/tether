@@ -53,6 +53,7 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
@@ -167,7 +168,7 @@ fun App(tether: Tether) {
         // Nor does its keyboard stay over the call.
         val focus = LocalFocusManager.current
         LaunchedEffect(covered) { if (covered) focus.clearFocus() }
-        CompositionLocalProvider(LocalCovered provides (covered || shrunk)) {
+        CompositionLocalProvider(LocalCovered provides (covered || shrunk), LocalEmojis provides tether.emojis) {
         AsItWas(shrunk) {
         Column(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
             if (bar != null) CallBar(tether, bar, onReturn = { bar.hidden.value = false })
@@ -350,7 +351,8 @@ private fun Signedin(
     fun back() = show(*pages.dropLast(1).toTypedArray())
     fun overBack() { over = over.dropLast(1) }
     fun go(page: String) { focus.clearFocus(); over = over + page }
-    val openings = remember(client) { Openings(tether, client) }
+    val density = LocalDensity.current
+    val openings = remember(client, density) { Openings(tether, client, density) }
     val scope = rememberCoroutineScope()
     /** At that message, if there's one. Its page comes in with everything on it: that's read first, which takes no time anybody would notice. */
     fun openChat(id: String, message: String? = null) {
@@ -424,9 +426,11 @@ private fun Signedin(
                 page == ACCOUNT -> AccountPage(
                     tether, client, ::back,
                     onLink = { pages = pages + LINK },
+                    onEmojis = { pages = pages + EMOJIS },
                     onBlocked = { pages = pages + BLOCKED },
                     onCredits = { pages = pages + CREDITS },
                 )
+                page == EMOJIS -> EmojisPage(tether, client, ::back)
                 page == BLOCKED -> BlockedPage(tether, client, ::back)
                 page == CREDITS -> CreditsPage(::back)
                 page == LINK -> LinkDevicePage(client, ::back)
@@ -510,6 +514,7 @@ private const val NEW_GROUP = "new group"
 private const val ACCOUNT = "account"
 private const val LINK = "link"
 private const val CREDITS = "credits"
+private const val EMOJIS = "emojis"
 private const val BLOCKED = "blocked"
 private const val SHARE = "share"
 private const val DETAILS = "details"

@@ -50,8 +50,14 @@ object Looks {
             movingState = it.getBoolean(MOVEMENT, true)
         }
         follow(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Also while Tether is in front: with the battery saver, say. It has to be kept, or it's forgotten.
+            heard = ValueAnimator.DurationScaleChangeListener { calm = it == 0f }.also(ValueAnimator::registerDurationScaleChangeListener)
+        }
         Hues.forget()
     }
+
+    private var heard: Any? = null
 
     /** What the phone is set to, whenever Tether comes back on the screen. */
     fun follow(context: Context) {

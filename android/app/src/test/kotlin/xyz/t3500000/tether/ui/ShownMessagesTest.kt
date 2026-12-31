@@ -24,7 +24,7 @@ import xyz.t3500000.tether.look.Strand
 /** Which rows a chat has, and how the line goes through them. */
 class ShownMessagesTest {
     private val today = LocalDate.of(2026, 3, 14)
-    private val words = MessageBody.Text("hello", null)
+    private val words = MessageBody.Text("hello", null, emptyList())
     private val notice = MessageBody.Notice("mia joined")
     private val call = MessageBody.Call("c", false, true, "Call · 12:30", false)
 
@@ -41,7 +41,7 @@ class ShownMessagesTest {
         Attachment(
             blobId = "", key = ByteArray(0), sha256 = ByteArray(0), size = 1u, mime = "image/webp", name = "a.webp", caption = null,
             voice = voice, durationMs = null, loudness = ByteArray(0), width = null, height = null,
-            album = album?.let { Album(id = it, index = index.toUInt(), count = 3u) },
+            album = album?.let { Album(id = it, index = index.toUInt(), count = 3u) }, emojis = emptyList(),
         ),
     )
 
@@ -260,7 +260,7 @@ class ShownMessagesTest {
         assertTrue(made.outgoing)
         assertEquals("me", made.senderUsername)
         assertEquals(MessageStatus.SENDING, made.status)
-        assertEquals(MessageBody.Text("hi there", null), made.body)
+        assertEquals(MessageBody.Text("hi there", null, emptyList()), made.body)
         assertTrue("it's the newest one all the same", made.receivedAt > last.receivedAt)
         assertTrue("the core takes only such ids", Regex("[0-9a-f]{32}").matches(made.id))
         assertTrue(newId() != newId())

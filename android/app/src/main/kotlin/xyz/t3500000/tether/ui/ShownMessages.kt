@@ -5,6 +5,7 @@ import java.time.ZoneId
 import java.util.UUID
 import xyz.t3500000.tether.core.Account
 import xyz.t3500000.tether.core.Attachment
+import xyz.t3500000.tether.core.CustomEmoji
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
@@ -63,10 +64,13 @@ internal val Message.happened get() = body is MessageBody.Notice || body is Mess
 /** What a message is known by, before it's stored. */
 internal fun newId() = UUID.randomUUID().toString().replace("-", "")
 
-/** Your own, as it'll be there once it's stored. */
-internal fun saying(text: String, chat: String, you: Account, last: Message?, answered: Message?, now: Long = System.currentTimeMillis()) = Message(
+/** Your own, as it'll be there once it's stored, with those of your [emojis] that are in it. */
+internal fun saying(
+    text: String, chat: String, you: Account, last: Message?, answered: Message?, emojis: List<CustomEmoji> = emptyList(),
+    now: Long = System.currentTimeMillis(),
+) = Message(
     id = newId(), conversationId = chat, senderUserId = you.userId, senderUsername = you.username,
-    outgoing = true, sentAt = now, receivedAt = maxOf(now, (last?.receivedAt ?: 0) + 1), body = MessageBody.Text(text, answered?.id),
+    outgoing = true, sentAt = now, receivedAt = maxOf(now, (last?.receivedAt ?: 0) + 1), body = MessageBody.Text(text, answered?.id, emojis),
     preview = text, status = MessageStatus.SENDING, edited = false, reactions = emptyList(), seenBy = 0u, readers = emptyList(),
     reply = answered?.let {
         val picture = (it.body as? MessageBody.Attachment)?.attachment?.takeIf { file -> file.mime.startsWith("image/") }
