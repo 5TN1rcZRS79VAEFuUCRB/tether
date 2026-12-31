@@ -2356,6 +2356,8 @@ private struct Composer: View {
                 }
             }
             .padding(.vertical, 2)
+            // Those that fly to the chat aren't to be seen here any more.
+            .transaction { if picks.gone { $0.animation = nil } }
         }
         // Also while it goes, when there's nothing in it any more.
         .frame(height: PickedTile.side + 4)

@@ -166,6 +166,8 @@ final class Picks {
     private(set) var preparing: [Preparing] = []
     var error: String?
     var any: Bool { !ready.isEmpty || !preparing.isEmpty }
+    /// None are left as they're on their way to the chat.
+    private(set) var gone = false
     @ObservationIgnored private unowned let model: AppModel
     @ObservationIgnored private var last: Task<Void, Never>?
 
@@ -204,17 +206,17 @@ final class Picks {
         stayAwake()
     }
 
-    /// They're on their way now.
+    /// They're on their way now. It's eased as what's written goes with them: a change that isn't would take where you
+    /// write along with it.
     func take() -> [Ready] {
-        defer { ready = [] }
-        error = nil
+        defer { withAnimation(.box) { (gone, ready, error) = (true, [], nil) } }
         return ready
     }
 
     /// They couldn't go, so they're here again, unless some of them have gone.
     func giveBack(_ those: [Ready]) -> Bool {
         guard those.allSatisfy(\.file.isHere) else { return false }
-        withAnimation(.box) { ready = those + ready }
+        withAnimation(.box) { (gone, ready) = (false, those + ready) }
         return true
     }
 
@@ -225,8 +227,7 @@ final class Picks {
 
     private func add(_ get: @escaping (@escaping (Double) -> Void) async throws -> Outgoing) {
         let item = Preparing()
-        withAnimation(.box) { preparing.append(item) }
-        error = nil
+        withAnimation(.box) { (gone, error) = (false, nil); preparing.append(item) }
         stayAwake()
         // One after another, so they stay in the order they were picked.
         let before = last
