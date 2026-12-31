@@ -452,6 +452,27 @@ async fn the_chat_says_who_is_in_the_call() {
     assert!(!carol.look_into_calls(Instant::now()).await.unwrap(), "nothing to ask about any more");
 }
 
+/// After a night without Tether, say, it may be over since long ago.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_call_goes_on_once_the_server_says_so() {
+    let Group { livekit, alice, carol, id, .. } = group().await;
+    alice.start_call(&id, false).await.unwrap();
+    are_in(&livekit, &[&alice]).await;
+    carol.sync().await.unwrap();
+    let minutes_later = |minutes: u64| {
+        let now = std::time::SystemTime::now() + Duration::from_secs(60 * minutes);
+        let now = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        carol.calls_going_on(now).unwrap().get(&id).and_then(|call| call.summary())
+    };
+    assert_eq!(minutes_later(0).as_deref(), Some("alice's in a call"), "it has just begun");
+    assert_eq!(minutes_later(1).as_deref(), Some("alice's in a call"));
+    assert_eq!(minutes_later(3), None, "nobody has asked yet");
+    let mut events = carol.events();
+    assert!(carol.look_into_calls(Instant::now()).await.unwrap());
+    assert_eq!(minutes_later(3).as_deref(), Some("alice's in a call"));
+    assert_eq!(heard(&mut events).changed, 1, "the list hears of it");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_between_two_rings_as_ever() {
     let Group { livekit, alice, bob, .. } = group().await;

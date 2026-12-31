@@ -61,7 +61,7 @@ const SIGNED_OUT_CHECK_EVERY: Duration = Duration::from_secs(600);
 /// How often the inbox is checked even without a notice.
 const STREAM_CHECK_EVERY: Duration = Duration::from_secs(300);
 /// How long a call has to join, before nobody being in it means it's over.
-const CALL_STARTS_WITHIN_MS: i64 = 2 * 60 * 1000;
+pub(crate) const CALL_STARTS_WITHIN_MS: i64 = 2 * 60 * 1000;
 /// How long a notification waits for the new picture of whoever wrote.
 const LOOKS_WITHIN: Duration = Duration::from_secs(3);
 

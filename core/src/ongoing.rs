@@ -13,7 +13,7 @@ use tether_proto::{OngoingCall, OngoingCallRequest};
 use crate::{
     client::{Client, person},
     error::Result,
-    sync::{IS_CALL, to_read},
+    sync::{CALL_STARTS_WITHIN_MS, IS_CALL, to_read},
     views::{Announcement, Event, InACall, MessageBody, Person},
 };
 
@@ -79,19 +79,29 @@ impl Client {
     /// The calls going on that can be joined, by conversation, of the last day
     /// (see `settle_calls`).
     pub fn ongoing_calls(&self) -> Result<BTreeMap<String, InACall>> {
+        self.calls_going_on(crate::now_ms())
+    }
+
+    #[doc(hidden)]
+    pub fn calls_going_on(&self, now: i64) -> Result<BTreeMap<String, InACall>> {
         let connection = self.db();
         let open = open_calls(&connection, &self.account().user_id)?;
         let known = self.inner.in_calls.lock().unwrap().clone();
         // By this device's clock, as it's compared with that.
         let ahead = self.api().clock_skew().unwrap_or_default() * 1000;
         open.into_iter()
-            .map(|(conversation_id, call)| {
+            .filter_map(|(conversation_id, call)| {
                 let people = match known.get(&conversation_id).filter(|known| known.call_id == call.call_id) {
                     _ if !call.group => Vec::new(),
                     Some(known) => known.people.clone(),
                     // Nobody has said it yet, but who called is there.
-                    None => vec![call.starter],
+                    None if now - (call.since + ahead) < CALL_STARTS_WITHIN_MS => vec![call.starter.clone()],
+                    // It may be over since long ago, as after a night without Tether. The server is being asked.
+                    None => return None,
                 };
+                Some((conversation_id, call, people))
+            })
+            .map(|(conversation_id, call, people)| {
                 let call = InACall {
                     call_id: call.call_id,
                     people: self.in_call(&connection, people)?,
