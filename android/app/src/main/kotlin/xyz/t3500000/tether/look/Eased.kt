@@ -172,14 +172,16 @@ private data class StaysPut(val still: () -> Boolean) : ModifierNodeElement<Stay
  * What has been [sent] goes on in the chat: here it's gone in no time.
  */
 @Composable
-internal fun <T : Any> OutFromBehind(what: T?, waits: Boolean = false, sent: Boolean = false, content: @Composable (T) -> Unit) {
+internal fun <T : Any> OutFromBehind(
+    what: T?, waits: Boolean = false, sent: Boolean = false, modifier: Modifier = Modifier, content: @Composable (T) -> Unit,
+) {
     var kept by remember { mutableStateOf(what) }
     if (what != null) kept = what
     val there = remember { booleanArrayOf(false) }
     there[0] = what != null || waits && there[0]
     fun gently(quick: Float) = spring(stiffness = quick * quick, visibilityThreshold = IntSize.VisibilityThreshold)
     AnimatedVisibility(
-        there[0],
+        there[0], modifier,
         enter = expandVertically(gently(QUICK), Alignment.Top) + fadeIn(),
         exit = shrinkVertically(gently(if (sent) Climb.QUICK else QUICK), Alignment.Top) + if (sent) fadeOut(tween(100)) else fadeOut(),
     ) { kept?.let { content(it) } }

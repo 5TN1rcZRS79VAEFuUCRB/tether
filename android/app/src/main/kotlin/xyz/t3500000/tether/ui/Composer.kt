@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -22,11 +23,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +47,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -55,6 +59,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -69,8 +74,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import xyz.t3500000.tether.Outgoing
 import xyz.t3500000.tether.Picks
 import xyz.t3500000.tether.Tether
@@ -173,6 +180,7 @@ internal fun Composer(
     }
     val draft = field.text.toString()
     if (draft.isNotEmpty()) SideEffect { climb.hops.overwritten() }
+    val own by LocalEmojis.current.own.collectAsStateWithLifecycle()
     /** The microphone button is held down. Let go early, or slid up, it records by itself. */
     var held by remember { mutableStateOf(false) }
     var slid by remember { mutableFloatStateOf(0f) }
@@ -194,7 +202,13 @@ internal fun Composer(
         OutFromBehind(picks.takeIf { recorder == null && it.any }, waits(), climb.goes) {
             Box(beside.height(PICKED.dp)) { PickedRow(it, written, onLook) }
         }
-        Mentions(tether, field, if (recorder == null) people else emptyList(), beside)
+        // What's written has its place before these get theirs: with a phone on its side there may be none.
+        val room = Modifier.weight(1f, fill = false)
+        Mentions(tether, field, if (recorder == null && writing) people else emptyList(), room, beside)
+        if (recorder == null) Offers(tether, client, remember(field) { FieldDraft(field) }, writing, room, beside) {
+            runCatching { focus.requestFocus() }
+            keyboard?.show()
+        }
         Row(verticalAlignment = Alignment.Bottom) {
             Avatar(
                 you.username, YOU.dp, rememberPicture(tether, you.userId),
@@ -229,6 +243,7 @@ internal fun Composer(
                             textStyle = writtenWords.written.copy(Shade.ink),
                             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
+                            outputTransformation = ownInColour(own, mine.line),
                             onTextLayout = { written.looks = it },
                             interactionSource = source,
                             cursorBrush = SolidColor(mine.line),
@@ -312,36 +327,62 @@ private fun Answering(client: TetherClient, message: Message, written: Written, 
 
 /** "@" and the start of a name, right before the cursor: whom it could be. */
 @Composable
-private fun Mentions(tether: Tether, field: TextFieldState, people: List<Person>, modifier: Modifier) {
+private fun Mentions(tether: Tether, field: TextFieldState, people: List<Person>, room: Modifier, modifier: Modifier) {
     val start = nameBegun(field)
     val meant = if (start == null) emptyList() else people.filter { it.username.startsWith(start) && it.username != start }.take(5)
-    OutFromBehind(meant.takeIf { it.isNotEmpty() }) { those ->
-        Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Shade.higher).eased()) {
-            those.forEach { person ->
-                Row(
-                    Modifier.fillMaxWidth().clickable(role = Role.Button) {
-                        val begun = nameBegun(field) ?: return@clickable
-                        val draft = field.text.toString()
-                        val typed = draft.take(field.selection.start)
-                        val before = typed.dropLast(begun.length) + person.username + " "
-                        field.edit {
-                            replace(0, length, before + draft.drop(typed.length).trimStart())
-                            selection = TextRange(before.length)
-                        }
-                    }.heightIn(min = 44.dp).padding(horizontal = 10.dp),
-                    Arrangement.spacedBy(10.dp),
-                    Alignment.CenterVertically,
-                ) {
-                    Avatar(person.username, 28.dp, rememberPicture(tether, person.userId))
-                    Text(
-                        person.username, color = Hues.of(person.username).line, style = mentionWords, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+    Meant(meant.takeIf { it.isNotEmpty() }, room, modifier) { those ->
+        those.forEach { person ->
+            Row(
+                Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                    val begun = nameBegun(field) ?: return@clickable
+                    val draft = field.text.toString()
+                    val typed = draft.take(field.selection.start)
+                    val before = typed.dropLast(begun.length) + person.username + " "
+                    field.edit {
+                        replace(0, length, before + draft.drop(typed.length).trimStart())
+                        selection = TextRange(before.length)
+                    }
+                }.heightIn(min = MEANT.dp).padding(horizontal = 10.dp),
+                Arrangement.spacedBy(10.dp),
+                Alignment.CenterVertically,
+            ) {
+                Avatar(person.username, 28.dp, rememberPicture(tether, person.userId))
+                Text(
+                    person.username, color = Hues.of(person.username).line, style = mentionWords, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
 }
+
+/**
+ * A list over what's being written, of who or what that may mean. It takes the
+ * [room] there is, and none if that's too low for one of them. What's [last]
+ * is always in sight, however many come before it.
+ */
+@Composable
+internal fun <T : Any> Meant(
+    what: T?,
+    room: Modifier,
+    modifier: Modifier,
+    last: (@Composable ColumnScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.(T) -> Unit,
+) = OutFromBehind(what, modifier = room) { those ->
+    Column(
+        modifier.fillMaxWidth().layout { list, there ->
+            val all = list.measure(there)
+            val least = if (last == null) MEANT else 2 * MEANT
+            if (all.height < least.dp.roundToPx()) layout(all.width, 0) {} else layout(all.width, all.height) { all.place(0, 0) }
+        }.clip(RoundedCornerShape(14.dp)).background(Shade.higher).eased(),
+    ) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { content(those) }
+        last?.invoke(this)
+    }
+}
+
+/** How high one in that list is at least. */
+internal const val MEANT = 44
 
 /** What's written of a name so far. */
 private fun nameBegun(field: TextFieldState): String? =
@@ -411,14 +452,36 @@ internal val editedLine = writtenWords.lineHeight
  * starts a new line and Escape puts it back.
  */
 @Composable
-internal fun EditBox(original: String, around: AroundWords?, onSave: (String) -> Unit, onCancel: () -> Unit) {
+internal fun EditBox(
+    tether: Tether, client: TetherClient, original: String, around: AroundWords?, onSave: (String) -> Unit, onCancel: () -> Unit,
+) {
     var field by remember { mutableStateOf(TextFieldValue(original, TextRange(original.length))) }
     val focus = remember { FocusRequester() }
+    var writing by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val mine = LocalMine.current
+    val own by LocalEmojis.current.own.collectAsStateWithLifecycle()
+    val draft = remember {
+        object : Draft {
+            override val text get() = field.text
+            override val cursor get() = field.selection.takeIf { it.collapsed }?.start
+            override fun put(letters: Int, text: String) {
+                val end = field.selection.start
+                val all = field.text.replaceRange(end - letters, end + swallowed(field.text, end, text), text)
+                field = TextFieldValue(all, TextRange(end - letters + text.length))
+            }
+        }
+    }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Column(Modifier.fillMaxWidth().padding(vertical = AroundWords.OVER.dp), Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = AroundWords.OVER.dp)) {
+        // A chat has no end to its height, but this needs one to scroll.
+        Offers(tether, client, draft, writing, Modifier.heightIn(max = 300.dp), Modifier.padding(bottom = 8.dp)) {
+            runCatching { focus.requestFocus() }
+            keyboard?.show()
+        }
         Field(
             field, { field = it }, "Edit Message",
-            Modifier.focusRequester(focus).onPreviewKeyEvent { event ->
+            Modifier.focusRequester(focus).onFocusChanged { writing = it.isFocused }.onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when {
                     event.key == Key.Enter && !event.isShiftPressed -> { onSave(field.text); true }
@@ -428,9 +491,13 @@ internal fun EditBox(original: String, around: AroundWords?, onSave: (String) ->
             },
             lines = EDITED,
             style = writtenWords,
+            seen = remember(own, mine) { if (own.isEmpty()) VisualTransformation.None else ownSeenInColour(own, mine.line) },
             around = around,
         )
-        Row(Modifier.align(Alignment.End).graphicsLayer { alpha = around?.shown?.coerceIn(0f, 1f) ?: 1f }, Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.align(Alignment.End).padding(top = 8.dp).graphicsLayer { alpha = around?.shown?.coerceIn(0f, 1f) ?: 1f },
+            Arrangement.spacedBy(8.dp),
+        ) {
             QuietButton("Cancel", small = true, onClick = onCancel)
             MainButton("Save", small = true) { onSave(field.text) }
         }

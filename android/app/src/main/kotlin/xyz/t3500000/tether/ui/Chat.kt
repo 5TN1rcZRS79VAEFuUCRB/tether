@@ -113,10 +113,13 @@ import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
+import xyz.t3500000.tether.core.CustomEmoji
 import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.core.emojisIn
+import xyz.t3500000.tether.core.fewEmoji
 import xyz.t3500000.tether.core.pastedAsFile
 import xyz.t3500000.tether.look.Ask
 import xyz.t3500000.tether.look.Below
@@ -559,12 +562,15 @@ internal fun Chat(
         }
         changing = true
         val key = rowsOf(messages)[index].id
+        val hidden = with(density) { HIDDEN.roundToPx() }
         try {
             if (list.layoutInfo.visibleItemsInfo.none { it.key == key }) list.animateScrollToItem(index)
-            list.keepInView(key, with(density) { HIDDEN.roundToPx() })
+            list.keepInView(key, hidden)
         } finally {
             opens = false
         }
+        // And stays there with another line in it, or a list of emojis over that.
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.find { it.key == key }?.size }.collect { list.keepInView(key, hidden) }
     }
     LaunchedEffect(editing != null) {
         if (editing != null) list.interactionSource.interactions.collect { if (it is DragInteraction.Start) returns = false }
@@ -582,8 +588,8 @@ internal fun Chat(
     }
 
     /** Your own message is there at once, and its words fly there from where you've written them. It has yet to be stored. */
-    fun say(text: String, answered: Message?, words: Hops.Start?, quote: Hops.Start?) {
-        val message = saying(text, conversationId, tether.me.value ?: client.account(), messages.firstOrNull(), answered)
+    fun say(text: String, made: List<CustomEmoji>, answered: Message?, words: Hops.Start?, quote: Hops.Start?) {
+        val message = saying(text, conversationId, tether.me.value ?: client.account(), messages.firstOrNull(), answered, made)
         val ends = climb.ends(nearly)
         val climbs = climb.begin()
         when {
@@ -946,9 +952,10 @@ internal fun Chat(
                     val text = field.text.trim().toString()
                     // As a file it takes a little longer, and looks another way.
                     val long = text.toByteArray().size > MOST
-                    val large = fewEmoji(text)
+                    val made = emojisIn(text, tether.emojis.own.value)
+                    val large = fewEmoji(text, made)
                     val words = if (text.isEmpty() || long) null
-                    else written.words(climb.hops.air, plain = !large && plain(text, names.people), large = large)
+                    else written.words(climb.hops.air, plain = !large && plain(text, names.people, made), large = large, made = made.isNotEmpty())
                     val quote = replyingTo?.let { written.answered(climb.hops.air) }
                     val picked = picks.ready.isNotEmpty()
                     if (picked || text.isNotEmpty()) {
@@ -961,7 +968,7 @@ internal fun Chat(
                         when {
                             picked -> sendPicked(text, answering, words, quote)
                             long -> sendLong(text, answering)
-                            else -> say(text, answering, words, quote)
+                            else -> say(text, made, answering, words, quote)
                         }
                     }
                 },

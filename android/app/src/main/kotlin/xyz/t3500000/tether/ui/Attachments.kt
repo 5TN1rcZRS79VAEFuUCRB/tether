@@ -81,7 +81,7 @@ internal fun AlbumView(client: TetherClient, members: List<Message>, hop: Hops.H
         others.forEach { (message, attachment) ->
             AttachmentView(client, message, attachment.copy(caption = null), hop, onSave = { onSave(listOf(attachment)) }, onMenu = onMenu)
         }
-        all.mapNotNull { it.second.caption }.forEach { Box(Modifier.landing(hop?.words)) { FormattedText(it) } }
+        all.map { it.second }.filter { it.caption != null }.forEach { Box(Modifier.landing(hop?.words)) { FormattedText(it.caption!!, it.emojis) } }
     }
 }
 
@@ -130,7 +130,7 @@ internal fun AttachmentView(
                 card()
             }
         }
-        attachment.caption?.let { Box(Modifier.landing(hop?.words)) { FormattedText(it) } }
+        attachment.caption?.let { Box(Modifier.landing(hop?.words)) { FormattedText(it, attachment.emojis) } }
     }
 }
 

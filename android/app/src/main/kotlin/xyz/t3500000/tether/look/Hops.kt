@@ -57,8 +57,10 @@ internal class Hops {
         val before: Before? = null,
         /** That's how they'll look in the chat, too. */
         val same: Boolean = false,
-        /** How wide they are there, if they're larger in the chat. */
+        /** How wide they are there, if they're larger in the chat, */
         val wide: Float? = null,
+        /** or how high, if there are pictures in it in their place. */
+        val high: Float? = null,
     )
 
     /** Words as they were written. */
@@ -121,7 +123,7 @@ internal class Hops {
         private var off: Offset? = null
 
         override fun DrawScope.fly(there: Rect) {
-            val small = start.wide?.let { it / max(there.width, 1f) } ?: 1f
+            val small = start.wide?.let { it / max(there.width, 1f) } ?: start.high?.let { it / max(there.height, 1f) } ?: 1f
             val from = when {
                 start.room != null -> Offset(start.at.x, start.room.bottom - there.height)
                 start.middle -> start.at - Offset(0f, there.height * small / 2)
@@ -417,16 +419,18 @@ internal class Written {
     /**
      * Where the words set out from, in what they fly in. [plain]: they look the
      * same in the chat, as long as it's one line. [large]: there they're much larger.
+     * [made]: there some of them are emojis that somebody made, and here only names.
      */
-    fun words(air: LayoutCoordinates?, plain: Boolean, large: Boolean): Hops.Start? {
+    fun words(air: LayoutCoordinates?, plain: Boolean, large: Boolean, made: Boolean): Hops.Start? {
         val before = before(air ?: return null) ?: return null
         val lines = 0 until before.words.lineCount
         val left = lines.minOf { before.words.getLineLeft(it) }
         val wide = lines.maxOf { before.words.getLineRight(it) } - left
-        val high = before.words.size.height
+        val high = before.words.size.height.toFloat()
         return Hops.Start(
-            before.at + Offset(left, if (large) high / 2f else 0f), middle = large, room = before.room, before = before,
-            same = lines.count() == 1 && (plain || large), wide = wide.takeIf { large && it > 0 },
+            before.at + Offset(left, if (large) high / 2 else 0f), middle = large, room = before.room, before = before,
+            same = lines.count() == 1 && (plain || large) && !made, wide = wide.takeIf { large && !made && it > 0 },
+            high = high.takeIf { large && made },
         )
     }
 

@@ -421,8 +421,8 @@ fun Field(
                 after?.invoke()
             }
         }
-        (problem ?: note)?.let {
-            Text(it, Modifier.padding(start = 2.dp, top = 7.dp), if (problem != null) Shade.bad else Shade.dim, style = look(13.5))
+        OutFromBehind(problem?.let { it to true } ?: note?.let { it to false }) { (words, bad) ->
+            Text(words, Modifier.eased().padding(start = 2.dp, top = 7.dp), if (bad) Shade.bad else Shade.dim, style = look(13.5))
         }
     }
 }

@@ -109,6 +109,7 @@ class Tether(private val app: Application) {
     val calls = Calls(app, this, scope)
     val updates = Updates(app, scope, this)
     val pictures = Pictures { clientState.value }
+    val emojis = Emojis(scope) { clientState.value }
     // Straight from the core, not the cache: notifications aren't made on the main thread.
     val notifications = Notifications(
         app, scope,
@@ -278,7 +279,12 @@ class Tether(private val app: Application) {
         scope.launch(Dispatchers.IO) { Files.clear(app); Picked.clear(app) }
         scope.launch {
             eventFlow.collect {
-                if (it is Event.PictureChanged) pictures.changed(it.id)
+                when (it) {
+                    is Event.PictureChanged -> pictures.changed(it.id)
+                    is Event.EmojiChanged -> emojis.changed(it.id)
+                    is Event.OwnEmojisChanged -> clientState.value?.let { client -> scope.launch { emojis.readOwn(client) } }
+                    else -> Unit
+                }
                 if (it !is Event.Typing) somethingNew.trySend(Unit)
             }
         }
@@ -511,6 +517,7 @@ class Tether(private val app: Application) {
         recoveryOn = null
         me.value = null
         Hues.forget()
+        emojis.forget()
         drafts.value = emptyMap()
         partOf.value = emptyMap()
         picks.values.forEach(Picks::clear)
@@ -539,6 +546,7 @@ class Tether(private val app: Application) {
         // So the list is there at once, not a moment after its page.
         val read = read(client)
         pictures.look(client, faces(read.orEmpty()) + client.account().userId)
+        emojis.readOwn(client)
         chats.value = read
         clientState.value = client
         if (foreground) {
