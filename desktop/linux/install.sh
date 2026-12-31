@@ -76,6 +76,10 @@ fi
 
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$prefix/share/applications" || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$prefix/share/icons/hicolor" 2>/dev/null || true
+# KDE's panel and launcher keep the icons they have drawn, an older Tether's
+# too, until they are told that icons changed.
+command -v dbus-send >/dev/null && dbus-send --session --type=signal /KIconLoader \
+    org.kde.KIconLoader.iconChanged int32:0 2>/dev/null || true
 
 # Without these Tether runs, but not all of it works.
 missing=
