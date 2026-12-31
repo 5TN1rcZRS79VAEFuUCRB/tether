@@ -98,6 +98,8 @@ impl Mentions {
             .position(gtk::PositionType::Top)
             .css_classes(["mentions"])
             .build();
+        #[cfg(windows)]
+        crate::frame::leave_keyboard(&popover);
         popover.set_parent(frame);
         let mentions = Rc::new(Self {
             view: Rc::downgrade(view),

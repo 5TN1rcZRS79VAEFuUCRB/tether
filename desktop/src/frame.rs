@@ -156,6 +156,43 @@ fn handle(surface: &gdk::Surface) -> HWND {
     unsafe { gdk_win32_surface_get_handle(surface.as_ptr()) }
 }
 
+/// A click in the popover leaves the keyboard with the window it belongs to, as
+/// on Linux. Windows would give it to the popover. Whatever is being written
+/// counts as left then, so a list of names that only shows while it isn't would
+/// be gone before one of them was clicked.
+pub fn leave_keyboard(popover: &gtk::Popover) {
+    popover.connect_realize(|popover| {
+        let Some(window) = popover.surface().map(|surface| handle(&surface)) else { return };
+        // SAFETY: it's a window of this thread, and what got its messages
+        // until now still does.
+        unsafe {
+            if SetPropW(window, BEFORE, GetWindowLongPtrW(window, GWLP_WNDPROC) as *mut _) != 0 {
+                SetWindowLongPtrW(window, GWLP_WNDPROC, without_keyboard as *const () as isize);
+            }
+        }
+    });
+}
+
+/// What gets a popover's messages after this, under this name.
+const BEFORE: PCWSTR = w!("Tether.Before");
+
+unsafe extern "system" fn without_keyboard(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: Windows calls this with what belongs to the message, and there's
+    // nothing else under that name.
+    unsafe {
+        let before: WNDPROC = std::mem::transmute(GetPropW(window, BEFORE));
+        match message {
+            WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+            WM_POINTERACTIVATE => return PA_NOACTIVATE as LRESULT,
+            WM_NCDESTROY => {
+                RemovePropW(window, BEFORE);
+            }
+            _ => {}
+        }
+        CallWindowProcW(before, window, message, wparam, lparam)
+    }
+}
+
 /// The line around the window and its menu go with what's in it.
 fn dark(window: HWND, dark: bool) {
     let dark = i32::from(dark);
