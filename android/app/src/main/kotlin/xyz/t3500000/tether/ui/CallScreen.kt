@@ -20,7 +20,6 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.indication
@@ -30,7 +29,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
@@ -41,10 +39,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectableGroup
@@ -55,6 +51,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -65,7 +62,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -73,14 +69,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.SubcomposeLayout
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -90,7 +83,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,17 +111,14 @@ import xyz.t3500000.tether.calls.isHeadset
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Bunch
 import xyz.t3500000.tether.look.Choice
-import xyz.t3500000.tether.look.Ground
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
-import xyz.t3500000.tether.look.LocalGround
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
-import xyz.t3500000.tether.look.Slide
 import xyz.t3500000.tether.look.fits
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.title
@@ -235,8 +224,8 @@ private fun RowScope.AnswerButton(title: String, sign: Sign, ground: Color, onCl
 
 // The call.
 
-/** Whose volume is being set, and where they are on the screen. */
-private class Setting(val key: String, val beside: Rect)
+/** Whose volume is being set, and what on the screen that's [beside]; [everybody]'s, where they aren't to be seen. */
+private class Setting(val key: String, val beside: () -> Rect, val everybody: Boolean)
 
 /**
  * Everybody on one line that ends with you, with the screen somebody shares
@@ -280,7 +269,10 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
     val rows = others.isEmpty() && away.isNotEmpty() && !sideways() && LocalConfiguration.current.screenHeightDp >= 540
     var belling by rememberSaveable(call) { mutableStateOf(false) }
     var setting by remember(call) { mutableStateOf<Setting?>(null) }
-    val volume = { tile: Tile, beside: Rect -> setting = Setting(tile.key, beside) }
+    // There's nobody but the shared screen then, and everybody is still heard.
+    val onlyScreen = full != null || !pictures && screen != null && sideways()
+    val volume: OnVolume = { tile, beside -> setting = Setting(tile.key, beside, onlyScreen) }
+    val sounds = { tile: Tile -> Volumes.together(tiles, tile, onlyScreen) }
     val corner = page.corner
     // With pictures to look at, everything else gets out of the way after a moment; not for someone who has it read out.
     val hides = (full != null || pictures && others.isNotEmpty()) && !choosing && !belling && setting == null && !readAloud()
@@ -333,7 +325,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
             }
         }
         if (full != null && room != null) {
-            FullDisplay(tether, call, room, full, !quiet, { controls = !controls }, volume, { buttons(false) }) { show(null) }
+            FullDisplay(tether, call, room, full, sounds(full), !quiet, { controls = !controls }, volume, { buttons(false) }) { show(null) }
         } else {
             val yours = now.shapes[mates.last().id]
             Around(
@@ -363,7 +355,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                             CallPictures(
                                 tether, room, page.stage, mates, cameras, large?.id, screen, corner, above + if (quiet) 4.dp else 6.dp,
                                 if (quiet) (edge - 8.dp).coerceAtLeast(12.dp) else below + 6.dp, quiet, nameless = call.dm, rings = waited != null, call::loudness,
-                                PictureActions({ controls = !controls }, show, volume, turn),
+                                PictureActions({ controls = !controls }, show, sounds, volume, turn),
                             )
                         }
                     } else {
@@ -382,7 +374,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                                 if (screen != null && room != null) {
                                     // It gets the room. On a phone held sideways there's none left for anything else.
                                     val owner = tiles.firstOrNull { it.key == screen.identity }?.name ?: screen.name
-                                    SharedScreen(tether, room, screen, owner, rest, volume) { show(screen) }
+                                    SharedScreen(tether, room, screen, owner, sounds(screen), rest, volume) { show(screen) }
                                     if (!sideways()) everybody(Modifier.fillMaxWidth().height(122.dp), true)
                                 } else {
                                     everybody(rest, false)
@@ -397,7 +389,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
             val tile = tiles.firstOrNull { it.key == now.key }
             // They've left, or don't share their screen any more.
             if (tile == null || room == null) LaunchedEffect(Unit) { setting = null }
-            else VolumeCard(calls, tile, now.beside) { setting = null }
+            else VolumeCard(calls, Volumes.together(tiles, tile, now.everybody), now.beside) { setting = null }
         }
         if (choosing && there) OutputSheet(call, calls) { choosing = false }
         call.others?.takeIf { belling && there }?.let { missing -> AwaySheet(tether, missing, calls::ring) { belling = false } }
@@ -661,7 +653,8 @@ private fun OutputSheet(call: Call, calls: Calls, onDone: () -> Unit) {
 /** Somebody's shared screen, as large as there's room, and whose it is. */
 @Composable
 private fun SharedScreen(
-    tether: Tether, room: Room, tile: Tile, owner: String, modifier: Modifier, onVolume: (Tile, Rect) -> Unit, onFull: () -> Unit,
+    tether: Tether, room: Room, tile: Tile, owner: String, sounds: List<Tile>, modifier: Modifier, onVolume: OnVolume,
+    onFull: () -> Unit,
 ) {
     val low = sideways()
     val zoom = remember(tile.key) { Zoom() }
@@ -669,7 +662,12 @@ private fun SharedScreen(
     Column(modifier.padding(horizontal = 8.dp), Arrangement.spacedBy(9.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f, fill = false).aspectRatio(shape).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
             TileView(tether, room, tile, Modifier.fillMaxSize().zooms(zoom, shape, onFull), zoom = { zoom.scale })
-            if (low) FullButton(Modifier.align(Alignment.BottomEnd).padding(8.dp), onFull)
+            if (low) {
+                Row(Modifier.align(Alignment.BottomEnd).padding(8.dp), Arrangement.spacedBy(8.dp)) {
+                    VolumeButton(sounds, onVolume)
+                    FullButton(onClick = onFull)
+                }
+            }
         }
         if (!low) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
@@ -678,7 +676,7 @@ private fun SharedScreen(
                     "$owner is sharing", Modifier.weight(1f), style = look(14.0, FontWeight.SemiBold), maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                VolumeButton(tile, onVolume)
+                VolumeButton(sounds, onVolume)
                 FullButton(onClick = onFull)
             }
         }
@@ -689,21 +687,6 @@ private fun SharedScreen(
 internal fun FullButton(modifier: Modifier = Modifier, onClick: () -> Unit) =
     Chip(Sign.Maximize2, modifier.clickable(role = Role.Button, onClick = onClick), "Full Screen")
 
-/** How loud somebody's voice plays, or their shared screen, if it has a sound of its own. */
-@Composable
-internal fun VolumeButton(tile: Tile, onVolume: (Tile, Rect) -> Unit) {
-    if (tile.screen && !tile.sound) return
-    val levels by Volumes.levels.collectAsStateWithLifecycle()
-    var place by remember { mutableStateOf(Rect.Zero) }
-    Chip(
-        loudSign(Volumes.get(levels, tile.identity, tile.screen)),
-        Modifier.onGloballyPositioned { place = it.boundsInRoot() }.clickable(role = Role.Button) { onVolume(tile, place) },
-        "${if (tile.screen) "Stream Volume" else "Volume"} for ${tile.name}",
-    )
-}
-
-private fun loudSign(level: Float) = if (level == 0f) Sign.VolumeX else if (level <= Volumes.NORMAL) Sign.Volume1 else Sign.Volume2
-
 /** Somebody's screen on the whole display. */
 @Composable
 private fun FullDisplay(
@@ -711,9 +694,10 @@ private fun FullDisplay(
     call: Call,
     room: Room,
     tile: Tile,
+    sounds: List<Tile>,
     shown: Boolean,
     onTap: () -> Unit,
-    onVolume: (Tile, Rect) -> Unit,
+    onVolume: OnVolume,
     buttons: @Composable () -> Unit,
     onDone: () -> Unit,
 ) {
@@ -741,7 +725,7 @@ private fun FullDisplay(
                 Modifier.fillMaxWidth().safeDrawingPadding().padding(start = 16.dp, end = 16.dp, top = 12.dp), Arrangement.spacedBy(8.dp),
                 Alignment.CenterVertically,
             ) {
-                Box(Modifier.weight(1f)) { Appearing(shown) { VolumeButton(tile, onVolume) } }
+                Box(Modifier.weight(1f)) { Appearing(shown) { VolumeButton(sounds, onVolume) } }
                 // The way out is always there; it only gets out of the way a little.
                 Row(
                     Modifier.alpha(if (shown) 1f else 0.5f).onPicture(12).clickable(role = Role.Button, onClick = onDone)
@@ -765,65 +749,3 @@ private fun FullDisplay(
 @Composable
 private fun Appearing(shown: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) =
     AnimatedVisibility(shown, modifier, enter = fadeIn(), exit = fadeOut()) { content() }
-
-// How loud somebody is.
-
-/** Beside who it's about; a tap anywhere else puts it away. */
-@Composable
-private fun VolumeCard(calls: Calls, tile: Tile, beside: Rect, onDone: () -> Unit) {
-    BackHandler(onBack = onDone)
-    val levels by Volumes.levels.collectAsStateWithLifecycle()
-    val level = Volumes.get(levels, tile.identity, tile.screen)
-    fun set(to: Float) = calls.setVolume(tile, to)
-    // Whose it is, where it's about their screen.
-    val hue = Hues.of(if (tile.screen) tile.name.removeSuffix("'s screen") else tile.name)
-    val clear = WindowInsets.safeDrawing
-    val direction = LocalLayoutDirection.current
-    Box(Modifier.fillMaxSize()) {
-        // A screen reader reads what's on the card first, and nothing that's behind it.
-        val away = Modifier.semantics(true) {
-            traversalIndex = 1f
-            contentDescription = "Close"
-            onClick { onDone(); true }
-        }
-        Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { onDone() } }.then(away))
-        CompositionLocalProvider(LocalGround provides Ground.Window) {
-            Column(
-                Modifier.layout { measurable, room ->
-                    val card = measurable.measure(room.copy(minWidth = 0, minHeight = 0))
-                    val edge = 12.dp.roundToPx()
-                    val gap = 8.dp.roundToPx()
-                    val left = clear.getLeft(this, direction) + edge
-                    val most = room.maxWidth - clear.getRight(this, direction) - edge - card.width
-                    val highest = clear.getTop(this) + edge
-                    val lowest = room.maxHeight - clear.getBottom(this) - edge - card.height
-                    val under = beside.bottom.roundToInt() + gap
-                    val over = beside.top.roundToInt() - gap - card.height
-                    layout(room.maxWidth, room.maxHeight) {
-                        card.place(
-                            min((beside.center.x - card.width / 2).roundToInt(), most).coerceAtLeast(left),
-                            if (under <= lowest) under else if (over >= highest) over else max(lowest, highest),
-                        )
-                    }
-                }.shadow(12.dp, RoundedCornerShape(16.dp)).width(268.dp).background(Shade.up, RoundedCornerShape(16.dp))
-                    .pointerInput(Unit) { detectTapGestures {} }.semantics { paneTitle = "Volume" }.padding(16.dp),
-                Arrangement.spacedBy(6.dp),
-            ) {
-                // What there is to slide says it all.
-                Row(Modifier.clearAndSetSemantics {}, Arrangement.spacedBy(12.dp)) {
-                    val words = look(15.5, FontWeight.SemiBold)
-                    Text(tile.name, Modifier.weight(1f), hue.line, style = words, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${(level * 100).roundToInt()}%", color = Shade.dim, style = words.copy(fontFeatureSettings = "tnum"))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(loudSign(level), null, tint = Shade.dim, across = 20.dp)
-                    Slide(
-                        level, 0f..Volumes.LOUDEST, "${if (tile.screen) "Stream Volume" else "Volume"} for ${tile.name}", Modifier.weight(1f), hue.line,
-                        "${(level * 100).roundToInt()}%",
-                    ) { set((it * 20).roundToInt() / 20f) }
-                }
-                if (level != Volumes.NORMAL) QuietButton("Reset", Modifier.fillMaxWidth(), small = true) { set(Volumes.NORMAL) }
-            }
-        }
-    }
-}

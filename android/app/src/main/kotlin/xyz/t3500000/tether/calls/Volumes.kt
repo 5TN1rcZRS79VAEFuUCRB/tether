@@ -34,6 +34,15 @@ object Volumes {
     /** As in earlier calls. Whatever was set since the app started stays: not all of it is remembered. */
     fun recall(earlier: Map<String, Double>) = levels.update { set -> earlier.mapValues { it.value.toFloat() } + set }
 
+    /**
+     * What can be turned up or down together: [first], then what else is theirs, as somebody has a voice and a screen they share.
+     * And where nobody else is to be seen, [everybody] after that.
+     */
+    fun together(tiles: List<Tile>, first: Tile, everybody: Boolean = false): List<Tile> {
+        val (theirs, others) = tiles.filter { !it.local && (!it.screen || it.sound) }.partition { it.identity == first.identity }
+        return theirs.sortedByDescending { it.key == first.key } + if (everybody) others else emptyList()
+    }
+
     /** Play everything in the room at the volumes set. */
     fun apply(room: Room) {
         val levels = levels.value

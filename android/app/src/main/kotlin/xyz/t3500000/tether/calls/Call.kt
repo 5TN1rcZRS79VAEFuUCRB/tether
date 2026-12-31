@@ -38,6 +38,9 @@ data class Tile(
     val identity get() = key.removeSuffix(SCREEN)
     val userId get() = key.substringBefore(':')
 
+    /** What they're called, where it's about their screen. */
+    val owner get() = if (screen) name.removeSuffix("'s screen") else name
+
     companion object {
         const val SCREEN = "/screen"
     }

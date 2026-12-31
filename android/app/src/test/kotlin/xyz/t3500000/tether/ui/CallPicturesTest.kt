@@ -1,5 +1,7 @@
 package xyz.t3500000.tether.ui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -127,6 +129,20 @@ class CallPicturesTest {
         assertEquals(1280 / 720f, look(1, Eyes.Eye("bob", 321 / 180f)).shapes["bob"])
         assertEquals(1280 / 720f, look(2, Eyes.Eye("bob", 319 / 180f)).shapes["bob"])
         assertEquals(1.5f, look(3, Eyes.Eye("bob", 1.5f)).shapes["bob"])
+    }
+
+    @Test
+    fun theVolumeIsInAFreeCorner() {
+        val upper = Rect(0f, 0f, 400f, 396f)
+        val lower = Rect(0f, 404f, 400f, 800f)
+        val low = Rect(300f, 660f, 386f, 789f)
+        val high = Rect(300f, 118f, 386f, 247f)
+        assertEquals("under the head", Offset(350f, 110f), volumeAt(upper, 110f, 0f, listOf(low)))
+        assertEquals(Offset(350f, 410f), volumeAt(lower, 110f, 0f, listOf(low)))
+        assertEquals("you're up there", Offset(4f, 110f), volumeAt(upper, 110f, 0f, listOf(high)))
+        assertEquals("not under the camera", Offset(63f, 110f), volumeAt(upper, 110f, 59f, listOf(high)))
+        val both = listOf(high, Rect(0f, 118f, 86f, 247f))
+        assertEquals("there's no better place", Offset(350f, 110f), volumeAt(upper, 110f, 0f, both))
     }
 
     @Test

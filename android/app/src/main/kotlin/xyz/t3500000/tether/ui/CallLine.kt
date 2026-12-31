@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -199,7 +200,7 @@ internal fun CallLine(
     /** How loud somebody is just now. */
     loudness: (Tile) -> Float = { 0f },
     /** Set how loud somebody is, beside where they are on the screen. */
-    onVolume: (Tile, Rect) -> Unit = { _, _ -> },
+    onVolume: OnVolume = { _, _ -> },
     /** Film with the other camera, if there is one. */
     onTurn: (() -> Unit)? = null,
 ) {
@@ -300,7 +301,7 @@ private fun Person(
     room: Room?,
     strip: Boolean,
     named: Boolean,
-    onVolume: (Tile, Rect) -> Unit,
+    onVolume: OnVolume,
     onTurn: (() -> Unit)?,
 ) {
     val line = motion.line
@@ -313,7 +314,9 @@ private fun Person(
     val touched = if (mate.heard) {
         Modifier.clickable(null, Focused, role = Role.Button, onClickLabel = "change the volume") {
             pluck()
-            mate.tile?.let { onVolume(it, place) }
+            // Where they are when nothing swings.
+            val here = place
+            mate.tile?.let { onVolume(it) { here } }
         }
     } else {
         // There's nothing to do with these, only something to play with.
@@ -422,6 +425,6 @@ internal fun Modifier.onPicture(round: Int = 10) = clip(RoundedCornerShape(round
 
 /** A sign on a picture. */
 @Composable
-internal fun Chip(sign: Sign, modifier: Modifier = Modifier, says: String? = null, across: Int = 18) {
-    Box(modifier.size(34.dp).onPicture(), Alignment.Center) { Icon(sign, says, tint = Shade.ink, across = across.dp) }
+internal fun Chip(sign: Sign, modifier: Modifier = Modifier, says: String? = null, across: Int = 18, side: Dp = 34.dp) {
+    Box(modifier.size(side).onPicture(), Alignment.Center) { Icon(sign, says, tint = Shade.ink, across = across.dp) }
 }

@@ -246,8 +246,10 @@ internal class PictureActions(
     val onTap: () -> Unit,
     /** Make somebody large, or show everybody again; a shared screen gets the whole display. */
     val onLarge: (Tile?) -> Unit,
-    /** Set how loud somebody is, beside where they are. */
-    val onVolume: (Tile, Rect) -> Unit,
+    /** What of theirs can be turned up or down, with what's asked about first. */
+    val sounds: (Tile) -> List<Tile>,
+    /** Do that, beside where they are. */
+    val onVolume: OnVolume,
     /** Film with the other camera, if there is one. */
     val onTurn: (() -> Unit)?,
 )
@@ -376,7 +378,9 @@ internal fun CallPictures(
                     key(mate.id) {
                         val place = places.people[at]
                         val enlarge = { actions.onLarge(mate.tile.takeIf { place.kind != PaneKind.WHOLE }) }.takeIf { choice }
-                        Name(stage, mate, place, quiet, nameless && !choice, corner, size, display, enlarge)
+                        val sounds = if (quiet) emptyList() else mate.tile?.let(actions.sounds).orEmpty()
+                        Name(stage, mate, place, quiet, nameless && !choice, corner, size, display, enlarge, sounds.isNotEmpty())
+                        TheirVolume(stage, mate.id, place.kind, sounds, corner, size, display, actions.onVolume)
                     }
                 }
                 val yours = places.people.last()
@@ -568,7 +572,8 @@ private fun Modifier.theirs(
         val place = (stage.pane(mate.id)?.place ?: Rect.Zero).let { Rect(it.topLeft * density, it.size * density) }
         // On a large picture, where it's held.
         val large = kind == PaneKind.FILLING || kind == PaneKind.WHOLE
-        actions.onVolume(tile, if (large && !aloud) Rect(place.topLeft + at, 20 * density) else place)
+        val here = if (large && !aloud) Rect(place.topLeft + at, 20 * density) else place
+        actions.onVolume(tile) { here }
     }
     // Whoever has it read out has the buttons there all the time.
     val enlarges = kind == PaneKind.SMALL || aloud && choice && kind != PaneKind.ROUND
@@ -658,6 +663,8 @@ private fun Name(
     size: Size,
     display: CallDisplay,
     onLarge: (() -> Unit)?,
+    /** If they have the whole display, that's beside it. */
+    volume: Boolean = false,
 ) {
     val kind = pane.kind
     val round = kind == PaneKind.ROUND
@@ -675,6 +682,7 @@ private fun Name(
     val low by animateFloatAsState(
         size.height - display.foot.toFloat() + 2, if (Looks.still) snap() else spring(stiffness = 300f), label = "low",
     )
+    val beside by animateFloatAsState(if (volume) VOLUME + 6 else 0f, if (Looks.still) snap() else tween(250), label = "beside")
     // It's easier to hit than it looks.
     val out = if (tiny) 0f else 8f
     val edge = if (tiny) 5f else 10f
@@ -691,7 +699,8 @@ private fun Name(
                     PaneKind.ROUND -> Offset(place.center.x - wide / 2, place.bottom + 4)
                     // Under the head, across from you.
                     PaneKind.WHOLE -> Offset(
-                        if (corner.right && !corner.low) 14f + display.left.toFloat() else size.width - display.right.toFloat() - 14 - wide,
+                        if (corner.right && !corner.low) 14 + display.left.toFloat() + beside
+                        else size.width - display.right.toFloat() - 14 - beside - wide,
                         display.head.toFloat(),
                     )
                     else -> {
@@ -736,6 +745,55 @@ private fun Name(
     }
 }
 
+/** How large the button for that is, and with the room round it for a finger. */
+private const val VOLUME = 32f
+private const val TOUCH = 46f
+
+/**
+ * Where that is on a picture beside others, from which [left] is in sight: where your own one has the way to the other camera, under
+ * the [head]. If somebody [small] lies there, it's on the other side.
+ */
+internal fun volumeAt(place: Rect, head: Float, left: Float, small: List<Rect>): Offset {
+    val top = max(head, place.top + 6)
+    val right = place.right - TOUCH - 4
+    val across = max(place.left, left) + 4
+    fun free(x: Float) = small.none { it.overlaps(Rect(Offset(x, top), Size(TOUCH, TOUCH))) }
+    return Offset(if (free(right) || !free(across)) right else across, top)
+}
+
+/** How loud somebody is, on their picture. A finger that stays there does the same, but nobody knows. */
+@Composable
+private fun TheirVolume(
+    stage: Stage, id: String, kind: PaneKind, sounds: List<Tile>, corner: Corner, size: Size, display: CallDisplay,
+    onVolume: OnVolume,
+) {
+    if (kind != PaneKind.FILLING && kind != PaneKind.WHOLE) return
+    // It goes as it was.
+    val last = remember { arrayOf(sounds) }
+    if (sounds.isNotEmpty()) last[0] = sounds
+    val room = (TOUCH - VOLUME) / 2
+    AnimatedVisibility(
+        sounds.isNotEmpty(),
+        Modifier.zIndex(7f).layout { measurable, all ->
+            val button = measurable.measure(Constraints())
+            layout(all.maxWidth, all.maxHeight) {
+                val place = stage.pane(id)?.place ?: return@layout
+                val at = if (kind == PaneKind.WHOLE) {
+                    // Beside their name.
+                    val x = if (corner.right && !corner.low) 14 + display.left.toFloat() else size.width - display.right.toFloat() - 14 - VOLUME
+                    Offset(x - room, display.head.toFloat() - room)
+                } else {
+                    val small = stage.panes.filter { it.kind == PaneKind.ROUND || it.kind == PaneKind.SMALL }.map { it.home }
+                    volumeAt(place, display.head.toFloat(), display.left.toFloat(), small)
+                }
+                button.place((at.x * density).roundToInt(), (at.y * density).roundToInt())
+            }
+            // Whoever has it read out does that with the picture.
+        }.clearAndSetSemantics {},
+        enter = fadeIn(tween(200)), exit = fadeOut(tween(200)),
+    ) { VolumeButton(last[0], onVolume, VOLUME.dp, room.dp) }
+}
+
 /** What's beside somebody's name, or without it once everything else is gone. */
 private class NameWords(val name: Boolean, val sharing: Boolean, val sign: Sign?, val said: String?, val large: Boolean)
 
@@ -752,11 +810,22 @@ private fun Shared(
     val small = kind == PaneKind.SMALL
     val edge = RoundedCornerShape(13.dp)
     val video = tile.video
+    val sounds = actions.sounds(tile)
+    var at by remember { mutableStateOf(Offset.Zero) }
+    val volume = {
+        val place = (stage.pane(SHARED)?.place ?: Rect.Zero).let { Rect(it.topLeft * density, it.size * density) }
+        // If it's large, where it's held.
+        val here = if (small) place else Rect(place.topLeft + at, 20 * density)
+        actions.onVolume(sounds.first()) { here }
+    }
     Box(
         Modifier.zIndex(if (small) 4f else 1f).follows(stage, SHARED).graphicsLayer { alpha = stage.pane(SHARED)?.there ?: 0f }
-            .clickable(null, Focused, role = Role.Button, onClickLabel = if (small) "show everybody" else "show it on the whole display") {
-                if (small) actions.onLarge(null) else onTap()
-            }.semantics(mergeDescendants = true) { contentDescription = tile.name },
+            .pointerInput(Unit) {
+                awaitEachGesture { at = awaitFirstDown(requireUnconsumed = false, PointerEventPass.Initial).position }
+            }.combinedClickable(
+                null, Focused, role = Role.Button, onClickLabel = if (small) "show everybody" else "show it on the whole display",
+                onLongClickLabel = "change the volume", onLongClick = volume.takeIf { sounds.isNotEmpty() },
+            ) { if (small) actions.onLarge(null) else onTap() }.semantics(mergeDescendants = true) { contentDescription = tile.name },
     ) {
         Box(
             Modifier.fillMaxSize()
@@ -789,7 +858,7 @@ private fun Shared(
         enter = fadeIn(tween(200)), exit = fadeOut(tween(200)),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            VolumeButton(tile, actions.onVolume)
+            VolumeButton(sounds, actions.onVolume)
             FullButton { actions.onLarge(tile) }
         }
     }
