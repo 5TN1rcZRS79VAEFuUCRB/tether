@@ -5,6 +5,7 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import androidx.annotation.Keep
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -51,12 +52,14 @@ object Looks {
         }
         follow(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Also while Tether is in front: with the battery saver, say. It has to be kept, or it's forgotten.
+            // Also while Tether is in front: with the battery saver, say.
             heard = ValueAnimator.DurationScaleChangeListener { calm = it == 0f }.also(ValueAnimator::registerDurationScaleChangeListener)
         }
         Hues.forget()
     }
 
+    /** Android forgets whoever listens if nothing else holds them. As nobody reads this, it would be left out of the app that people get. */
+    @Keep
     private var heard: Any? = null
 
     /** What the phone is set to, whenever Tether comes back on the screen. */
