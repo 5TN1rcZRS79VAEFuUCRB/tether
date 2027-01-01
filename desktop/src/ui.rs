@@ -303,6 +303,8 @@ pub struct Ui {
     pub window: adw::ApplicationWindow,
     pub split: adw::NavigationSplitView,
     list: gtk::ListBox,
+    /// Has its rows glide when their order changes.
+    places: look::Places,
     list_stack: gtk::Stack,
     search: gtk::SearchEntry,
     /// "Nothing found", and starting a chat with whoever was typed.
@@ -493,6 +495,7 @@ impl Ui {
     pub fn start(application: &adw::Application, window: &adw::ApplicationWindow, client: Client) -> Rc<Self> {
         let list = gtk::ListBox::new();
         list.add_css_class("navigation-sidebar");
+        let places = look::Places::new(&list);
         let found = |heading: &str| {
             let found = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
             found.add_css_class("navigation-sidebar");
@@ -504,7 +507,7 @@ impl Ui {
         let (others, other_list) = found("People");
         let (hits, hit_list) = found("Messages");
         let lists = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        lists.append(&list);
+        lists.append(&places);
         lists.append(&others);
         lists.append(&hits);
         let list_scroller = gtk::ScrolledWindow::builder()
@@ -644,6 +647,7 @@ impl Ui {
             window: window.clone(),
             split,
             list,
+            places,
             list_stack,
             search,
             not_found,
@@ -1788,6 +1792,7 @@ impl Ui {
             before.retain(|id, (_, row)| {
                 let stays = still.contains(id.as_str());
                 if !stays {
+                    self.places.remember();
                     self.list.remove(row);
                 }
                 stays
@@ -1808,6 +1813,7 @@ impl Ui {
                 // A row is never replaced by a new one, and only taken out if it
                 // moves: its menu stays open, and a click on it counts.
                 if self.list.row_at_index(at).as_ref() != Some(&row) {
+                    self.places.remember();
                     if row.parent().is_some() {
                         self.list.remove(&row);
                     }
@@ -2472,12 +2478,9 @@ fn one_line() -> gtk::Label {
 }
 
 fn conversation_row(ui: &Rc<Ui>, shown: &Listed) -> gtk::ListBoxRow {
-    // Some texts are far higher than a line, with accents over accents.
-    let row = gtk::ListBoxRow::builder()
-        .name(&shown.conversation.id)
-        .css_classes(["chat-row"])
-        .overflow(gtk::Overflow::Hidden)
-        .build();
+    let row: gtk::ListBoxRow = look::PlacedRow::default().upcast();
+    row.set_widget_name(&shown.conversation.id);
+    row.add_css_class("chat-row");
     fill_row(ui, &row, shown);
     make_movable(ui, &row);
     open_for_drops(ui, &row);
@@ -2666,7 +2669,8 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     text.set_valign(gtk::Align::Center);
     text.append(&top);
     text.append(&bottom);
-    let row_box = gtk::Box::new(gtk::Orientation::Horizontal, px(11));
+    // Some texts are far higher than a line, with accents over accents.
+    let row_box = gtk::Box::builder().spacing(px(11)).overflow(gtk::Overflow::Hidden).build();
     // Whoever is in a call is on the line.
     let face: gtk::Widget = if call.is_some() {
         pictures::tied(28, &conversation.title, picture.as_ref()).upcast()
