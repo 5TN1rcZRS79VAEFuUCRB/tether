@@ -13,6 +13,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
@@ -325,23 +326,35 @@ internal fun goesAway(pulled: Float, speed: Float, far: Float): Boolean {
     return on > far * 6 || abs(pulled) > far && on > -far * 2
 }
 
-/** Follows a finger that sets out up or down, wherever it goes then. */
-internal fun Modifier.pulls(enabled: Boolean, onPull: (Offset) -> Unit, onLetGo: (Velocity) -> Unit): Modifier = if (!enabled) this else pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        val speed = VelocityTracker()
-        speed.addPointerInputChange(down)
-        val begun = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
-            change.consume()
-            onPull(Offset(0f, over))
-        } ?: return@awaitEachGesture
-        speed.addPointerInputChange(begun)
-        val done = drag(begun.id) { change ->
-            speed.addPointerInputChange(change)
-            onPull(change.positionChange())
-            change.consume()
+/**
+ * Follows a finger that sets out up or down, wherever it goes then, if it [may]
+ * when it comes down. This stays where it is when it may not: taken away, it
+ * would end whatever fingers are doing just then to what's in it, such as
+ * zooming into that, which is why it may not any more.
+ */
+@Composable
+internal fun Modifier.pulls(may: Boolean, onPull: (Offset) -> Unit, onLetGo: (Velocity) -> Unit): Modifier {
+    val allowed by rememberUpdatedState(may)
+    val pull by rememberUpdatedState(onPull)
+    val letGo by rememberUpdatedState(onLetGo)
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (!allowed) return@awaitEachGesture
+            val speed = VelocityTracker()
+            speed.addPointerInputChange(down)
+            val begun = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
+                change.consume()
+                pull(Offset(0f, over))
+            } ?: return@awaitEachGesture
+            speed.addPointerInputChange(begun)
+            val done = drag(begun.id) { change ->
+                speed.addPointerInputChange(change)
+                pull(change.positionChange())
+                change.consume()
+            }
+            letGo(if (done) speed.calculateVelocity() else Velocity.Zero)
         }
-        onLetGo(if (done) speed.calculateVelocity() else Velocity.Zero)
     }
 }
 
