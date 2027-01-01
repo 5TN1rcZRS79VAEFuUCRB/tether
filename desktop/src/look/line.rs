@@ -33,9 +33,6 @@ const PAUSE: Duration = Duration::from_millis(600);
 const PULL: f64 = 190.0;
 const BRAKE: f64 = 0.86;
 
-/// Two colours less than so many degrees from each other are as good as one:
-/// between such two the line goes through another one of theirs.
-const ALIKE: f64 = 50.0;
 /// The knots are painted in so many steps from one colour to the other.
 const STEPS: f64 = 16.0;
 
@@ -931,7 +928,7 @@ impl Line {
         let (one, two) = self.sides(at, self.links[at].sides.is_none());
         let (leaves, comes) = (a.part(one), b.part(two));
         match (hue(a), hue(b)) {
-            (Some(one), Some(other)) => between((one, leaves), (other, comes)),
+            (Some(one), Some(other)) => way(Spot(one, leaves), Spot(other, comes), true),
             (Some(hue), None) => vec![hue.at(leaves)],
             (None, Some(hue)) => vec![hue.at(comes)],
             (None, None) => vec![gdk::RGBA::WHITE],
@@ -1086,16 +1083,6 @@ impl Line {
         let part = knot.part(if link == who { home.0 } else { home.1 });
         Some((Spot(knot.who.hue?, part), middle, angle, there))
     }
-}
-
-/// What the line goes through from one to the other, as far along their colours
-/// as each of the two is there.
-fn between((one, leaves): (Hue, f64), (other, comes): (Hue, f64)) -> Vec<gdk::RGBA> {
-    let (from, to, by) = (Spot(one, leaves), Spot(other, comes), Spot(other, 1.0 - comes));
-    if from.apart(to) >= ALIKE {
-        return way(from, to);
-    }
-    way(from, by).into_iter().chain(way(by, to).into_iter().skip(1)).collect()
 }
 
 /// The knot, with gaps around all its parts.

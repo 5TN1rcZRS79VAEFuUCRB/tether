@@ -385,10 +385,10 @@ class LookTest {
         for (back in listOf(false, true)) {
             val (from, to) = if (back) one.second to one.line else one.line to one.second
             assertGoes(turns(Tie(last = false, back = back)), 0f to from, 0.5f to one.at(0.5f), 1f to to)
-            val third = 1 / 3f
-            assertGoes(turns(Tie(back = back)), 0f to from, third to to, 2 * third to next.line, 1f to next.second)
+            // It's soon over from one to the other.
+            assertGoes(turns(Tie(back = back)), 0f to from, 1 / 2.6f to to, 1.6f / 2.6f to next.line, 1f to next.second)
             // That's your picture, and the line beside it goes on to your first colour.
-            assertGoes(turns(Tie(ends = true, back = back)), 0f to from, 0.5f to to, 1f to next.second, 2f to next.second)
+            assertGoes(turns(Tie(ends = true, back = back)), 0f to from, 1 / 1.6f to to, 1f to next.second, 2f to next.second)
         }
         // Behind what's on it it's the same for whoever comes there and leaves from there.
         assertGoes(turns(Tie()), -1f to one.at(0.5f), 2f to next.at(0.5f))
@@ -397,13 +397,13 @@ class LookTest {
         assertEquals(near.line, Turns.beside(Tie(), one, near, ::straight).at((1 + 2 / 46f) / (2 + 2 / 46f)))
     }
 
-    /** A sign of somebody's, and another one: to both of their colours from somebody else's, and the next time back. */
+    /** A sign of somebody's, and another one: from one of their colours to the other, and the next time back. */
     @Test
     fun betweenTheSignsOfOnePersonTheLineGoesThereAndBack() {
-        val (mine, theirs) = hueAt(300) to hueAt(100)
-        val there = Turns.between(mine, theirs, ways = ::straight)
-        val back = Turns.between(mine, theirs, back = true, ::straight)
-        assertEquals(listOf(mine.line, mine.second, theirs.line, theirs.second), (0..3).map { there.at(it / 3f) })
+        val theirs = hueAt(100)
+        val there = Turns.between(theirs)
+        val back = Turns.between(theirs, back = true)
+        assertEquals(theirs.both, (0..2).map { there.at(it / 2f) })
         for (part in 0..12) assertNear(there.at(part / 12f), back.at(1 - part / 12f))
         assertEquals(theirs.at(0.5f), there.at(-1f))
         assertEquals(theirs.at(0.5f), back.at(2f))

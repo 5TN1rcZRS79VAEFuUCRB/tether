@@ -27,8 +27,6 @@ pub struct Place {
     pub y: f64,
     pub half: f64,
     pub hue: Hue,
-    /// Somebody else's in the chat.
-    pub other: Hue,
     pub kind: Kind,
     /// Which way the piece that comes here bends.
     pub right: bool,
@@ -56,15 +54,10 @@ impl Leg {
         Self { colours, long: 1.0 }
     }
 
-    /// Over to somebody else's. Between two that are alike there's little to
-    /// see, so it's short.
+    /// Over to somebody else's, which doesn't take long: what's seen are the
+    /// colours of both. Between two that are alike it's even shorter.
     fn over(from: Spot, to: Spot) -> Self {
-        Self { colours: way(from, to), long: (from.apart(to) / 46.0).min(1.0) }
-    }
-
-    fn back(mut self) -> Self {
-        self.colours.reverse();
-        self
+        Self { colours: way(from, to, false), long: (from.apart(to) / 46.0).min(0.6) }
     }
 }
 
@@ -82,12 +75,6 @@ fn along((from, to): (f64, f64), legs: Vec<Leg>) -> Vec<(f64, gdk::RGBA)> {
     stops
 }
 
-/// Through both of another one's and then somebody's own, or back.
-fn through(other: Hue, hue: Hue, back: bool) -> Vec<Leg> {
-    let legs = vec![Leg::both(other, false), Leg::over(Spot(other, 1.0), Spot(hue, 0.0)), Leg::both(hue, false)];
-    if back { legs.into_iter().rev().map(Leg::back).collect() } else { legs }
-}
-
 impl Turns {
     /// From one thing on the line to the next.
     pub fn between(a: &Place, b: &Place) -> Self {
@@ -100,7 +87,7 @@ impl Turns {
         if a.kind == Kind::Day || same {
             // There's nothing else to see between a day's mark and what's under
             // it, nor between two signs of the same person.
-            stops.extend(along((start, end), through(a.other, a.hue, same && !b.right)));
+            stops.extend(along((start, end), vec![Leg::both(a.hue, same && !b.right)]));
         } else {
             let (from, back) = Self::beside(a, (start, end), &mut stops);
             let over = Leg::over(Spot(a.hue, if back { 0.0 } else { 1.0 }), Spot(b.hue, 0.0));
@@ -128,7 +115,7 @@ impl Turns {
         let mut stops = Vec::new();
         for turn in (0..turns).rev() {
             let to = end - turn as f64 * ABOVE;
-            stops.extend(along((to - ABOVE, to), through(b.other, b.hue, turn % 2 == 1)));
+            stops.extend(along((to - ABOVE, to), vec![Leg::both(b.hue, turn % 2 == 1)]));
         }
         stops.push((b.y, b.hue.at(0.5)));
         Self(stops)
@@ -180,7 +167,7 @@ mod tests {
     use super::*;
 
     fn place(y: f64, half: f64, hue: Hue, kind: Kind) -> Place {
-        Place { y, half, hue, other: some(7), kind, right: true, more: Vec::new() }
+        Place { y, half, hue, kind, right: true, more: Vec::new() }
     }
 
     fn some(at: usize) -> Hue {
@@ -200,9 +187,10 @@ mod tests {
         let turns = Turns::between(&a, &b);
         // Under the picture, and over the next one.
         assert!(near(turns.at(118.0), noa.at(0.0)) && near(turns.at(382.0), teo.at(1.0)));
-        // Each has a third of it, and between them it's neither.
-        assert!(near(turns.at(206.0), noa.at(1.0)) && near(turns.at(294.0), teo.at(0.0)));
-        assert!(near(turns.at(162.0), noa.at(0.5)));
+        // Each has as much of it, and it's soon over from one to the other.
+        let each = 264.0 / 2.6;
+        assert!(near(turns.at(118.0 + each), noa.at(1.0)) && near(turns.at(382.0 - each), teo.at(0.0)));
+        assert!(near(turns.at(118.0 + each / 2.0), noa.at(0.5)));
         // Behind pictures it's the same whatever comes before and after.
         assert!(near(turns.at(100.0), noa.at(0.5)) && near(turns.at(400.0), teo.at(0.5)));
         assert!(near(Turns::down_to(&a).at(100.0), noa.at(0.5)));
@@ -217,11 +205,11 @@ mod tests {
         assert!(near(turns.at(199.9), noa.at(1.0)) && near(turns.at(230.0), noa.at(0.5)));
         assert!(near(turns.at(260.0), noa.at(0.0)) && near(turns.at(482.0), teo.at(1.0)));
         // The last one is beside its own pair before it goes over.
-        assert!(near(turns.at(260.0 + 222.0 / 3.0), noa.at(1.0)));
+        assert!(near(turns.at(260.0 + 222.0 / 2.6), noa.at(1.0)));
         // Two: it's over from the first one's colour then.
         a.more = vec![200.0];
         let turns = Turns::between(&a, &place(500.0, 18.0, teo, Kind::Said));
-        assert!(near(turns.at(200.0 + 282.0 / 3.0), noa.at(0.0)));
+        assert!(near(turns.at(200.0 + 282.0 / 2.6), noa.at(0.0)));
         // What's out of order or under the next doesn't matter.
         a.more = vec![110.0, 900.0];
         let turns = Turns::between(&a, &place(500.0, 18.0, teo, Kind::Said));
@@ -242,25 +230,24 @@ mod tests {
     }
 
     #[test]
-    fn signs_of_the_same_person_go_through_another_ones() {
+    fn signs_of_the_same_person_go_there_and_back_in_their_own() {
         let noa = some(2);
         let (a, mut b) = (place(100.0, 9.0, noa, Kind::Happened), place(200.0, 9.0, noa, Kind::Happened));
-        let turns = Turns::between(&a, &b);
-        assert!(near(turns.at(109.0), some(7).at(0.0)) && near(turns.at(191.0), noa.at(1.0)));
+        let there = |turns: Turns| near(turns.at(109.0), noa.at(0.0)) && near(turns.at(191.0), noa.at(1.0));
+        let back = |turns: Turns| near(turns.at(109.0), noa.at(1.0)) && near(turns.at(191.0), noa.at(0.0));
+        assert!(there(Turns::between(&a, &b)));
         b.right = false;
-        let turns = Turns::between(&a, &b);
-        assert!(near(turns.at(109.0), noa.at(1.0)) && near(turns.at(191.0), some(7).at(0.0)));
+        assert!(back(Turns::between(&a, &b)));
         // A day's mark always leads to whoever is under it.
-        let turns = Turns::between(&place(100.0, 9.0, noa, Kind::Day), &b);
-        assert!(near(turns.at(109.0), some(7).at(0.0)) && near(turns.at(191.0), noa.at(1.0)));
+        assert!(there(Turns::between(&place(100.0, 9.0, noa, Kind::Day), &b)));
     }
 
     #[test]
     fn goes_to_and_fro_over_the_first_one() {
         let noa = some(2);
         let turns = Turns::down_to(&place(618.0, 18.0, noa, Kind::Said));
-        assert!(near(turns.at(600.0), noa.at(1.0)) && near(turns.at(410.0), some(7).at(0.0)));
-        assert!(near(turns.at(220.0), noa.at(1.0)) && near(turns.at(30.0), some(7).at(0.0)));
+        assert!(near(turns.at(600.0), noa.at(1.0)) && near(turns.at(410.0), noa.at(0.0)));
+        assert!(near(turns.at(220.0), noa.at(1.0)) && near(turns.at(30.0), noa.at(0.0)));
         // All the way up, and no further than it has to be.
         assert!(turns.0[0].0 <= 0.0 && turns.0[0].0 > -ABOVE);
     }

@@ -36,9 +36,6 @@ import kotlin.math.min
 import kotlin.math.sign
 import kotlinx.coroutines.channels.Channel
 
-/** Two colours that are closer than this, in degrees, look like one that hardly changes. */
-private const val ALIKE = 50
-
 /** How round the corners of a moving picture are, by how high it is. */
 fun corner(high: Float) = min(high * 0.17f, 16f)
 
@@ -156,9 +153,7 @@ class LineBrush(private val line: Line) {
         val comes = spot(towards(line.comes(link, home = true)))
         val colours = when {
             one == null || other == null -> listOf(one?.at(leaves) ?: other?.at(comes) ?: Shade.ink)
-            // Between two that are alike it'd look like a single colour: it goes through the other one of whoever it comes to.
-            apart(one.tone(leaves), other.tone(comes)) >= ALIKE -> way(one, leaves, other, comes)
-            else -> way(one, leaves, other, 1 - comes) + way(other, 1 - comes, other, comes).drop(1)
+            else -> lingering(one, leaves, other, comes)
         }
         return Coat(colours, from, to, a.away || b.away)
     }

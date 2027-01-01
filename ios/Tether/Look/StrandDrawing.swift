@@ -20,21 +20,15 @@ struct Turns: Equatable {
 
     /// Some colours in a row, and how long they take.
     private struct Leg {
-        var tones: [Tone]
+        let tones: [Tone]
         var long = 1.0
 
         init(_ hue: Hue, back: Bool = false) { tones = [0, 0.5, 1].map { hue.at(back ? 1 - $0 : $0) } }
 
-        /// Between two that are alike there's little to see, so it's short.
+        /// That doesn't take long: what's seen are the colours of both. Between two that are alike it's even shorter.
         init(from: Hue, _ leaves: Double, to: Hue, _ comes: Double) {
             tones = Way.from(from, leaves, to: to, comes).tones
-            long = min(from.at(leaves).apart(to.at(comes)) / 46, 1)
-        }
-
-        var back: Leg {
-            var back = self
-            back.tones.reverse()
-            return back
+            long = min(from.at(leaves).apart(to.at(comes)) / 46, 0.6)
         }
     }
 
@@ -48,12 +42,8 @@ struct Turns: Equatable {
         return tie.ends ? through(behind, [own, on], nil) : through(behind, [own, on, Leg(next)], next)
     }
 
-    /// From a day's mark, or a sign of somebody's, to what's next of theirs: from another one's colours to both of theirs, or
-    /// back.
-    static func between(_ other: Hue, _ hue: Hue, back: Bool = false) -> Turns {
-        let legs = [Leg(other), Leg(from: other, 1, to: hue, 0), Leg(hue)]
-        return through(hue, back ? legs.reversed().map(\.back) : legs, hue)
-    }
+    /// From a day's mark, or a sign of somebody's, to what's next of theirs: from one of their colours to the other, or back.
+    static func between(_ hue: Hue, back: Bool = false) -> Turns { through(hue, [Leg(hue, back: back)], hue) }
 
     /// One after the other. What's on the line at either end is somebody's: behind that it's between both of their colours.
     private static func through(_ behind: Hue?, _ legs: [Leg], _ beneath: Hue?) -> Turns {
@@ -322,19 +312,14 @@ struct Wound: View {
 struct ChatDivider: View {
     let day: Date?
     let new: Bool
-    /// Of whoever's message is under it, and of somebody else in the chat.
+    /// Of whoever's message is under it.
     let hue: Hue
-    let other: Hue
     /// How the line goes on from it.
     let tie: Tie
     @Environment(\.mine) private var mine
 
     /// From what the line comes in to what it leaves in, but what's new is marked in your own.
-    private var round: [Color] {
-        if new { return [1, 0.5, 0].map { mine.at($0).color } }
-        let way = Way.from(hue, 1, to: other, 0).tones
-        return [0, way.count / 2, way.count - 1].map { way[$0].color }
-    }
+    private var round: [Color] { [1, 0.5, 0].map { (new ? mine : hue).at($0).color } }
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -346,7 +331,7 @@ struct ChatDivider: View {
             Spacer(minLength: 0)
         }
         .padding(.top, Strand.dayAt - 10)
-        .overlay { StrandPiece(tie: tie, turns: .between(other, hue), from: Strand.dayAt, half: Strand.dayHalf) }
+        .overlay { StrandPiece(tie: tie, turns: .between(hue), from: Strand.dayAt, half: Strand.dayHalf) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }

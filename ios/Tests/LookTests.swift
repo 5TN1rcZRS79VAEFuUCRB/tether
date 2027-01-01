@@ -394,9 +394,11 @@ final class LookTests: XCTestCase {
             }
         }
         for (one, leaves, other, comes) in [(Hue(0), 0.0, Hue(9), 1.0), (Hue(17), 1, Hue(3), 0), (Hue(5), 0.5, Hue(5), 0.5)] {
-            let way = Way.from(one, leaves, to: other, comes)
-            assertSame(way.tones.first, one.at(leaves))
-            assertSame(way.tones.last, other.at(comes))
+            for lingers in [false, true] {
+                let way = Way.from(one, leaves, to: other, comes, lingers: lingers)
+                assertSame(way.tones.first, one.at(leaves))
+                assertSame(way.tones.last, other.at(comes))
+            }
         }
     }
 
@@ -419,9 +421,10 @@ final class LookTests: XCTestCase {
         for back in [false, true] {
             let (from, to) = back ? (one.second, one.first) : (one.first, one.second)
             goes(Tie(last: false, back: back), [(0, from), (0.5, one.at(0.5)), (1, to)])
-            goes(Tie(back: back), [(0, from), (1 / 3, to), (2 / 3, next.first), (1, next.second)])
+            // It's soon over from one to the other.
+            goes(Tie(back: back), [(0, from), (1 / 2.6, to), (1.6 / 2.6, next.first), (1, next.second)])
             // That's your picture, and the line beside it goes on to your first colour.
-            goes(Tie(ends: true, back: back), [(0, from), (0.5, to), (1, next.second), (2, next.second)])
+            goes(Tie(ends: true, back: back), [(0, from), (1 / 1.6, to), (1, next.second), (2, next.second)])
         }
         // Behind what's on it it's the same for whoever comes there and leaves from there.
         goes(Tie(), [(-1, one.at(0.5)), (2, next.at(0.5))])
@@ -432,12 +435,11 @@ final class LookTests: XCTestCase {
         assertSame(Turns.beside(Tie(), one, near).at((1 + long) / (2 + long)), near.first)
     }
 
-    /// A sign of somebody's, and another one: to both of their colours from somebody else's, and the next time back.
+    /// A sign of somebody's, and another one: from one of their colours to the other, and the next time back.
     func testBetweenTheSignsOfOnePersonTheLineGoesThereAndBack() {
-        let (mine, theirs) = (Hue(8), Hue(18))
-        let (there, back) = (Turns.between(mine, theirs), Turns.between(mine, theirs, back: true))
-        let stops: [(Double, Tone)] = [(0, mine.first), (1 / 3, mine.second), (2 / 3, theirs.first), (1, theirs.second)]
-        for (along, tone) in stops {
+        let theirs = Hue(18)
+        let (there, back) = (Turns.between(theirs), Turns.between(theirs, back: true))
+        for (along, tone) in [(0.0, theirs.first), (0.5, theirs.at(0.5)), (1, theirs.second)] {
             assertSame(there.at(along), tone)
             assertSame(back.at(1 - along), tone)
         }

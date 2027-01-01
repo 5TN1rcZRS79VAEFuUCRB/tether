@@ -60,7 +60,7 @@ internal class Turns private constructor(private val all: List<Pair<Float, Color
          * next, or to your second one if that's you, where you write.
          */
         fun beside(tie: Tie, hue: Hue, next: Hue, ways: Ways = ::way): Turns {
-            val own = Leg(if (tie.back) hue.both.asReversed() else hue.both)
+            val own = both(hue, tie.back)
             val leaves = if (tie.back) 0f else 1f
             val behind = hue.takeIf { tie.first }
             return when {
@@ -70,15 +70,8 @@ internal class Turns private constructor(private val all: List<Pair<Float, Color
             }
         }
 
-        /**
-         * From a day's mark, or a sign of somebody's, to what's next of theirs:
-         * from another one's colours to both of theirs, or back.
-         */
-        fun between(other: Hue, hue: Hue, back: Boolean = false, ways: Ways = ::way): Turns {
-            val legs = arrayOf(Leg(other.both), to(other, 1f, hue, 0f, ways), Leg(hue.both))
-            if (back) legs.reverse()
-            return through(hue, hue, *legs.map { if (back) Leg(it.colours.asReversed(), it.long) else it }.toTypedArray())
-        }
+        /** From a day's mark, or a sign of somebody's, to what's next of theirs: from one of their colours to the other, or back. */
+        fun between(hue: Hue, back: Boolean = false): Turns = through(hue, hue, both(hue, back))
 
         /** Beside where you write, from what it's like over that: to your second colour, the sooner the more alike those are, and to the first. */
         fun home(from: Color, hue: Hue): Turns {
@@ -90,9 +83,11 @@ internal class Turns private constructor(private val all: List<Pair<Float, Color
         /** Some colours in a row, and how long they take. */
         private class Leg(val colours: List<Color>, val long: Float = 1f)
 
-        /** Between two that are alike there's little to see, so it's short. */
+        private fun both(hue: Hue, back: Boolean) = Leg(if (back) hue.both.asReversed() else hue.both)
+
+        /** That doesn't take long: what's seen are the colours of both. Between two that are alike it's even shorter. */
         private fun to(from: Hue, leaves: Float, next: Hue, comes: Float, ways: Ways) =
-            Leg(ways(from, leaves, next, comes), min(apart(from.tone(leaves), next.tone(comes)) / 46, 1.0).toFloat())
+            Leg(ways(from, leaves, next, comes), min(apart(from.tone(leaves), next.tone(comes)) / 46, 0.6).toFloat())
 
         /** One after the other. What's on the line at either end is somebody's: behind that it's between both of their colours. */
         private fun through(behind: Hue?, beneath: Hue?, vararg legs: Leg) = Turns(
@@ -216,9 +211,8 @@ private fun Wound(colours: List<Color>) = Box(
 internal fun ChatDivider(
     day: String?,
     new: Boolean,
-    /** Of whoever's message is under it, and of somebody else in the chat. */
+    /** Of whoever's message is under it. */
     hue: Hue,
-    other: Hue,
     /** How the line goes on from it. */
     tie: Tie,
     /** There's nothing above it. */
@@ -227,9 +221,9 @@ internal fun ChatDivider(
     modifier: Modifier = Modifier,
 ) {
     val mine = LocalMine.current
-    val turns = remember(hue, other) { Turns.between(other, hue) }
+    val turns = remember(hue) { Turns.between(hue) }
     // From what the line comes in to what it leaves in, but what's new is marked in your own.
-    val round = remember(hue, other, new, mine) { if (new) mine.both.asReversed() else way(hue, 1f, other, 0f).let { listOf(it.first(), it[it.size / 2], it.last()) } }
+    val round = (if (new) mine else hue).both.asReversed()
     Row(
         modifier.fillMaxWidth()
             .strand(tie, turns, Strand.DAY_AT, Strand.DAY_HALF, over = turns.takeIf { oldest }, tell = tell)

@@ -233,14 +233,13 @@ struct ChatView: View {
         let (rows, lit, changing, flying, fresh, typing, mine) = (rows, highlighted, editing?.id, flying, fresh, typing, mine)
         let (group, canAnswer) = (conversation?.kind == .group, conversation?.state == .active)
         let people = people
-        let other = people.other(mine)
         let newestMine = messages.last { $0.outgoing }?.id
         let more = messages.count - coming.count >= Int(asked)
         func part(_ what: Part.What) -> Part { Part(what: what, group: group, canAnswer: canAnswer, people: people, mine: mine) }
         return MessageList(
             place: place, ids: rows.map(\.id), opensAt: opensAt, mine: messages.last?.outgoing == true, kept: changing,
             older: more ? loadOlder : nil,
-            line: { rows.indices.contains($0) ? rows[$0].line(at: $1, of: $2, mine: mine, other: other) : nil },
+            line: { rows.indices.contains($0) ? rows[$0].line(at: $1, of: $2, mine: mine) : nil },
             input: { spot in
                 switch spot {
                 case .top: return part(.top(more: more))
@@ -288,11 +287,8 @@ struct ChatView: View {
             case .message(let shown, let oldest, let showSeen, let highlighted, let editing, let flying, let fresh):
                 VStack(alignment: .leading, spacing: 0) {
                     if shown.marked {
-                        ChatDivider(
-                            day: shown.day, new: shown.new, hue: shown.hue(part.mine), other: shown.another(part.mine, part.people.other(part.mine)),
-                            tie: shown.marks
-                        )
-                        .modifier(Appears(slowly: fresh != nil))
+                        ChatDivider(day: shown.day, new: shown.new, hue: shown.hue(part.mine), tie: shown.marks)
+                            .modifier(Appears(slowly: fresh != nil))
                     }
                     MessageRow(
                         client: client, shown: shown, group: part.group, showSeen: showSeen,
@@ -302,7 +298,7 @@ struct ChatView: View {
                 }
                 .overlay(alignment: .topLeading) {
                     if oldest {
-                        StrandBeyond(Turns.between(shown.another(part.mine, part.people.other(part.mine)), shown.hue(part.mine)).above)
+                        StrandBeyond(Turns.between(shown.hue(part.mine)).above)
                             .offset(y: shown.beadBegins - Strand.beyond)
                             .modifier(Appears(slowly: fresh != nil))
                     }
@@ -1142,9 +1138,6 @@ extension ShownMessage {
     @MainActor
     func hue(_ mine: Hue) -> Hue { message.outgoing ? mine : Hues.of(message.senderUsername) }
 
-    /// Yours, or of another one in the chat if this is from you.
-    func another(_ mine: Hue, _ other: Hue) -> Hue { message.outgoing ? other : mine }
-
     /// Whose what's next on the line is.
     @MainActor
     func next(_ mine: Hue) -> Hue {
@@ -1156,31 +1149,22 @@ extension ShownMessage {
 
     /// What the line is like so far under the upper edge of this row, which is so high. None where it's still the one's before.
     @MainActor
-    func line(at y: Double, of high: Double, mine: Hue, other: Hue) -> LineAt? {
+    func line(at y: Double, of high: Double, mine: Hue) -> LineAt? {
         guard y >= beadAt else { return nil }
         // How high the mark of a day is, which has a piece of its own.
         let mark = marked ? Strand.dayAt + 10 : 0
         if marked, y < mark + beadUnderMark {
-            let turns = Turns.between(another(mine, other), hue(mine))
-            return LineAt(y, tie: marks, turns: turns, from: Strand.dayAt, half: Strand.dayHalf, high: mark)
+            return LineAt(y, tie: marks, turns: .between(hue(mine)), from: Strand.dayAt, half: Strand.dayHalf, high: mark)
         }
-        return LineAt(y - mark, tie: tie, turns: turns(mine, other), from: beadUnderMark, half: beadHalf, high: high - mark)
+        return LineAt(y - mark, tie: tie, turns: turns(mine), from: beadUnderMark, half: beadHalf, high: high - mark)
     }
 
-    /// What colours the line goes through from here: this one's, those of whoever is next, and between two signs of the same
-    /// person's another one's, too.
+    /// What colours the line goes through from here: this one's, and those of whoever is next.
     @MainActor
-    func turns(_ mine: Hue, _ other: Hue) -> Turns {
+    func turns(_ mine: Hue) -> Turns {
         let (hue, next) = (hue(mine), next(mine))
-        return message.happened && next == hue && !tie.ends
-            ? .between(another(mine, other), hue, back: !tie.right) : .beside(tie, hue, next)
+        return message.happened && next == hue && !tie.ends ? .between(hue, back: !tie.right) : .beside(tie, hue, next)
     }
-}
-
-extension [String] {
-    /// The colours of the first of these people who hasn't got yours.
-    @MainActor
-    func other(_ mine: Hue) -> Hue { lazy.map(Hues.of).first { $0 != mine } ?? mine }
 }
 
 extension [ShownMessage] {
@@ -1382,7 +1366,7 @@ struct MessageRow: View {
 
     /// This row's piece of the line, from what it has on it.
     private func strand(from: Double) -> some View {
-        StrandPiece(tie: shown.tie, turns: shown.turns(mine, people.other(mine)), from: from, half: shown.beadHalf, fresh: fresh != nil)
+        StrandPiece(tie: shown.tie, turns: shown.turns(mine), from: from, half: shown.beadHalf, fresh: fresh != nil)
             .modifier(Appears(slowly: fresh?.begins == true))
     }
 

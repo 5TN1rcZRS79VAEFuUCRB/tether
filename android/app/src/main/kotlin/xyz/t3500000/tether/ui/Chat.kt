@@ -845,7 +845,7 @@ internal fun Chat(
                         }
                         ChatDivider(
                             if (marked.day) dayName(context, message.sentAt) else null, marked.new,
-                            if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername), now.other(message, LocalMine.current),
+                            if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername),
                             row.marks, oldest, { below.mark = it }, there,
                         )
                     }

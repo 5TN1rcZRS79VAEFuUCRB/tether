@@ -3101,14 +3101,6 @@ impl ConversationView {
         }
     }
 
-    /// Somebody else's colours in this chat: yours beside what the others say.
-    fn other_hue(&self, ui: &Ui, message: &Message) -> Hue {
-        let mine = look::hue_of(&ui.client.username());
-        let members = self.members.borrow();
-        let mut others = members.iter().map(|member| look::hue_of(&member.username)).filter(|hue| *hue != mine);
-        if message.outgoing { others.next().unwrap_or(mine) } else { mine }
-    }
-
     /// One message, in a flat list: a heading with the sender and time
     /// when a new run of messages starts, then the message itself. Where it's
     /// on the screen already, it goes on from how that is.
@@ -3130,10 +3122,9 @@ impl ConversationView {
         }
         let name = sender(message);
         let hue = look::hue_of(name);
-        let other = self.other_hue(ui, message);
         let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let bead = |widget: gtk::Widget, kind| Bead { widget, hue, other, kind };
-        let wound = add_dividers(&row, day.as_deref(), *new, (hue, other));
+        let bead = |widget: gtk::Widget, kind| Bead { widget, hue, kind };
+        let wound = add_dividers(&row, day.as_deref(), *new, hue);
         let mut beads: Vec<Bead> = wound.map(|wound| bead(wound.upcast(), Kind::Day)).into_iter().collect();
         if let MessageBody::Notice { text } = &message.body {
             let dot = look::Piece::dot(hue);
@@ -5372,7 +5363,7 @@ fn beside(on_line: &impl IsA<gtk::Widget>, wide: i32, words: &impl IsA<gtk::Widg
 
 /// For a new day the line is wound round itself, and also where what's new
 /// begins.
-fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool, (hue, other): (Hue, Hue)) -> Option<look::Piece> {
+fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool, hue: Hue) -> Option<look::Piece> {
     let text = match (day, new) {
         (Some(day), true) => format!("{day} · New"),
         (Some(day), false) => day.to_owned(),
@@ -5384,14 +5375,10 @@ fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool, (hue, other): (Hue
     if new {
         words.append(&gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build());
     }
-    let round = if new {
-        let [first, middle, second] = look::mine().both();
-        [second, middle, first]
-    } else {
-        // From what the line comes in to what it leaves in.
-        let way = look::way(look::Spot(hue, 1.0), look::Spot(other, 0.0));
-        [way[0], way[way.len() / 2], way[way.len() - 1]]
-    };
+    // From what the line comes in to what it leaves in, but what's new is
+    // marked in your own.
+    let mut round = if new { look::mine() } else { hue }.both();
+    round.reverse();
     let wound = look::Piece::wound(&round);
     let line = beside(&wound, 18, &words);
     line.add_css_class("divider");

@@ -129,10 +129,11 @@ pub fn hue_colours() -> Vec<HueColours> {
     (0..tether_core::HUES).map(|hue| tether_core::colours(hue).into()).collect()
 }
 
-/// From one colour to another, both included, and not through grey.
+/// From one colour to another, both included: straight over, and not through
+/// grey. With `lingers` it stays with each of them for a while.
 #[uniffi::export]
-pub fn hue_way(from: HueTone, to: HueTone) -> Vec<HueTone> {
-    tether_core::way(from.into(), to.into()).into_iter().map(Into::into).collect()
+pub fn hue_way(from: HueTone, to: HueTone, lingers: bool) -> Vec<HueTone> {
+    tether_core::way(from.into(), to.into(), lingers).into_iter().map(Into::into).collect()
 }
 
 /// How far the line of a voice message is from its middle at each turn, up to 1

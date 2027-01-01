@@ -64,9 +64,9 @@ internal data class ShownMessage(
     /** How the line goes on from the mark over it. */
     val marks get() = Tie(below = beadAt, half = beadHalf)
 
-    /** What colours it goes through from here: this one's, those of whoever is next, and between two signs of the same person's another one's, too. */
-    fun turns(hue: Hue, next: Hue, other: Hue, ways: Ways = ::way): Turns =
-        if (message.happened && next === hue && !tie.ends) Turns.between(other, hue, back = !tie.right, ways) else Turns.beside(tie, hue, next, ways)
+    /** What colours it goes through from here: this one's, and those of whoever is next. */
+    fun turns(hue: Hue, next: Hue, ways: Ways = ::way): Turns =
+        if (message.happened && next === hue && !tie.ends) Turns.between(hue, back = !tie.right) else Turns.beside(tie, hue, next, ways)
 }
 
 /** Nobody said it. */

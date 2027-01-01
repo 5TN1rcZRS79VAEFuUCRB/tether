@@ -645,7 +645,7 @@ private struct ChatPeek: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(rows ?? []) { shown in
                             if shown.day != nil {
-                                ChatDivider(day: shown.day, new: false, hue: shown.hue(mine), other: shown.another(mine, people.other(mine)), tie: shown.marks)
+                                ChatDivider(day: shown.day, new: false, hue: shown.hue(mine), tie: shown.marks)
                             }
                             MessageRow(
                                 client: client, shown: shown, group: chat.kind == .group, showSeen: false, canAnswer: false,

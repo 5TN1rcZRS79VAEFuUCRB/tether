@@ -104,28 +104,36 @@ pub fn colours(hue: u8) -> Colours {
     }
 }
 
-/// From one colour to another, both included: as strong all the way as they
-/// are themselves, and not through grey. Only the yellowish green between gold
-/// and green, which nobody wears, is a soft one.
-pub fn way(from: Tone, to: Tone) -> Vec<Tone> {
-    const PIECES: u32 = 6;
-    let part = |at: u32| f64::from(at) / f64::from(PIECES);
-    let mut turn = (to.angle - from.angle + 540.0).rem_euclid(360.0) - 180.0;
-    // Rather the other way round than through the yellowish green that nobody
-    // wears, if that isn't much longer.
-    let green = (1..PIECES).any(|at| (106.0..138.0).contains(&(from.angle + turn * part(at)).rem_euclid(360.0)));
-    if green && turn.abs() > 125.0 {
-        turn -= 360.0 * turn.signum();
-    }
-    let between = |from: f64, to: f64, at: u32| from + (to - from) * part(at);
+/// From one colour to another, both included: straight over, so halfway it's a
+/// softer mix of both. Round the circle of all kinds it would go through all
+/// those between them, like a rainbow. With `lingers` it stays with each of
+/// them for a while first, where there's nothing else on a piece of the line.
+pub fn way(from: Tone, to: Tone, lingers: bool) -> Vec<Tone> {
+    /// An odd number: right in the middle between two opposite ones it could
+    /// be of any kind.
+    const PIECES: u32 = 11;
+    /// At least so much is left there of how strong both are, or it'd be grey.
+    const LEAST: f64 = 0.4;
+    /// Which part of the way it stays with each.
+    const STAYS: f64 = 0.2;
+    let flat =
+        |Tone { strong, angle, .. }: Tone| (strong * angle.to_radians().cos(), strong * angle.to_radians().sin());
+    let (one, other) = (flat(from), flat(to));
     (0..=PIECES)
         .map(|at| {
-            let angle = (from.angle + turn * part(at)).rem_euclid(360.0);
-            let soft = (1.0 - (angle - 120.0).abs() / 30.0).max(0.0);
+            let part = f64::from(at) / f64::from(PIECES);
+            let part = if lingers {
+                let part = ((part - STAYS) / (1.0 - 2.0 * STAYS)).clamp(0.0, 1.0);
+                part * part * (3.0 - 2.0 * part)
+            } else {
+                part
+            };
+            let between = |from: f64, to: f64| from + (to - from) * part;
+            let (across, up) = (between(one.0, other.0), between(one.1, other.1));
             Tone {
-                light: between(from.light, to.light, at) + 0.05 * soft,
-                strong: between(from.strong, to.strong, at) * (1.0 - 0.5 * soft),
-                angle,
+                light: between(from.light, to.light),
+                strong: across.hypot(up).max(between(from.strong, to.strong) * LEAST),
+                angle: up.atan2(across).to_degrees().rem_euclid(360.0),
             }
         })
         .collect()
@@ -633,22 +641,49 @@ mod tests {
         }
     }
 
+    /// Where it is among all those that are as light: the further apart two
+    /// are, the more different they look.
+    fn spot(tone: Tone) -> (f64, f64) {
+        let (sin, cos) = tone.angle.to_radians().sin_cos();
+        (tone.strong * cos, tone.strong * sin)
+    }
+
     #[test]
-    fn between_two_colours_nothing_is_grey() {
+    fn between_two_colours_it_is_a_mix_of_both() {
         let all: Vec<Colours> = (0..HUES).map(colours).collect();
         for (from, to) in all.iter().flat_map(|one| all.iter().map(|other| (one.second, other.first))) {
-            let way = way(from, to);
-            assert_eq!((way.len(), way[0]), (7, from));
-            assert!(degrees(way[6].angle, to.angle) < 0.001 && (way[6].light - to.light).abs() < 0.001);
-            let least = from.strong.min(to.strong);
-            for tone in &way {
-                let green = (105.0..135.0).contains(&tone.angle);
-                assert!(if green { tone.strong < 0.13 } else { tone.strong > least * 0.7 }, "{way:?}");
-                assert!(tone.strong > 0.05, "{way:?}");
+            for lingers in [false, true] {
+                let way = way(from, to, lingers);
+                let (one, other) = (spot(from), spot(to));
+                for (tone, end) in [(way[0], from), (way[way.len() - 1], to)] {
+                    assert!(
+                        degrees(tone.angle, end.angle) < 0.001 && (tone.light - end.light).abs() < 0.001,
+                        "{way:?}"
+                    );
+                    assert!((tone.strong - end.strong).abs() < 0.001, "{way:?}");
+                }
+                for tone in &way {
+                    // Never grey, and no colour stands out that neither of them has.
+                    assert!(tone.strong > 0.04, "{way:?}");
+                    let (x, y) = spot(*tone);
+                    let (along, up) = (other.0 - one.0, other.1 - one.1);
+                    let part = ((x - one.0) * along + (y - one.1) * up) / (along * along + up * up).max(1e-9);
+                    let off = (one.0 + along * part.clamp(0.0, 1.0) - x).hypot(one.1 + up * part.clamp(0.0, 1.0) - y);
+                    assert!(off < 0.07, "{off} in {way:?}");
+                }
             }
-            let steps = way.windows(2).map(|two| degrees(two[0].angle, two[1].angle));
-            assert!(steps.fold(0.0, f64::max) < 40.0, "{way:?}");
         }
+    }
+
+    #[test]
+    fn it_can_stay_with_each_of_them_for_a_while() {
+        let (from, to) = (colours(3).second, colours(12).first);
+        let (evenly, lingers) = (way(from, to, false), way(from, to, true));
+        let off = |one: Tone, other: Tone| (spot(one).0 - spot(other).0).hypot(spot(one).1 - spot(other).1);
+        assert!(off(lingers[2], from) < 1e-9 && off(lingers[9], to) < 1e-9 && off(lingers[3], from) > 0.001);
+        assert!(off(evenly[1], from) > 0.01 && off(evenly[10], to) > 0.01);
+        // Over, it's there as quickly as it left.
+        assert!((off(lingers[4], from) - off(lingers[7], to)).abs() < 0.02);
     }
 
     #[test]

@@ -143,8 +143,9 @@ the pictures, and `ios/Tether/Look` has the same for the iPhone, the folder
 `look` of the Android app for Android. Everybody has two colours, one going over
 into the other, with the main colour of their picture among them, or without one
 those that go with their name (`core/src/hue.rs`). The line goes through the
-colours of everybody it passes. The rest is dark and the same for everyone, in
-`desktop/data/style.css`.
+colours of everybody it passes, straight from one's to the next one's: round the
+circle of all colours it would look like a rainbow. The rest is dark and the
+same for everyone, in `desktop/data/style.css`.
 
 In a video call on a phone the line runs between the pictures. Where each of
 them belongs, on any display and with whoever is there, the core says

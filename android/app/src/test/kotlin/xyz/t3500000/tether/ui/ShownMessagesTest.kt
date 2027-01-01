@@ -179,13 +179,12 @@ class ShownMessagesTest {
         var down = 0f
         for (row in rows) {
             val hue = if (row.message.outgoing) mine else mia
-            val other = if (row.message.outgoing) mia else mine
             if (row.marked) {
-                pieces += Triple(down, Strand.reach(row.marks, Strand.DAY_AT, Strand.DAY_HALF, 38f), Turns.between(other, hue, ways = ::straight))
+                pieces += Triple(down, Strand.reach(row.marks, Strand.DAY_AT, Strand.DAY_HALF, 38f), Turns.between(hue))
                 down += 38
             }
             val next = if (row.tie.next == null) mine else mia
-            pieces += Triple(down, Strand.reach(row.tie, row.beadAt, row.beadHalf, 70f), row.turns(hue, next, other, ::straight))
+            pieces += Triple(down, Strand.reach(row.tie, row.beadAt, row.beadHalf, 70f), row.turns(hue, next, ::straight))
             down += 70
         }
         var before: Color? = null

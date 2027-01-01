@@ -31,7 +31,7 @@ import xyz.t3500000.tether.core.PaneKind
  * between those that fill the display, and from one small one to the next, up
  * to the edge. (The iPhone's one is ios/Tether/Look/Stage.swift.)
  */
-class Stage(private val ways: Ways = ::way) : Moves() {
+class Stage(private val ways: Ways = ::lingering) : Moves() {
     /** Somebody's picture, or a shared screen. */
     class Pane internal constructor(val id: String, hue: Hue) {
         /** Where it belongs, and what it is there. */

@@ -160,11 +160,7 @@ internal data class RowsNow(
     val canAnswer: Boolean,
     /** The call you're on, if any. */
     val inCall: String?,
-) {
-    /** The colours of somebody else in the chat than whoever this is from. */
-    fun other(message: Message, mine: Hue): Hue =
-        if (!message.outgoing) mine else ids.keys.firstNotNullOfOrNull { name -> Hues.of(name).takeIf { it !== mine } } ?: mine
-}
+)
 
 private val nameWords = look(15.0, FontWeight.Bold)
 private val smallWords = look(12.0)
@@ -210,9 +206,8 @@ internal fun MessageRow(
     val message = shown.message
     val hue = if (message.outgoing) mine else Hues.of(message.senderUsername)
     val next = shown.tie.next?.let(Hues::of) ?: mine
-    val other = now.other(message, mine)
-    val turns = remember(shown.tie, message.happened, hue, next, other) { shown.turns(hue, next, other) }
-    val over = if (oldest && !shown.marked) remember(hue, other) { Turns.between(other, hue) } else null
+    val turns = remember(shown.tie, message.happened, hue, next) { shown.turns(hue, next) }
+    val over = if (oldest && !shown.marked) remember(hue) { Turns.between(hue) } else null
     // Behind what fades in on it there's no hole.
     val line = Modifier.strand(shown.tie, turns, shown.beadAt, shown.beadHalf, bare = fresh, over = over) { below.line = it }
     when (val body = message.body) {

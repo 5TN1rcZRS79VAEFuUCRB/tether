@@ -103,10 +103,7 @@ extension Line {
         // Where they belong, so that nothing flickers while they sway.
         let (leaves, comes) = (Hue.spot(.towards(leaves(link, home: true))), Hue.spot(.towards(comes(link, home: true))))
         let colours: Gradient = switch (a.hue, b.hue) {
-        case (let one?, let other?) where one.at(leaves).apart(other.at(comes)) >= 50: Way.from(one, leaves, to: other, comes).gradient
-        // Between two that are alike it'd look like a single colour: it goes through the other one of whoever it comes to.
-        case (let one?, let other?): Gradient(colors: [Way.from(one, leaves, to: other, 1 - comes), Way.from(other, 1 - comes, to: other, comes)]
-                .enumerated().flatMap { at, way in way.gradient.stops.dropFirst(at) }.map(\.color))
+        case (let one?, let other?): Way.from(one, leaves, to: other, comes, lingers: true).gradient
         case (let one?, nil): Gradient(colors: [one.at(leaves).color])
         case (nil, let other?): Gradient(colors: [other.at(comes).color])
         case (nil, nil): Gradient(colors: [.ink])

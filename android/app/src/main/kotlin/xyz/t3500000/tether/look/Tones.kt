@@ -143,17 +143,23 @@ fun spot(side: Offset): Float {
 private val ways = ConcurrentHashMap<Int, List<Color>>()
 
 /**
- * From somebody's colours to somebody else's, evenly: from so far between both
- * of the one's to so far between both of the other's.
+ * From somebody's colours to somebody else's: from so far between both of the
+ * one's to so far between both of the other's.
  */
 typealias Ways = (from: Hue, leaves: Float, to: Hue, comes: Float) -> List<Color>
 
-/** The core knows them: none goes through grey. */
-fun way(from: Hue, leaves: Float, to: Hue, comes: Float): List<Color> {
+/** Straight over, … */
+fun way(from: Hue, leaves: Float, to: Hue, comes: Float): List<Color> = known(from, leaves, to, comes, lingers = false)
+
+/** … and where a piece of the line has nothing else on it: it stays with each of them for a while. */
+fun lingering(from: Hue, leaves: Float, to: Hue, comes: Float): List<Color> = known(from, leaves, to, comes, lingers = true)
+
+/** The core says what's between them. */
+private fun known(from: Hue, leaves: Float, to: Hue, comes: Float, lingers: Boolean): List<Color> {
     // As exact as anybody sees.
     val one = (leaves * 8).roundToInt()
     val other = (comes * 8).roundToInt()
-    return ways.getOrPut((from.number * 100 + to.number) * 100 + one * 10 + other) {
-        hueWay(from.tone(one / 8f), to.tone(other / 8f)).map { it.color }
+    return ways.getOrPut(((from.number * 100 + to.number) * 100 + one * 10 + other) * 2 + if (lingers) 1 else 0) {
+        hueWay(from.tone(one / 8f), to.tone(other / 8f), lingers).map { it.color }
     }
 }

@@ -121,21 +121,23 @@ extension Hue {
     static func spot(_ side: Spot) -> Double { min(max(0.5 + (side * down).sum() / max(side.long, 0.001), 0), 1) }
 }
 
-/// From somebody's colours to somebody else's, evenly. The core knows the way: none goes through grey.
+/// From somebody's colours to somebody else's. The core says what's between them.
 struct Way {
     let tones: [Tone]
     let gradient: Gradient
 
     private static let known = OSAllocatedUnfairLock(initialState: [Int: Way]())
 
-    /// From so far between both of the one's to so far between both of the other's.
-    static func from(_ one: Hue, _ leaves: Double, to other: Hue, _ comes: Double) -> Way {
+    /// From so far between both of the one's to so far between both of the other's, straight over; where there's nothing else
+    /// on a piece of the line it `lingers` with each of them for a while.
+    static func from(_ one: Hue, _ leaves: Double, to other: Hue, _ comes: Double, lingers: Bool = false) -> Way {
         // As exact as anybody sees.
         let (leaves, comes) = (Int((leaves * 8).rounded()), Int((comes * 8).rounded()))
-        let which = ((one.number * 100 + other.number) * 10 + leaves) * 10 + comes
+        let which = (((one.number * 100 + other.number) * 10 + leaves) * 10 + comes) * 2 + (lingers ? 1 : 0)
         return known.withLock { known in
             if let way = known[which] { return way }
-            let way = Way(hueWay(from: one.at(Double(leaves) / 8).told, to: other.at(Double(comes) / 8).told).map(Tone.init))
+            let (from, to) = (one.at(Double(leaves) / 8).told, other.at(Double(comes) / 8).told)
+            let way = Way(hueWay(from: from, to: to, lingers: lingers).map(Tone.init))
             known[which] = way
             return way
         }

@@ -211,9 +211,10 @@ impl Spot {
     }
 }
 
-/// From somebody's colours to somebody else's, evenly. None goes through grey.
-pub fn way(from: Spot, to: Spot) -> Vec<gdk::RGBA> {
-    tether_core::way(from.tone(), to.tone()).into_iter().map(seen).collect()
+/// From somebody's colours to somebody else's, straight over; with `lingers` it
+/// stays with each of them for a while.
+pub fn way(from: Spot, to: Spot, lingers: bool) -> Vec<gdk::RGBA> {
+    tether_core::way(from.tone(), to.tone(), lingers).into_iter().map(seen).collect()
 }
 
 /// That part of the way from one colour to the other.
@@ -320,8 +321,11 @@ mod tests {
     #[test]
     fn the_way_to_somebody_begins_and_ends_in_what_they_wear() {
         for (one, other) in Hue::all().flat_map(|one| Hue::all().map(move |other| (one, other))) {
-            let way = way(Spot(one, 0.7), Spot(other, 0.2));
-            assert_eq!((way[0], way[way.len() - 1]), (one.at(0.7), other.at(0.2)), "{one:?} {other:?}");
+            for lingers in [false, true] {
+                let way = way(Spot(one, 0.7), Spot(other, 0.2), lingers);
+                let ends = [way[0], way[way.len() - 1]].map(hex);
+                assert_eq!(ends, [one.at(0.7), other.at(0.2)].map(hex), "{one:?} {other:?}");
+            }
         }
         // Somebody's second is 46 degrees from their first.
         assert!(Hue::all().all(|hue| (Spot(hue, 0.0).apart(Spot(hue, 1.0)) - 46.0).abs() < 1e-6));

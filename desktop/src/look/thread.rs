@@ -32,8 +32,6 @@ const SETTLES: i64 = 1_000_000;
 pub struct Bead {
     pub widget: gtk::Widget,
     pub hue: Hue,
-    /// Somebody else's in the chat.
-    pub other: Hue,
     pub kind: Kind,
 }
 
@@ -475,7 +473,7 @@ mod imp {
         /// Find everything on the line again, now that it has its place.
         fn look(&self, height: i32) {
             let obj = self.obj();
-            let Some((above, below)) = self.ends.get() else { return };
+            let Some((above, _)) = self.ends.get() else { return };
             let spans = |widget: &gtk::Widget| {
                 let bounds = widget.compute_bounds(&*obj)?;
                 Some((f64::from(bounds.y()), f64::from(bounds.height())))
@@ -483,15 +481,7 @@ mod imp {
             let mut places = Vec::new();
             if let Some((from, high)) = self.beginning.borrow().as_ref().and_then(|(_, picture)| spans(picture)) {
                 let (y, half) = (from + high / 2.0, high / 2.0);
-                places.push(Place {
-                    y,
-                    half,
-                    hue: above,
-                    other: below,
-                    kind: Kind::Said,
-                    right: true,
-                    more: Vec::new(),
-                });
+                places.push(Place { y, half, hue: above, kind: Kind::Said, right: true, more: Vec::new() });
             }
             let sides = self.sides.borrow();
             for Strung { key, bead, more } in self.beads.borrow().iter() {
@@ -500,7 +490,6 @@ mod imp {
                     y: from + high / 2.0,
                     half: high / 2.0,
                     hue: bead.hue,
-                    other: bead.other,
                     kind: bead.kind,
                     right: sides.get(key).copied().unwrap_or(true),
                     more: more.iter().filter_map(|widget| Some(spans(widget)?.0)).collect(),
@@ -543,8 +532,7 @@ mod imp {
             let (above, mine) = self.ends.get()?;
             let places = self.places.borrow();
             let before = at.checked_sub(1).and_then(|before| places.get(before));
-            let nobody =
-                Place { y: 0.0, half: 0.0, hue: above, other: mine, kind: Kind::Said, right: true, more: Vec::new() };
+            let nobody = Place { y: 0.0, half: 0.0, hue: above, kind: Kind::Said, right: true, more: Vec::new() };
             Some(match (before, places.get(at)) {
                 (None, Some(first)) => Turns::down_to(first),
                 (Some(before), Some(next)) => Turns::between(before, next),

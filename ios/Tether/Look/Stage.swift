@@ -454,7 +454,7 @@ final class Stage {
         guard var talks = piece.beside.first, let last = piece.beside.last else { return nil }
         for pane in piece.beside where loud(pane) > loud(talks) { talks = pane }
         let theirs = loud(talks) * 1.6
-        var colours = Way.from((piece.of ?? piece.beside[0]).hue, 0, to: (piece.of ?? last).hue, 1).tones
+        var colours = Way.from((piece.of ?? piece.beside[0]).hue, 0, to: (piece.of ?? last).hue, 1, lingers: true).tones
         if theirs > 0 {
             let most = Double(colours.count - 1)
             colours = colours.enumerated().map { $1.towards(talks.hue.at(Double($0) / most), theirs) }
@@ -470,7 +470,7 @@ final class Stage {
                 let side = Spot(tie.right ? 1 : -1, 0)
                 let (from, to) = (pane.edge(side), Spot(tie.right ? size.x + 3 : -3, tie.low))
                 let leaves = Hue.spot(side)
-                let way = Way.from(pane.hue, leaves, to: (tie.beyond ?? pane).hue, tie.beyond == nil ? leaves : 1 - leaves)
+                let way = Way.from(pane.hue, leaves, to: (tie.beyond ?? pane).hue, tie.beyond == nil ? leaves : 1 - leaves, lingers: true)
                 // While you hold it, it hangs.
                 let sag = Spot(0, min((to - from).long * 0.12, 26))
                 return Wire(
@@ -479,7 +479,7 @@ final class Stage {
                 )
             }
             let side = Self.side(pane, next)
-            let way = Way.from(pane.hue, Hue.spot(side), to: next.hue, Hue.spot(-side))
+            let way = Way.from(pane.hue, Hue.spot(side), to: next.hue, Hue.spot(-side), lingers: true)
             return Wire(
                 pane.edge(side), next.edge(-side), sag: Spot(0, 4), way.tones, there: min(pane.there, next.there, tie.rest.come), side: side,
                 begins: pane, ends: next, time: time, still: still

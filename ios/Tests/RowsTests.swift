@@ -164,8 +164,8 @@ final class RowsTests: XCTestCase {
         var (most, least, colours) = (0.0, 0.0, Set<CGColor>())
         for number in rows.indices {
             for y in stride(from: 0, to: high, by: 0.1) {
-                let own = rows[number].line(at: y, of: high, mine: mine, other: bob)
-                guard let line = own ?? (number > 0 ? rows[number - 1].line(at: high + y, of: high, mine: mine, other: bob) : nil) else {
+                let own = rows[number].line(at: y, of: high, mine: mine)
+                guard let line = own ?? (number > 0 ? rows[number - 1].line(at: high + y, of: high, mine: mine) : nil) else {
                     XCTAssertEqual(number, 0, "nothing's over the first one")
                     continue
                 }
@@ -186,7 +186,7 @@ final class RowsTests: XCTestCase {
         }
         XCTAssertGreaterThan(most - least, Strand.aside)
         // It ends upright, in your second colour: beside where you write it goes on to the first.
-        let end = try XCTUnwrap(rows.last?.line(at: high + Strand.end, of: high, mine: mine, other: bob))
+        let end = try XCTUnwrap(rows.last?.line(at: high + Strand.end, of: high, mine: mine))
         XCTAssertEqual(end.aside, 0, accuracy: 0.01)
         assertSame(end.colour, mine.second)
     }
