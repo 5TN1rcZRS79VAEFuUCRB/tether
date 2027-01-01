@@ -266,8 +266,12 @@ banner > revealer > widget > button {
 .tied {
     margin: 5px;
 }
+/* Of several shadows GTK draws the last one on top, not the first as browsers
+   do. So the line around them isn't one. */
 .tied > avatar {
-    box-shadow: 0 0 0 2px var(--under, var(--ground)), 0 0 0 4.5px var(--c);
+    box-shadow: 0 0 0 2px var(--under, var(--ground));
+    outline: 2.5px solid var(--c);
+    outline-offset: 2px;
 }
 
 /* The two sides of the window. */
@@ -882,7 +886,8 @@ wave > scale > trough > slider {
     box-shadow: 0 0 0 3px var(--ground);
 }
 wave > scale:focus-visible > trough > slider {
-    box-shadow: 0 0 0 3px var(--ground), 0 0 0 5px var(--me);
+    outline: 2px solid var(--me);
+    outline-offset: 3px;
 }
 button.speed {
     min-height: 0;
@@ -1688,9 +1693,9 @@ button.answer:hover {
     from { opacity: 0; transform: translateY(-24px); }
 }
 @keyframes ringing {
-    from { box-shadow: 0 0 0 2px var(--under), 0 0 0 4.5px var(--c), 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent); }
-    50% { box-shadow: 0 0 0 2px var(--under), 0 0 0 4.5px var(--c), 0 0 0 11px color-mix(in srgb, var(--c) 16%, transparent); }
-    to { box-shadow: 0 0 0 2px var(--under), 0 0 0 4.5px var(--c), 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent); }
+    from { box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent), 0 0 0 2px var(--under); }
+    50% { box-shadow: 0 0 0 11px color-mix(in srgb, var(--c) 16%, transparent), 0 0 0 2px var(--under); }
+    to { box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent), 0 0 0 2px var(--under); }
 }
 button.small {
     padding: 2px 12px;

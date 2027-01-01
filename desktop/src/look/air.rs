@@ -183,6 +183,13 @@ impl Air {
         air
     }
 
+    /// The first of these that's there gets the keyboard when what had it
+    /// disappears. GTK would only look further on, and then from the window's
+    /// first button on: Return on that one leaves the chat.
+    pub fn keyboard_goes_to(&self, these: &[&gtk::Widget]) {
+        *self.imp().takes.borrow_mut() = these.iter().map(|one| one.downgrade()).collect();
+    }
+
     /// This has just been sent, as the messages with these ids. It stays where
     /// it was until it's in the chat.
     pub fn send(&self, ids: Vec<String>, pieces: Vec<(What, Start)>) {
@@ -693,6 +700,8 @@ mod imp {
         pub list: glib::WeakRef<gtk::Widget>,
         pub hint: glib::WeakRef<gtk::Widget>,
         pub past: glib::WeakRef<gtk::Widget>,
+        /// What gets the keyboard.
+        pub takes: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
         pub(super) hops: RefCell<Vec<Hop>>,
         pub(super) fading: RefCell<Vec<Fading>>,
         pub ticking: RefCell<Option<gtk::TickCallbackId>>,
@@ -732,7 +741,9 @@ mod imp {
         }
 
         fn grab_focus(&self) -> bool {
-            self.obj().first_child().is_some_and(|child| child.child_focus(gtk::DirectionType::TabForward))
+            let takes: Vec<gtk::Widget> = self.takes.borrow().iter().filter_map(glib::WeakRef::upgrade).collect();
+            takes.iter().any(|one| one.is_mapped() && one.grab_focus())
+                || self.obj().first_child().is_some_and(|child| child.child_focus(gtk::DirectionType::TabForward))
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {

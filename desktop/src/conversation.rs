@@ -59,12 +59,17 @@ const PAGE: u32 = 50;
 const NEAR: u32 = 150;
 /// How many older ones come at a time when scrolling up: few enough that
 /// adding them doesn't hold up the scrolling.
-const OLDER: u32 = 25;
+const OLDER: u32 = 8;
+/// So many more than asked for are looked through for the rest of what shows
+/// as one.
+const TOGETHER: u32 = 50;
 /// Past this many drawn, going down to the newest one starts over with a page.
 const MANY: u32 = 500;
 /// As many as Ctrl+A draws and selects: everything can be years of messages,
 /// and take minutes.
 const MOST_SELECTED: u32 = 2000;
+/// By then a chat that's opened is there.
+const COMES_IN: Duration = Duration::from_millis(600);
 /// How many messages go in one block of the list.
 const BLOCK: i32 = 50;
 /// The fastest a fling carried on here goes, in pixels a second.
@@ -198,6 +203,10 @@ pub struct ConversationView {
     /// How many messages to draw, and whether there are older ones.
     limit: Cell<u32>,
     more: Cell<bool>,
+    /// When the chat was opened, and whether some older ones are about to be
+    /// added so that there's something above what's on screen.
+    made: Instant,
+    fills: Cell<bool>,
     /// The day on which its beginning was written.
     began_on: Cell<(i32, i32)>,
     /// After going far back: when the newest one that's drawn came. There
@@ -447,18 +456,41 @@ fn deleted_runs(messages: &[Message], new_from: Option<&str>) -> HashMap<usize, 
     runs
 }
 
-/// Each message's part, among those loaded.
-fn parts(messages: &[Message], new_from: Option<&str>) -> Vec<Part> {
-    let gone = deleted_runs(messages, new_from);
-    let key = |message: &Message| match &message.body {
+/// Whose album a message is in, and which one.
+fn album_of(message: &Message) -> Option<(String, String)> {
+    match &message.body {
         MessageBody::Attachment(Attachment { album: Some(album), voice: false, .. }) => {
             Some((message.sender_user_id.clone(), album.id.clone()))
         }
         _ => None,
-    };
+    }
+}
+
+/// Where these can begin so that what shows as one stays together: from `at`
+/// on, or as many before that as it takes.
+fn whole_from(messages: &[Message], at: usize) -> usize {
+    let mut at = at.min(messages.len());
+    loop {
+        let albums: HashSet<_> = messages[at..].iter().filter_map(album_of).collect();
+        let first = messages.iter().position(|message| album_of(message).is_some_and(|album| albums.contains(&album)));
+        let mut from = first.map_or(at, |first| first.min(at));
+        let deleted = |at: usize| messages.get(at).is_some_and(|message| message.body == MessageBody::Deleted);
+        while from > 0 && deleted(from) && deleted(from - 1) {
+            from -= 1;
+        }
+        if from == at {
+            return at;
+        }
+        at = from;
+    }
+}
+
+/// Each message's part, among those loaded.
+fn parts(messages: &[Message], new_from: Option<&str>) -> Vec<Part> {
+    let gone = deleted_runs(messages, new_from);
     let mut albums: HashMap<(String, String), Vec<&Message>> = HashMap::new();
     for message in messages {
-        if let Some(key) = key(message) {
+        if let Some(key) = album_of(message) {
             albums.entry(key).or_default().push(message);
         }
     }
@@ -471,7 +503,7 @@ fn parts(messages: &[Message], new_from: Option<&str>) -> Vec<Part> {
                 Some(count) => return Part::Gone(*count),
                 None => {}
             }
-            let Some(members) = key(message).and_then(|key| albums.get(&key)) else { return Part::Alone };
+            let Some(members) = album_of(message).and_then(|key| albums.get(&key)) else { return Part::Alone };
             if members.len() < 2 {
                 return Part::Alone;
             }
@@ -850,6 +882,8 @@ impl ConversationView {
         root.add_bottom_bar(&bottom);
         root.add_bottom_bar(&instead);
         let air = look::Air::new(&root, &scroller, &hint, &typing);
+        // While a voice message is being recorded there's only Send.
+        air.keyboard_goes_to(&[input.upcast_ref(), send.upcast_ref()]);
 
         let view = Rc::new(Self {
             id: id.to_owned(),
@@ -935,6 +969,8 @@ impl ConversationView {
             bubbles: RefCell::default(),
             offered: RefCell::default(),
             limit: Cell::new(PAGE),
+            made: Instant::now(),
+            fills: Cell::new(false),
             more: Cell::new(false),
             began_on: Cell::default(),
             until: Cell::new(None),
@@ -1139,10 +1175,20 @@ impl ConversationView {
             watching,
             move |scroller| {
                 let Some(clock) = scroller.frame_clock() else { return };
+                // Four times at most: whatever still isn't laid out after that
+                // isn't drawn at all.
+                let layouts = Cell::new((0, 0));
                 let handler = clock.connect_layout(clone!(
                     #[weak]
                     view,
-                    move |_| view.keep_place()
+                    move |clock| {
+                        let (frame, before) = layouts.get();
+                        let times = if frame == clock.frame_counter() { before + 1 } else { 1 };
+                        layouts.set((clock.frame_counter(), times));
+                        if times < 4 {
+                            view.keep_place();
+                        }
+                    }
                 ));
                 *watching.borrow_mut() = Some((clock, handler));
             }
@@ -1747,7 +1793,7 @@ impl ConversationView {
     /// line feels it.
     pub fn flight(&self, from: Leaving) -> Option<Flight> {
         let title = self.title();
-        let picture = self.face.custom_image().and_downcast::<gdk::Texture>();
+        let picture = pictures::shown_in(&self.face);
         let thread = self.thread.downgrade();
         Some(Flight {
             from,
@@ -1910,14 +1956,19 @@ impl ConversationView {
         let adjustment = self.scroller.vadjustment();
         let bottom = (adjustment.upper() - adjustment.page_size()).max(0.0);
         // Once what's on screen is drawn, a few screens more above it, so
-        // scrolling up has somewhere to go.
-        if self.more.get() && adjustment.page_size() > 0.0 && adjustment.upper() < adjustment.page_size() * 4.0 {
-            self.more.set(false);
+        // scrolling up has somewhere to go. Not while the page still comes in.
+        let few = adjustment.page_size() > 0.0 && adjustment.upper() < adjustment.page_size() * 4.0;
+        if few && self.more.get() && !self.fills.replace(true) {
             let view = Rc::downgrade(self);
-            glib::idle_add_local_once(move || {
+            let wait = COMES_IN.saturating_sub(self.made.elapsed());
+            glib::timeout_add_local_full(wait, glib::Priority::DEFAULT_IDLE, move || {
                 if let Some(view) = view.upgrade() {
-                    view.load_older();
+                    view.fills.set(false);
+                    if view.more.replace(false) {
+                        view.load_older();
+                    }
                 }
+                glib::ControlFlow::Break
             });
         }
         // The oldest ones go as new ones come. The others glide from where they
@@ -2254,15 +2305,17 @@ impl ConversationView {
     }
 
     /// Where the messages are going: down to the newest one, or to the one
-    /// that's looked for.
+    /// that's looked for. That's the same wherever they are at the moment: GTK
+    /// only puts them at whole pixels.
     fn goal(&self) -> f64 {
         let seeks = self.seeks.borrow();
         let Some((id, below)) = seeks.as_ref() else { return self.end() };
         let adjustment = self.scroller.vadjustment();
         let rows = self.rows.borrow();
         let row = rows.iter().find(|row| row.shown.message.id == *id);
-        let away = row.and_then(|row| self.top_of(&row.widget)).map_or(0.0, |top| top - below);
-        (self.at() + away).clamp(0.0, (adjustment.upper() - adjustment.page_size()).max(0.0))
+        let top = row.and_then(|row| row.widget.compute_point(&self.thread, &gtk::graphene::Point::zero()));
+        let there = top.map_or(self.at(), |top| f64::from(top.y()) - self.thread.under().round() - below);
+        there.round().clamp(0.0, (adjustment.upper() - adjustment.page_size()).max(0.0))
     }
 
     /// Everything has its place now: glide to where the messages are to be,
@@ -2325,14 +2378,31 @@ impl ConversationView {
         });
     }
 
+    /// The last `count` messages (from before `before`), and the rest of what
+    /// the first of them belongs to. Also whether there are any before those.
+    fn read(&self, ui: &Ui, before: Option<i64>, count: u32) -> tether_core::Result<(Vec<Message>, bool)> {
+        let messages = ui.client.messages(&self.id, before, count)?;
+        let more = messages.len() as u32 >= count;
+        let first = messages.first().filter(|_| more);
+        if !first.is_some_and(|first| first.body == MessageBody::Deleted || album_of(first).is_some()) {
+            return Ok((messages, more));
+        }
+        let asked = count + TOGETHER;
+        let mut messages = ui.client.messages(&self.id, before, asked)?;
+        let more = messages.len() as u32 >= asked;
+        let from = whole_from(&messages, messages.len().saturating_sub(count as usize));
+        messages.drain(..from);
+        Ok((messages, more || from > 0))
+    }
+
     pub fn reload(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
         let before = self.until.get().map(|until| until.saturating_add(1));
-        let messages = match ui.client.messages(&self.id, before, self.limit.get()) {
-            Ok(messages) => messages,
+        let (messages, more) = match self.read(&ui, before, self.limit.get()) {
+            Ok(read) => read,
             Err(error) => return ui.toast(&error.to_string()),
         };
-        self.more.set(messages.len() as u32 >= self.limit.get());
+        self.more.set(more);
         let first = !self.drawn.replace(true);
         // Something's new only if somebody sees it come.
         let news = !first && !self.older.get() && self.scroller.is_mapped();
@@ -2491,11 +2561,11 @@ impl ConversationView {
             (oldest, shown_already)
         };
         let asked = OLDER + shown_already.len() as u32;
-        let mut older = match ui.client.messages(&self.id, Some(oldest.saturating_add(1)), asked) {
-            Ok(messages) => messages,
+        let (mut older, more) = match self.read(&ui, Some(oldest.saturating_add(1)), asked) {
+            Ok(read) => read,
             Err(error) => return ui.toast(&error.to_string()),
         };
-        self.more.set(older.len() as u32 >= asked);
+        self.more.set(more);
         older.retain(|message| !shown_already.contains(&message.id));
         if older.is_empty() {
             return;
@@ -2791,7 +2861,9 @@ impl ConversationView {
                         }
                         view.root.clipboard().set_text(&text);
                     }
-                    gdk::Key::a if control && buffer.char_count() == 0 => view.select_all(),
+                    gdk::Key::a if control && buffer.char_count() == 0 && !view.writes_elsewhere() => {
+                        view.select_all();
+                    }
                     gdk::Key::Escape if view.selection.borrow().is_some() => {
                         view.selection.take();
                         view.show_selection();
@@ -2827,6 +2899,13 @@ impl ConversationView {
         if !inside {
             self.input.grab_focus();
         }
+    }
+
+    /// The keyboard is in another field than the composer: in what's looked
+    /// for, or in a message that's being changed.
+    fn writes_elsewhere(&self) -> bool {
+        let focus = self.root.root().and_then(|root| root.focus());
+        focus.is_some_and(|focus| focus != self.input && (focus.is::<gtk::Text>() || focus.is::<gtk::TextView>()))
     }
 
     /// Everything, back to the first message, or as far as that's quick.
@@ -5404,6 +5483,42 @@ mod tests {
         assert_eq!(over(Some("5")), ["4"], "over the whole album");
         assert_eq!(over(Some("7")), ["7"]);
         assert!(over(None).is_empty() && over(Some("8")).is_empty());
+    }
+
+    #[test]
+    fn what_shows_as_one_is_read_as_one() {
+        let text = |id: &str| MessageBody::Text { text: id.into(), reply_to: None, link: None, emojis: Vec::new() };
+        let said = |id| message(id, text(id));
+        let gone = |id| message(id, MessageBody::Deleted);
+        let messages = [
+            said("0"),
+            picture("1", "a", 0),
+            said("2"),
+            picture("3", "a", 1),
+            gone("4"),
+            gone("5"),
+            gone("6"),
+            picture("7", "b", 0),
+            picture("8", "c", 0),
+            picture("9", "b", 1),
+            said("10"),
+            picture("11", "c", 1),
+        ];
+        let from = |at| whole_from(&messages, at);
+        assert_eq!(from(0), 0);
+        assert_eq!(from(1), 1, "nothing before belongs to it");
+        assert_eq!(from(2), 1, "a picture further down belongs to one before");
+        assert_eq!(from(3), 1);
+        assert_eq!(from(4), 4, "deleted ones after an album");
+        assert_eq!(from(6), 4, "all of those deleted");
+        assert_eq!(from(7), 7);
+        assert_eq!(from(11), 7, "one album leads to the next");
+        assert_eq!(from(12), 12, "none at all");
+        assert_eq!(whole_from(&messages[..11], 10), 10);
+        // Somebody else's album isn't this one, whatever it's called.
+        let mut others = [picture("1", "a", 0), picture("2", "a", 1)];
+        others[0].sender_user_id = "mira".into();
+        assert_eq!(whole_from(&others, 1), 1);
     }
 
     #[test]

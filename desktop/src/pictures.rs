@@ -50,8 +50,15 @@ fn shared(bytes: &glib::Bytes) -> Option<gdk::Texture> {
 /// A round avatar, `size` pixels across at 100 %: the picture, or the name's
 /// initials in their colour.
 pub fn avatar(size: i32, name: &str, picture: Option<&gdk::Texture>) -> adw::Avatar {
-    let avatar = adw::Avatar::new(px(size), Some(name), true);
+    let avatar = adw::Avatar::new(px(size), Some(name), false);
     show(&avatar, picture);
+    // It measures its letters as soon as it's to show some: under a picture
+    // that's for nothing, and outside of the window it takes long.
+    if picture.is_some() {
+        avatar.set_show_initials(true);
+    } else {
+        avatar.connect_root_notify(|avatar| avatar.set_show_initials(true));
+    }
     avatar.add_css_class("lettered");
     look::wear(&avatar, look::hue_of(name));
     avatar
@@ -59,10 +66,20 @@ pub fn avatar(size: i32, name: &str, picture: Option<&gdk::Texture>) -> adw::Ava
 
 /// Have an avatar show this picture, or the letters again.
 pub fn show(avatar: &adw::Avatar, picture: Option<&gdk::Texture>) {
-    let shown = avatar.custom_image().and_downcast::<Portrait>().and_then(|portrait| portrait.imp().picture());
-    if shown.as_ref() != picture {
-        avatar.set_custom_image(picture.map(Portrait::new).as_ref());
+    if shown_in(avatar).as_ref() == picture {
+        return;
     }
+    avatar.set_custom_image(picture.map(Portrait::new).as_ref());
+    if picture.is_none() && avatar.shows_initials() {
+        // Only then are its letters measured.
+        avatar.set_show_initials(false);
+        avatar.set_show_initials(true);
+    }
+}
+
+/// The picture an avatar shows, unless that's letters.
+pub fn shown_in(avatar: &adw::Avatar) -> Option<gdk::Texture> {
+    avatar.custom_image().and_downcast::<Portrait>()?.imp().picture()
 }
 
 mod imp {
