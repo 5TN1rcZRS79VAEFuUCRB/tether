@@ -16,7 +16,7 @@ use gtk::{
 };
 use tether_core::Attachment;
 
-use crate::{choosing, media, pictures, rt, ui::Ui, zoom::px};
+use crate::{choosing, look, media, pictures, rt, ui::Ui, zoom::px};
 
 /// Pictures and videos up to this size are fetched without asking.
 pub const INLINE_LIMIT: u64 = 20 * 1024 * 1024;
@@ -202,7 +202,7 @@ pub fn square(ui: &Rc<Ui>, attachment: &Attachment, side: i32) -> gtk::Widget {
             let there = picture.downgrade();
             let wanted = || there.upgrade().is_some_and(|picture| picture.root().is_some());
             if let Some(texture) = thumbnail(&ui, &attachment, wanted).await {
-                picture.set_paintable(Some(&texture));
+                look::arrive(&picture, &texture, |_| ());
             }
         }
     ));

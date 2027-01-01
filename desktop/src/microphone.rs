@@ -522,7 +522,7 @@ impl Meter {
 
 impl Drop for Meter {
     fn drop(&mut self) {
-        let _ = self.pipeline.set_state(gst::State::Null);
+        crate::media::end(&self.pipeline);
     }
 }
 
@@ -551,7 +551,7 @@ impl Chime {
 
 impl Drop for Chime {
     fn drop(&mut self) {
-        let _ = self.0.set_state(gst::State::Null);
+        crate::media::end(&self.0);
     }
 }
 

@@ -224,6 +224,10 @@ pub struct ConversationView {
     /// Each video on screen, by message: kept when its message is redrawn,
     /// so it plays on.
     videos: RefCell<HashMap<String, Rc<Video>>>,
+    /// Pictures and videos sent together, by the first message: what's in each
+    /// album, and the pages that show it. They stay open where they were when
+    /// their message is drawn again.
+    albums: RefCell<HashMap<String, (Vec<(String, String)>, gtk::Widget)>>,
     /// The message being edited, where it is in the chat.
     editing: RefCell<Option<Editing>>,
     /// What's edited is to be in view, once it has its place.
@@ -945,6 +949,7 @@ impl ConversationView {
             selection: RefCell::default(),
             dragging: Cell::default(),
             videos: RefCell::default(),
+            albums: RefCell::default(),
             editing: RefCell::default(),
             follows: Cell::default(),
             picked: RefCell::default(),
@@ -2350,6 +2355,7 @@ impl ConversationView {
             }
             self.bubbles.borrow_mut().remove(&id);
             self.videos.borrow_mut().remove(&id);
+            self.albums.borrow_mut().remove(&id);
         }
         let mut rows = Vec::with_capacity(messages.len());
         let mut above: Option<gtk::Widget> = None;
@@ -2415,6 +2421,7 @@ impl ConversationView {
             self.remove_row(&row.widget, None);
             self.bubbles.borrow_mut().remove(&id);
             self.videos.borrow_mut().remove(&id);
+            self.albums.borrow_mut().remove(&id);
         }
         if !first && !self.older.get() && !self.stick_to_bottom.get() && last.is_some() {
             let known = rows.iter().rposition(|row| Some(&row.shown.message.id) == last.as_ref());
@@ -2985,6 +2992,8 @@ impl ConversationView {
     /// on the screen already, it goes on from how that is.
     fn message_widget(self: &Rc<Self>, ui: &Rc<Ui>, shown: &Shown, before: Option<&Row>) -> Drawn {
         let Shown { message, part, time, day, new, heading, notes, picture, in_call } = shown;
+        // Some of it may go over into the new one.
+        let was = before.map(|Row { parts, .. }| [high(&parts.body), high(&parts.notes), high(&parts.reactions)]);
         let mut parts = Parts::default();
         let nothing = |widget: gtk::Box| Drawn {
             widget: widget.upcast(),
@@ -3211,11 +3220,11 @@ impl ConversationView {
         }
         let editing = self.editing.borrow();
         let editing = editing.as_ref().filter(|editing| edits(editing));
-        let body = match before {
-            Some(before) if editing.is_none() => {
-                let eased = look::Eased::new(&body).instead_of(high(&before.parts.body));
+        let body = match was {
+            Some([was, ..]) if editing.is_none() => {
+                let eased = look::Eased::new(&body).instead_of(was);
                 eased.add_css_class("around");
-                if words.is_some() && before.parts.body.len() > 1 {
+                if words.is_some() && before.is_some_and(|before| before.parts.body.len() > 1) {
                     once(&body, "unboxed");
                 }
                 eased.upcast()
@@ -3274,7 +3283,7 @@ impl ConversationView {
                 }
             }
         }
-        parts.notes = below(line.map(Cast::upcast), before.map(|before| high(&before.parts.notes)));
+        parts.notes = below(line.map(Cast::upcast), was.map(|[_, notes, _]| notes));
         let mut line = None;
         if !message.reactions.is_empty() {
             let pills = line.insert(adw::WrapBox::builder().child_spacing(px(5)).line_spacing(px(5)).build());
@@ -3319,7 +3328,7 @@ impl ConversationView {
                 pills.append(&pill);
             }
         }
-        parts.reactions = below(line.map(Cast::upcast), before.map(|before| high(&before.parts.reactions)));
+        parts.reactions = below(line.map(Cast::upcast), was.map(|[.., reactions]| reactions));
         self.add_message_menu(&bubble, message, part);
         row.append(&bubble);
         self.bubbles.borrow_mut().insert(message.id.clone(), bubble);
@@ -3406,10 +3415,11 @@ impl ConversationView {
                 let wanted = || there.upgrade().is_some_and(|picture| picture.root().is_some());
                 if let Some(texture) = files::thumbnail(&ui, &attachment, wanted).await {
                     picture.set_size_request(-1, -1);
-                    picture.set_paintable(Some(&texture));
-                    picture.remove_css_class("coming");
+                    look::arrive(&picture, &texture, move |picture| {
+                        picture.remove_css_class("coming");
+                        move_along(&ui, picture, &attachment);
+                    });
                     sized();
-                    move_along(&ui, &picture, &attachment);
                 }
             }
         ));
@@ -3442,8 +3452,37 @@ impl ConversationView {
             })
             .collect();
         let column = gtk::Box::new(gtk::Orientation::Vertical, px(6));
-        let media: Vec<_> = attachments.iter().filter(|(_, attachment)| files::viewable(attachment)).collect();
-        // One at a time, side by side: swipe, drag or use the arrows to see the next.
+        let media: Vec<_> = attachments.iter().copied().filter(|(_, one)| files::viewable(one)).collect();
+        if !media.is_empty() {
+            let first = attachments.first().map_or("", |(message, _)| message.id.as_str());
+            let shows: Vec<_> = media.iter().map(|(message, one)| (message.id.clone(), one.file_id())).collect();
+            let mut albums = self.albums.borrow_mut();
+            let pages = match albums.get(first) {
+                Some((before, pages)) if *before == shows => {
+                    pages.unparent();
+                    pages.clone()
+                }
+                _ => self.pages(ui, first, &media),
+            };
+            column.append(&pages);
+            albums.insert(first.to_owned(), (shows, pages));
+        }
+        for (message, attachment) in attachments.iter().filter(|(_, attachment)| !files::viewable(attachment)) {
+            let file = self.attachment_widget(ui, message, &Attachment { caption: None, ..(*attachment).clone() });
+            column.append(&file);
+        }
+        // A caption goes on one of them (the last, from Tether).
+        for (message, attachment) in &attachments {
+            if let Some(caption) = &attachment.caption {
+                column.append(&self.caption(ui, &message.id, caption, &attachment.emojis));
+            }
+        }
+        column.upcast()
+    }
+
+    /// Pictures and videos one at a time, side by side: swipe, drag or use the
+    /// arrows to see the next. `first`: the message that shows them all.
+    fn pages(self: &Rc<Self>, ui: &Rc<Ui>, first: &str, media: &[(&Message, &Attachment)]) -> gtk::Widget {
         let carousel = gtk::Box::new(gtk::Orientation::Vertical, px(4));
         carousel.set_halign(gtk::Align::Start);
         let pages = adw::Carousel::builder()
@@ -3474,9 +3513,12 @@ impl ConversationView {
                 }
             }
         );
-        for (message, attachment) in &media {
+        for (message, attachment) in media {
             let cell: gtk::Widget = if files::is_video(attachment) {
-                self.video_widget(ui, &message.id, attachment)
+                let video = self.video_widget(ui, &message.id, attachment);
+                video.set_halign(gtk::Align::Center);
+                video.set_valign(gtk::Align::Center);
+                video
             } else {
                 let sight = Sight { attachment: (*attachment).clone(), message: Some((*message).clone()) };
                 self.photo(ui, sight, fit.clone()).upcast()
@@ -3513,8 +3555,8 @@ impl ConversationView {
             overlay.add_overlay(&button);
             button
         };
-        let previous = arrow("go-previous-symbolic", "Previous", gtk::Align::Start, -1);
-        let next = arrow("go-next-symbolic", "Next", gtk::Align::End, 1);
+        let previous = arrow("pan-start-symbolic", "Previous", gtk::Align::Start, -1);
+        let next = arrow("pan-end-symbolic", "Next", gtk::Align::End, 1);
         // "2/7", in the corner.
         let count = gtk::Label::builder()
             .halign(gtk::Align::End)
@@ -3545,26 +3587,12 @@ impl ConversationView {
         );
         follow();
         pages.connect_position_notify(move |_| follow());
-        let first = attachments.first().map_or("", |(message, _)| message.id.as_str());
         carousel.append(&self.air.place(first, &What::Pictures, overlay.upcast(), None));
         if media.len() > 1 {
             let dots = adw::CarouselIndicatorDots::builder().carousel(&pages).halign(gtk::Align::Center).build();
             carousel.append(&dots);
         }
-        if !media.is_empty() {
-            column.append(&carousel);
-        }
-        for (message, attachment) in attachments.iter().filter(|(_, attachment)| !files::viewable(attachment)) {
-            let file = self.attachment_widget(ui, message, &Attachment { caption: None, ..(*attachment).clone() });
-            column.append(&file);
-        }
-        // A caption goes on one of them (the last, from Tether).
-        for (message, attachment) in &attachments {
-            if let Some(caption) = &attachment.caption {
-                column.append(&self.caption(ui, &message.id, caption, &attachment.emojis));
-            }
-        }
-        column.upcast()
+        carousel.upcast()
     }
 
     /// What was written with a file, formatted like any other text.
@@ -3617,6 +3645,9 @@ impl ConversationView {
         if let Some((width, height)) = ui.client.media_size(attachment) {
             video.reserve(width as i32, height as i32);
         }
+        if let Some(sent) = self.sent_picture(message_id) {
+            files::remember(ui, attachment, &sent);
+        }
         if let Some(texture) = ui.thumbnails.get(&attachment.file_id()) {
             video.show(&texture);
         } else if attachment.size <= files::INLINE_LIMIT {
@@ -3631,7 +3662,7 @@ impl ConversationView {
                     if let Some(first) = files::thumbnail(&ui, &attachment, || shown.strong_count() > 1).await
                         && !video.is_playing()
                     {
-                        video.show(&first);
+                        video.show_first(&first);
                     }
                 }
             ));
@@ -4850,6 +4881,9 @@ impl ConversationView {
             let picture = if mime.starts_with("image/") {
                 let bytes = bytes.clone();
                 gio::spawn_blocking(move || pictures::thumbnail(&bytes)).await.ok().and_then(Result::ok)
+            } else if mime.starts_with("video/") {
+                let first = media::first_frame(bytes.clone());
+                glib::future_with_timeout(FIRST_PICTURE, first).await.ok().flatten()
             } else {
                 None
             };
@@ -4940,12 +4974,23 @@ impl ConversationView {
             tile.add_overlay(&remove);
             if let Some(picture) = pending.picture.clone() {
                 let (name, bytes) = (pending.name.clone(), pending.bytes.clone());
+                let is_video = pending.mime.starts_with("video/");
+                if is_video {
+                    let sign =
+                        gtk::Image::builder().icon_name("media-playback-start-symbolic").pixel_size(px(24)).build();
+                    sign.set_can_target(false);
+                    sign.add_css_class("picked-video");
+                    tile.add_overlay(&sign);
+                }
                 let click = gtk::GestureClick::new();
                 click.connect_released(clone!(
                     #[weak(rename_to = view)]
                     self,
                     move |_, _, _, _| {
-                        if let Some(ui) = view.ui.upgrade() {
+                        let Some(ui) = view.ui.upgrade() else { return };
+                        if is_video {
+                            viewer::preview_video(&ui, &name, &picture, bytes.clone());
+                        } else {
                             viewer::preview(&ui, &name, picture.clone(), bytes.clone());
                         }
                     }
@@ -4969,7 +5014,6 @@ fn high<'a>(parts: impl IntoIterator<Item = &'a gtk::Widget>) -> i32 {
 
 /// Come in with the style sheet's animation of that name, but only this once:
 /// when something is put in before a widget, GTK begins its animations again.
-/// All that had come lately went dark and glided in anew with every message.
 fn once(widget: &impl IsA<gtk::Widget>, animation: &'static str) {
     widget.add_css_class(animation);
     let widget = widget.downgrade();
@@ -4982,6 +5026,10 @@ fn once(widget: &impl IsA<gtk::Widget>, animation: &'static str) {
 
 /// How long what's written in waits for what was sent from there.
 const PATIENCE: Duration = Duration::from_millis(500);
+
+/// A video that's picked is shown by its name if its first picture takes
+/// longer.
+const FIRST_PICTURE: Duration = Duration::from_secs(1);
 
 /// Sending usually takes a moment; only say so when it takes longer.
 const SLOW_SEND: Duration = Duration::from_millis(1500);

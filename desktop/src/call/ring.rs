@@ -70,7 +70,7 @@ pub fn player(sound: Sound) -> Option<gst::Element> {
 
 impl Drop for Ringer {
     fn drop(&mut self) {
-        let _ = self.pipeline.set_state(gst::State::Null);
+        crate::media::end(&self.pipeline);
     }
 }
 

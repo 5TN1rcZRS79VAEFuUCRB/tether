@@ -3,6 +3,7 @@
 
 mod air;
 mod colour;
+mod coming;
 mod eased;
 mod head;
 mod knot;
@@ -23,6 +24,7 @@ use gtk::{gdk, glib, gsk, pango, prelude::*};
 
 pub use air::{Air, Small, Stands, Start, Tile, What, Words, looks_of};
 pub use colour::{Hue, Shade, hue_of, know};
+pub use coming::arrive;
 pub use eased::{Eased, GENTLY, PULL, Since, Way, come_up};
 pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};

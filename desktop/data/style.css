@@ -893,6 +893,7 @@ button.speed {
 }
 .photo {
     border-radius: 13px;
+    transition: background-color 150ms linear;
 }
 .video-start:disabled {
     filter: none;
@@ -940,6 +941,12 @@ button.speed {
 .video {
     border-radius: 13px;
     background-color: black;
+}
+.video > picture {
+    transition: background-color 150ms linear;
+}
+.video > picture.coming {
+    background-color: var(--up);
 }
 button.video-start {
     min-width: 48px;
@@ -1280,6 +1287,10 @@ button.emoji-choose:hover .emoji-tile {
 .picked {
     border-radius: 11px;
     background-color: var(--up2);
+}
+.picked-video {
+    color: white;
+    -gtk-icon-shadow: 0 1px 3px alpha(black, 0.7);
 }
 .picked button {
     min-width: 26px;

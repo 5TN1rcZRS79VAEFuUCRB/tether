@@ -13,7 +13,7 @@ use adw::prelude::*;
 use gst::prelude::*;
 use gst_video::prelude::*;
 use gtk::{
-    gdk,
+    gdk, gio,
     glib::{self, clone},
 };
 
@@ -22,6 +22,7 @@ use crate::{
         engine::{Frame, FrameSlot},
         pixels::Spare,
     },
+    look,
     zoom::px,
 };
 
@@ -95,8 +96,7 @@ impl Player {
         on_frame: Option<Box<dyn Fn(gdk::Texture)>>,
         on_end: impl Fn(Option<String>) + 'static,
     ) -> anyhow::Result<Self> {
-        gst::init()?;
-        let playbin = gst::ElementFactory::make("playbin").property("uri", "appsrc://").build()?;
+        let playbin = plays(bytes)?;
         if std::env::var_os("TETHER_TEST_AUDIO").is_some() {
             // Test rigs: keep time without touching real speakers.
             let silent = gst::ElementFactory::make("fakesink").property("sync", true).build()?;
@@ -105,13 +105,7 @@ impl Player {
         let video = on_frame.is_some();
         match on_frame {
             Some(on_frame) => {
-                playbin.set_property("video-sink", &video_sink(on_frame)?);
-                // Phones film sideways and note which way is up.
-                if let Ok(upright) =
-                    gst::ElementFactory::make("videoflip").property_from_str("video-direction", "auto").build()
-                {
-                    playbin.set_property("video-filter", &upright);
-                }
+                show(&frames_of(&playbin)?, on_frame);
             }
             None => {
                 // A sound file's cover isn't a video.
@@ -122,11 +116,6 @@ impl Player {
                 }
             }
         }
-        playbin.connect("source-setup", false, move |values| {
-            let source = values[1].get::<gst::Element>().ok()?.downcast::<gst_app::AppSrc>().ok()?;
-            feed(&source, bytes.clone());
-            None
-        });
         let bus_watch = playbin.bus().and_then(|bus| {
             bus.add_watch_local(move |_, message| {
                 match message.view() {
@@ -196,8 +185,31 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        let _ = self.playbin.set_state(gst::State::Null);
+        end(&self.playbin);
     }
+}
+
+/// Stop it for good. Nothing on the screen may wait for that: a graphics card
+/// takes up to half a second to put away what it decoded a video with.
+pub fn end(pipeline: &impl IsA<gst::Element>) {
+    let pipeline = pipeline.upcast_ref::<gst::Element>();
+    let ends = pipeline.clone();
+    let thread = std::thread::Builder::new().name("player-ends".into());
+    if thread.spawn(move || ends.set_state(gst::State::Null).is_ok()).is_err() {
+        let _ = pipeline.set_state(gst::State::Null);
+    }
+}
+
+/// What plays these bytes, not told yet where to.
+fn plays(bytes: glib::Bytes) -> anyhow::Result<gst::Element> {
+    gst::init()?;
+    let playbin = gst::ElementFactory::make("playbin").property("uri", "appsrc://").build()?;
+    playbin.connect("source-setup", false, move |values| {
+        let source = values[1].get::<gst::Element>().ok()?.downcast::<gst_app::AppSrc>().ok()?;
+        feed(&source, bytes.clone());
+        None
+    });
+    Ok(playbin)
 }
 
 /// Hand out `bytes` from wherever the player asks: videos often keep their
@@ -244,8 +256,8 @@ fn part(from: usize, wanted: usize, length: usize) -> Range<usize> {
     from..from.saturating_add(wanted).min(length)
 }
 
-/// Draws nothing itself: every frame becomes a texture.
-fn video_sink(on_frame: Box<dyn Fn(gdk::Texture)>) -> anyhow::Result<gst::Element> {
+/// It draws nothing itself: a video's frames come out of here.
+fn frames_of(playbin: &gst::Element) -> anyhow::Result<gst_app::AppSink> {
     let bin = gst::parse::bin_from_description(
         "videoconvert ! videoscale ! \
          video/x-raw,format=RGBA,width=[1,1920],height=[1,1920],pixel-aspect-ratio=1/1 ! \
@@ -256,6 +268,16 @@ fn video_sink(on_frame: Box<dyn Fn(gdk::Texture)>) -> anyhow::Result<gst::Elemen
         .by_name("frames")
         .and_then(|sink| sink.downcast::<gst_app::AppSink>().ok())
         .ok_or_else(|| anyhow::anyhow!("no appsink"))?;
+    playbin.set_property("video-sink", &bin);
+    // Phones film sideways and note which way is up.
+    if let Ok(upright) = gst::ElementFactory::make("videoflip").property_from_str("video-direction", "auto").build() {
+        playbin.set_property("video-filter", &upright);
+    }
+    Ok(sink)
+}
+
+/// Every frame becomes a texture.
+fn show(sink: &gst_app::AppSink, on_frame: Box<dyn Fn(gdk::Texture)>) {
     let slot = FrameSlot::default();
     let (tell, told) = async_channel::bounded::<()>(1);
     let put = {
@@ -290,7 +312,6 @@ fn video_sink(on_frame: Box<dyn Fn(gdk::Texture)>) -> anyhow::Result<gst::Elemen
             }
         }
     });
-    Ok(bin.upcast())
 }
 
 fn frame(sample: &gst::Sample, spare: &Spare) -> Option<Frame> {
@@ -381,10 +402,11 @@ impl Video {
             column.append(&stack);
             root.append(&column);
         } else {
+            picture.add_css_class("coming");
             let tall =
                 adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(400).child(&stack).build();
             column.append(&tall);
-            column.append(&controls);
+            column.append(&look::Eased::new(&controls));
             root.set_halign(gtk::Align::Start);
             root.append(&adw::Clamp::builder().maximum_size(480).tightening_threshold(480).child(&column).build());
         }
@@ -455,11 +477,18 @@ impl Video {
     }
 
     pub fn show(&self, texture: &gdk::Texture) {
+        self.picture.remove_css_class("coming");
         self.picture.set_size_request(-1, -1);
         self.picture.set_paintable(Some(texture));
         if let Some((_, picture)) = self.large.borrow().as_ref() {
             picture.set_paintable(Some(texture));
         }
+    }
+
+    /// Its first picture, which was waited for.
+    pub fn show_first(&self, texture: &gdk::Texture) {
+        self.picture.set_size_request(-1, -1);
+        look::arrive(&self.picture, texture, |picture| picture.remove_css_class("coming"));
     }
 
     pub fn play(self: &Rc<Self>, bytes: glib::Bytes) {
@@ -632,16 +661,36 @@ impl Video {
     }
 }
 
-/// A video's first frame, without keeping a player around for it.
+/// What decodes a video's first frame: without the graphics card, which takes
+/// a while to get ready, it's there much sooner. Tether for Windows doesn't
+/// bring what that needs, and other computers may not have it either.
+const FIRST_BY: &[&str] = if cfg!(windows) { &["video"] } else { &["video+force-sw-decoders", "video"] };
+
+/// A video's first frame. That takes a while: not on the thread that draws.
 pub async fn first_frame(bytes: glib::Bytes) -> Option<gdk::Texture> {
-    let (sender, frames) = async_channel::unbounded();
-    let ended = sender.clone();
-    let player =
-        Player::video(bytes, move |texture| drop(sender.try_send(Some(texture))), move |_| drop(ended.try_send(None)))
-            .ok()?;
-    player.pause();
-    // Not every one has pictures in it.
-    glib::future_with_timeout(Duration::from_secs(10), frames.recv()).await.ok()?.ok().flatten()
+    let first = move || FIRST_BY.iter().find_map(|by| first_by(&bytes, by).ok());
+    gio::spawn_blocking(first).await.ok()?
+}
+
+fn first_by(bytes: &glib::Bytes, by: &str) -> anyhow::Result<gdk::Texture> {
+    let playbin = plays(bytes.clone())?;
+    playbin.set_property_from_str("flags", by);
+    let sink = frames_of(&playbin)?;
+    let first = || {
+        playbin.set_state(gst::State::Paused)?;
+        let over = [gst::MessageType::AsyncDone, gst::MessageType::Error];
+        // Not every one has pictures in it.
+        let said = playbin.bus().and_then(|bus| bus.timed_pop_filtered(gst::ClockTime::from_seconds(10), &over));
+        if let Some(gst::MessageView::Error(error)) = said.as_ref().map(|said| said.view()) {
+            anyhow::bail!("{}", error.error());
+        }
+        let first = sink.try_pull_preroll(gst::ClockTime::ZERO);
+        let first = first.and_then(|first| frame(&first, &Spare::default()));
+        Ok(crate::call::texture(first.ok_or_else(|| anyhow::anyhow!("no pictures"))?).upcast())
+    };
+    let first = first();
+    let _ = playbin.set_state(gst::State::Null);
+    first
 }
 
 #[cfg(test)]

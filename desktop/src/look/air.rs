@@ -22,7 +22,7 @@ const FADES: f32 = 0.12;
 /// How long it takes until what's in its way is, and over how much of its way
 /// that comes back.
 const ASIDE: f32 = 0.08;
-/// So close to it nothing else of the message shows.
+/// Nothing shows so close to words that go over it.
 const CLEAR: i32 = 8;
 /// So many frames may go by until its place has been drawn.
 const PATIENCE: u32 = 6;
@@ -307,6 +307,8 @@ struct Piece {
     from: Cell<Option<(f32, f32)>>,
     /// How far it has to go.
     far: Cell<Option<f32>>,
+    /// How far down words reach by now, as seen from the air.
+    end: Cell<f32>,
 }
 
 /// One message on its way, or several that were sent together.
@@ -395,7 +397,8 @@ impl Hop {
 
 impl Piece {
     fn new(what: What, start: Start) -> Self {
-        Self { what, start, place: glib::WeakRef::new(), from: Cell::default(), far: Cell::default() }
+        let (place, from, far, end) = (glib::WeakRef::new(), Cell::default(), Cell::default(), Cell::default());
+        Self { what, start, place, from, far, end }
     }
 
     /// Where it sets out from.
@@ -468,6 +471,8 @@ impl Piece {
         self.far.set(Some(off.0.hypot(off.1) + apart));
         // Where a line stands now.
         let line = |(old, new): (&Line, &Line)| now.1 + mix(new.stands - to, old.stands - from, left);
+        let end = pairs().last().map(|(old, new)| line((old, new)) + new.end - new.stands);
+        self.end.set(end.unwrap_or(now.1 + mix(there.height() - to, words.high - from, left)));
         // What there was no room for comes out on the way.
         if let Some(room) = words.room {
             let first = pairs().next().map_or(now.1 - to, |(old, new)| line((old, new)) - new.stands + new.top);
@@ -576,7 +581,11 @@ impl Piece {
             if let Some((looks, inside)) = looks {
                 fill(snapshot, looks, inside, &room, round, 1.0, scale);
             }
-            fill(snapshot, &first.looks, &whole(first), &room, round, 1.0 - changed, scale / larger);
+            if first.picture.is_some() {
+                fill(snapshot, &first.looks, &whole(first), &room, round, 1.0 - changed, scale / larger);
+            } else {
+                open(snapshot, &first.looks, &whole(first), &room, round, 1.0 - changed);
+            }
         } else {
             let round = px(CARD) as f32;
             snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(room, round));
@@ -771,11 +780,14 @@ mod imp {
         /// they're past it.
         pub fn make_way(&self) {
             let is_words = |piece: &Piece| piece.what == What::Words;
+            let hint =
+                self.hint.upgrade().and_then(|hint| hint.compute_bounds(&*self.obj())).map_or(0.0, |hint| hint.y());
             let hops = self.hops.borrow();
-            let flying = hops
-                .iter()
-                .filter(|hop| hop.pieces.iter().any(is_words))
-                .map(|hop| clear(1.0 - hop.left(), (0.4, 0.8)));
+            let words =
+                hops.iter().filter_map(|hop| Some((hop.left(), hop.pieces.iter().find(|piece| is_words(piece))?)));
+            let flying = words.map(|(left, piece)| {
+                clear(1.0 - left, (0.4, 0.8)).min(clear(hint - piece.end.get(), (0.0, px(CLEAR) as f32)))
+            });
             let fading = self.fading.borrow();
             let fading = fading.iter().filter(|one| is_words(&one.piece)).map(|one| clear(one.gone, (0.7, 1.0)));
             let aside = |hop: &Hop| (1.0 - hop.flown / ASIDE).max((0.1 - hop.left()) / ASIDE).clamp(0.0, 1.0);

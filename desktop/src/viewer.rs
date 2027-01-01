@@ -53,43 +53,12 @@ pub fn preview(ui: &Rc<Ui>, name: &str, small: gdk::Texture, bytes: glib::Bytes)
     let photo = Photo::default();
     photo.set_texture(Some(small));
     photo.update_property(&[gtk::accessible::Property::Label(name)]);
-    let close = gtk::Button::builder()
-        .icon_name("window-close-symbolic")
-        .tooltip_text("Close")
-        .halign(gtk::Align::End)
-        .valign(gtk::Align::Start)
-        .margin_top(px(12))
-        .margin_end(px(12))
-        .css_classes(["circular", "osd"])
-        .build();
-    let overlay = gtk::Overlay::builder().child(&photo).build();
-    overlay.add_overlay(&close);
-    let window = gtk::Window::builder().title(name).child(&overlay).decorated(false).build();
-    window.add_css_class("video-window");
-    window.add_css_class("viewer");
-    window.set_transient_for(Some(&ui.window));
-    let leave = clone!(
+    let window = by_itself(ui, name, &photo);
+    photo.connect_background(clone!(
         #[weak]
         window,
         move || window.close()
-    );
-    photo.connect_background(leave.clone());
-    close.connect_clicked(clone!(
-        #[strong]
-        leave,
-        move |_| leave()
     ));
-    let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-    keys.connect_key_pressed(move |_, key, _, _| {
-        if key != gdk::Key::Escape {
-            return glib::Propagation::Proceed;
-        }
-        leave();
-        glib::Propagation::Stop
-    });
-    window.add_controller(keys);
-    window.fullscreen();
-    window.present();
     glib::spawn_future_local(clone!(
         #[weak]
         photo,
@@ -107,6 +76,71 @@ pub fn preview(ui: &Rc<Ui>, name: &str, small: gdk::Texture, bytes: glib::Bytes)
             );
         }
     ));
+}
+
+/// A video that's waiting to be sent, playing. `first`: how it begins.
+pub fn preview_video(ui: &Rc<Ui>, name: &str, first: &gdk::Texture, bytes: glib::Bytes) {
+    let (weak, again) = (Rc::downgrade(ui), bytes.clone());
+    let video = Video::new(
+        true,
+        move |video| video.play(again.clone()),
+        move |error| {
+            if let Some(ui) = weak.upgrade() {
+                ui.toast(&format!("Couldn't play it: {error}"));
+            }
+        },
+    );
+    video.show(first);
+    let window = by_itself(ui, name, &video.root);
+    video.play(bytes);
+    // It plays for as long as there's the window.
+    let video = RefCell::new(Some(video));
+    window.connect_close_request(move |_| {
+        video.take();
+        glib::Propagation::Proceed
+    });
+}
+
+/// Something that isn't in any chat yet, on all of the screen.
+fn by_itself(ui: &Ui, name: &str, shown: &impl IsA<gtk::Widget>) -> gtk::Window {
+    let close = gtk::Button::builder()
+        .icon_name("window-close-symbolic")
+        .tooltip_text("Close")
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Start)
+        .margin_top(px(12))
+        .margin_end(px(12))
+        .css_classes(["circular", "osd"])
+        .build();
+    let overlay = gtk::Overlay::builder().child(shown).build();
+    overlay.add_overlay(&close);
+    let window = gtk::Window::builder().title(name).child(&overlay).decorated(false).build();
+    window.add_css_class("video-window");
+    window.add_css_class("viewer");
+    window.set_transient_for(Some(&ui.window));
+    close.connect_clicked(clone!(
+        #[weak]
+        window,
+        move |_| window.close()
+    ));
+    let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    keys.connect_key_pressed(clone!(
+        #[weak]
+        window,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, _| {
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            window.close();
+            glib::Propagation::Stop
+        }
+    ));
+    window.add_controller(keys);
+    window.fullscreen();
+    window.present();
+    window
 }
 
 /// What can be looked at in these messages.
@@ -185,7 +219,7 @@ pub fn open(ui: &Rc<Ui>, sights: Vec<Sight>, at: usize) {
         .max_width_chars(80)
         .css_classes(["viewer-caption"])
         .build();
-    let (previous, next) = (button("go-previous-symbolic", "Previous"), button("go-next-symbolic", "Next"));
+    let (previous, next) = (button("pan-start-symbolic", "Previous"), button("pan-end-symbolic", "Next"));
     let place = adw::Bin::builder().hexpand(true).vexpand(true).build();
     let overlay = gtk::Overlay::builder().child(&place).build();
     let around: Vec<gtk::Revealer> = [
@@ -383,7 +417,7 @@ impl Viewer {
             if let (Some(first), Some(video)) = (first, weak.upgrade())
                 && !video.is_playing()
             {
-                video.show(&first);
+                video.show_first(&first);
             }
         });
         self.place.set_child(Some(&video.root));
