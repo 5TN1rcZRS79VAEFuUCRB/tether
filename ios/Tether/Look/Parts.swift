@@ -19,6 +19,15 @@ extension Image {
     }
 }
 
+extension View {
+    /// A screen reader leaves it out for as long as that's so. With `accessibilityHidden(false)` it would also read out
+    /// whatever in there is always left out.
+    @ViewBuilder
+    func leftOut(while hidden: Bool) -> some View {
+        if #available(iOS 18, *) { accessibilityHidden(true, isEnabled: hidden) } else { accessibilityHidden(hidden) }
+    }
+}
+
 extension Sign {
     /// For what the core's words about a message begin with, and the rest of them: the system's own emoji can be loud.
     static func of(_ words: String) -> (sign: Sign, rest: String)? {

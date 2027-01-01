@@ -245,7 +245,7 @@ struct CallPictures: View {
         .dynamicTypeSize(...CallView.fits)
         .opacity(quiet ? 0 : 1)
         .allowsHitTesting(!quiet)
-        .accessibilityHidden(quiet)
+        .leftOut(while: quiet)
         .animation(.easeInOut(duration: 0.2), value: quiet)
     }
 

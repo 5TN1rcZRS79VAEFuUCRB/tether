@@ -208,7 +208,7 @@ struct ConversationsView: View {
         .overlay {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
-                me.accessibilityHidden(searching)
+                me.leftOut(while: searching)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }

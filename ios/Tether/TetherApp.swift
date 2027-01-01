@@ -75,7 +75,7 @@ struct RootView: View {
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             // While the call covers it, nobody has it read out.
-            .accessibilityHidden(call?.hidden == false)
+            .leftOut(while: call?.hidden == false)
             // Still there to watch, in a corner. What's on its way out would lie under the rest without a place of its own.
             if let call, call.hidden { WatchedView(call: call).transition(.opacity).zIndex(1) }
             if let call, !call.hidden { CallView(call: call).transition(.fromBelow(high)).zIndex(2) }

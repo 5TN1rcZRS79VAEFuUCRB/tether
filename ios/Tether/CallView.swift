@@ -209,7 +209,7 @@ struct CallView: View {
         init(_ gone: Bool, by: CGFloat) { (self.gone, self.by) = (gone, by) }
 
         func body(content: Content) -> some View {
-            content.offset(y: gone && !still ? by : 0).opacity(gone ? 0 : 1).allowsHitTesting(!gone).accessibilityHidden(gone)
+            content.offset(y: gone && !still ? by : 0).opacity(gone ? 0 : 1).allowsHitTesting(!gone).leftOut(while: gone)
         }
     }
 

@@ -2404,7 +2404,7 @@ private struct Composer: View {
             // and the microphone move away from the finger.
             .opacity(recorder == nil ? 1 : 0)
             .allowsHitTesting(recorder == nil)
-            .accessibilityHidden(recorder != nil)
+            .leftOut(while: recorder != nil)
             .overlay { if let recorder { recording(recorder) } }
             // Each comes where the other one was, and stands still there while the box gets higher or lower.
             ZStack {
