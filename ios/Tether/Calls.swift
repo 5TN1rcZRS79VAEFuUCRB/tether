@@ -749,10 +749,8 @@ final class Calls: NSObject {
         call.refresh()
         guard let room = call.room, call.connected, !call.rejoining else { return }
         do {
-            let camera = try await room.localParticipant.setCamera(
-                enabled: on, captureOptions: CameraCaptureOptions(position: call.front ? .front : .back)
-            )
-            (camera?.track as? LocalVideoTrack)?.capturer.delegates.add(delegate: self)
+            let camera = try await room.localParticipant.films(on, CameraCaptureOptions(position: call.front ? .front : .back))
+            camera?.capturer.delegates.add(delegate: self)
             if call.room === room { call.filming = on }
             if on { turnCamera(call) }
         } catch {
@@ -1195,6 +1193,23 @@ extension Calls: PKPushRegistryDelegate {
 }
 
 // MARK: - The call's room
+
+/// In front of a camera: nothing that it sees gets through.
+private final class Lid: NSObject, VideoProcessor {
+    static let on = Lid()
+    func process(frame: VideoFrame) -> VideoFrame? { nil }
+}
+
+extension LocalParticipant {
+    /// Your camera goes on, or off. LiveKit makes its pictures black before it stops it, which takes a moment: everybody else
+    /// would see those.
+    @discardableResult
+    func films(_ on: Bool, _ options: CameraCaptureOptions? = nil) async throws -> LocalVideoTrack? {
+        let camera = trackPublications.values.first { $0.source == .camera }
+        (camera?.track as? LocalVideoTrack)?.processor = on ? nil : Lid.on
+        return try await setCamera(enabled: on, captureOptions: options)?.track as? LocalVideoTrack
+    }
+}
 
 extension Calls: VideoCapturerDelegate {
     /// You turned your phone, or the camera: the room for your picture changes with it.

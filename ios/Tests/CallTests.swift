@@ -1,9 +1,9 @@
 import AVFoundation
 import CryptoKit
-import LiveKit
 import SwiftUI
 import XCTest
 
+@testable import LiveKit
 @testable import Tether
 
 /// What comes in during a call: a pretend friend films, through a LiveKit
@@ -54,6 +54,20 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(said.flatMap(\.stopped), [], "nothing stopped by itself")
         XCTAssertEqual(said.flatMap(\.decryption), [CallDecryption(identity: "friend", works: true)])
         XCTAssertFalse(said.contains(where: \.tooSlow))
+    }
+
+    func testACameraGoesOffWithoutABlackPicture() async throws {
+        let video = try await callFrom(friendsKey: Self.key)
+        show(video, across: 300)
+        let pictures = Pictures()
+        video.add(videoRenderer: pictures)
+        try await waitFor("the friend's pictures") { pictures.seen.all > 5 }
+        try await friend.localParticipant.films(false)
+        try await Task.sleep(for: .seconds(1))
+        let before = pictures.seen
+        XCTAssertEqual(before.black, 0, "of \(before.all)")
+        try await friend.localParticipant.films(true)
+        try await waitFor("the friend's pictures again") { pictures.seen.all > before.all + 5 }
     }
 
     func testMediaWithAnotherKeyShows() async throws {
@@ -203,9 +217,11 @@ final class CallTests: XCTestCase {
     private func callFrom(friendsKey: Data) async throws -> RemoteVideoTrack {
         friend = Room(roomOptions: Calls.options(Calls.keys(friendsKey, slot: 3)))
         try await friend.connect(url: server, token: token("friend"))
-        let camera = await LocalVideoTrack.createBufferTrack(
-            source: .camera, options: BufferCaptureOptions(dimensions: .h720_169, fps: 15)
-        )
+        let camera = await RTC.run {
+            let source = RTC.createVideoSource(forScreenShare: false)
+            let filming = Camera(delegate: source, options: BufferCaptureOptions(dimensions: .h720_169, fps: 15))
+            return LocalVideoTrack(name: "camera", source: .camera, capturer: filming, videoSource: source, reportStatistics: false)
+        }
         filming = film(try XCTUnwrap(camera.capturer as? BufferCapturer))
         try await friend.localParticipant.publish(videoTrack: camera)
         // LiveKit's server may never pass its largest size on to somebody who comes in the moment that starts.
@@ -316,6 +332,33 @@ final class CallTests: XCTestCase {
                 throw CancellationError()
             }
             try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+}
+
+/// Takes a moment to stop, as every camera does, and films on until it has.
+private final class Camera: BufferCapturer, @unchecked Sendable {
+    override func stopCapture() async throws -> Bool {
+        try? await Task.sleep(for: .seconds(0.3))
+        return try await super.stopCapture()
+    }
+}
+
+/// Counts those that come, and the black ones among them.
+private final class Pictures: NSObject, VideoRenderer, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = (all: 0, black: 0)
+    var seen: (all: Int, black: Int) { lock.withLock { count } }
+    @MainActor var isAdaptiveStreamEnabled: Bool { false }
+    @MainActor var adaptiveStreamSize: CGSize { .zero }
+
+    func render(frame: VideoFrame) {
+        let lightest = frame.toI420()?.withUnsafePlanes { planes in
+            (0..<Int(planes.height)).map { planes.dataY[$0 * Int(planes.strideY) + Int(planes.width) / 2] }.max()
+        } ?? 0
+        lock.withLock {
+            count.all += 1
+            if lightest < 40 { count.black += 1 }
         }
     }
 }
