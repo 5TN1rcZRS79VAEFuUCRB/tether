@@ -580,7 +580,9 @@ class Notifications(
     fun incomingCall(ringing: Ringing, milliseconds: Long, quiet: Boolean) {
         val caller = caller(ringing.caller, faces.of(ringing.callerUserId, ringing.name))
         val ringScreen = PendingIntent.getActivity(
-            context, 2, MainActivity.opened(context, ACTION_RINGING),
+            context, 2,
+            // With something in it, Android doesn't show how Tether looked last until it's there: that was a chat. (Over the lock screen it still does.)
+            MainActivity.opened(context, ACTION_RINGING).putExtra(EXTRA_CALL, ringing.callId),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val answer = PendingIntent.getActivity(

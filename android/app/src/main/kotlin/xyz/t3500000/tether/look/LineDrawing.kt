@@ -294,7 +294,15 @@ class Motion(
     private val lasts: Float,
 ) : Moves() {
     private var alone = 0f
+    private var wide = 0
     override val held get() = line.held
+
+    /** Everybody gets their seats, in a window that's so [wide] now. Whether the phone has been turned since the last time. */
+    fun turned(wide: Int): Boolean {
+        val before = this.wide
+        this.wide = wide
+        return before != 0 && before != wide
+    }
 
     override fun wake() {
         alone = 0f

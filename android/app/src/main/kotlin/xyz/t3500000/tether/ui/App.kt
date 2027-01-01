@@ -1,6 +1,5 @@
 package xyz.t3500000.tether.ui
 
-import android.Manifest
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
@@ -79,6 +78,7 @@ import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Ringing
 import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.clock
+import xyz.t3500000.tether.calls.toAskForCall
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.TetherClient
@@ -102,6 +102,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.TetherTheme
 import xyz.t3500000.tether.look.drawn
+import xyz.t3500000.tether.look.inSight
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.passed
 import xyz.t3500000.tether.toast
@@ -116,15 +117,16 @@ fun App(tether: Tether, overLock: Boolean) {
     val call by tether.calls.active.collectAsStateWithLifecycle()
     val ringing by tether.calls.ringing.collectAsStateWithLifecycle()
     val askForCall = rememberCallPermissions()
-    val answer by tether.answerRequest.collectAsStateWithLifecycle()
-    LaunchedEffect(answer) {
-        val request = answer ?: return@LaunchedEffect
-        tether.answerRequest.value = null
-        askForCall(request.video) { tether.calls.join(request.conversationId, request.callId, request.video) }
-    }
     // Pressed on a notification. Tether may only just have been started by that: its account has to be open first.
     val context = LocalContext.current
     val ask by rememberUpdatedState(askForCall)
+    LaunchedEffect(Unit) {
+        tether.answerRequest.filterNotNull().collect { (conversation, call, video) ->
+            tether.answerRequest.value = null
+            tether.awaitClient() ?: return@collect
+            ask(video) { tether.calls.join(conversation, call, video) }
+        }
+    }
     LaunchedEffect(Unit) {
         tether.callRequest.filterNotNull().collect { (conversation, video) ->
             tether.callRequest.value = null
@@ -155,12 +157,15 @@ fun App(tether: Tether, overLock: Boolean) {
     val rise = remember { Rise<Any>(over) }
     // Over a locked phone there's only the call to be seen. It stays until the lock screen is back.
     val locked = overLock && over == null && phoneIsLocked()
-    if (!locked) rise.go(over, Looks.still || shrunk)
+    // What rang or was answered out of sight is there as Tether comes into it.
+    val seen = inSight()
+    if (!locked) rise.go(over, Looks.still || shrunk || !seen)
     // The bar is there before the call has gone down to it, and only goes once that's over it again.
     val bars = remember { arrayOf<Call?>(null) }
     if (over == null || rise.covers) bars[0] = current?.takeIf { callHidden }
     val bar = bars[0]
-    val lately = current ?: rise.page as? Call
+    // Whoever rang stays on the page when they're answered.
+    val lately = (current ?: rise.page).let { (it as? Call)?.rang ?: it }
     val page = remember(lately) { CallPage() }
     DisposableEffect(current) { onDispose(Shown::forget) }
     val me by tether.me.collectAsStateWithLifecycle()
@@ -227,7 +232,7 @@ fun App(tether: Tether, overLock: Boolean) {
                     }
                 }
             } else if (what is Ringing) {
-                IncomingCall(what, tether.calls, there = rise.up) { video ->
+                IncomingCall(what, page, tether.calls, there = rise.up) { video ->
                     tether.calls.answering()
                     askForCall(video) { tether.calls.answer(video) }
                 }
@@ -326,14 +331,15 @@ private fun rememberCallPermissions(): (Boolean, () -> Unit) -> Unit {
             then = null
         }
     }
+    val context = LocalContext.current
     return { video, next ->
-        val wanted = buildList {
-            add(Manifest.permission.RECORD_AUDIO)
-            if (video) add(Manifest.permission.CAMERA)
-            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        val wanted = context.toAskForCall(video)
+        if (wanted.isEmpty()) {
+            next()
+        } else {
+            then = next
+            launcher.launch(wanted.toTypedArray())
         }
-        then = next
-        launcher.launch(wanted.toTypedArray())
     }
 }
 

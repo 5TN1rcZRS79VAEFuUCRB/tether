@@ -48,6 +48,13 @@ class MovesTest {
         assertEquals(0.008f, Walk(held = true).show(listOf(8, 8, 0, 8, 8)).last(), 0.0001f)
     }
 
+    /** Nobody swings round to where they are on a phone that's held sideways now: they're just there. */
+    @Test
+    fun itKnowsWhenThePhoneIsTurned() {
+        val motion = Motion(Line(thick = 5f, slack = 1.1f), sways = 0f, lasts = 0f)
+        assertEquals(listOf(false, false, true, false, true), listOf(400, 400, 800, 800, 400).map(motion::turned))
+    }
+
     /** The picture in which a lot is new takes long. Nothing is twice as far on its way in the next one. */
     @Test
     fun afterASlowPictureNothingJumps() {

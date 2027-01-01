@@ -168,11 +168,19 @@ class CallPicturesTest {
         assertTrue(look(2000).pictures)
     }
 
-    /** Whoever answers may find them there already, with a camera that's only about to come. */
+    /** Whoever answers finds them there already, as on the page that rang. Your own picture wouldn't be large for more than a moment. */
     @Test
-    fun atFirstYouSeeYourself() {
-        assertTrue(look(0, dark("bob")).pictures)
-        assertTrue(look(2500, dark("bob")).pictures)
+    fun whoeverAnswersSeesThemOnTheLineFirst() {
+        assertFalse(look(0, off("bob")).pictures)
+        assertFalse(look(1000, dark("bob")).pictures)
+        assertTrue(look(1200, Eyes.Eye("bob", 1.7f)).pictures)
+    }
+
+    /** Without a picture of theirs it's the same after a while. */
+    @Test
+    fun theirCameraIsntWaitedForForEver() {
+        assertEquals(3000L, look(0, dark("bob")).until)
+        assertTrue(look(3000, dark("bob")).pictures)
     }
 
     /** Without a camera of your own there's no page of pictures until there's one of somebody else. */
@@ -393,13 +401,29 @@ class CallPicturesTest {
     @Test
     fun aPageThatWasClosedBeginsAnew() {
         val page = CallPage()
+        page.rang = true
         page.over(Way.PICTURES)
         page.pictures()
         page.over(Way.STRIP)
         page.gone()
+        assertFalse(page.rang)
         assertTrue(page.over(Way.STRIP).isEmpty())
         page.screen.belongs(Rect(8f, 300f, 392f, 516f), 14f, 400f, seen = true, still = false)
         assertEquals(300f, page.screen.place.top)
+    }
+
+    /** The page that rings and the one of the call are the same one. */
+    @Test
+    fun whoeverRangStaysOnTheLine() {
+        val page = CallPage()
+        page.over(Way.LINE)
+        page.line.line.set(
+            display, listOf(Line.Tied("bob") to Line.Seat(Offset(200f, 250f), 120f), Line.Tied("you") to Line.Seat(Offset(200f, 550f), 120f)),
+        )
+        assertTrue("nobody comes from anywhere", page.over(Way.LINE).isEmpty())
+        assertEquals(2, page.line.line.spots().size)
+        // And their first picture comes out of their face.
+        assertEquals(setOf("bob", "you"), page.over(Way.PICTURES).keys)
     }
 
     /** What goes only shows who isn't shown in the new way: else there'd be two of them. */

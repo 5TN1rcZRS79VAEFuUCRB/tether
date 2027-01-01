@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +111,7 @@ import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Away
 import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
+import xyz.t3500000.tether.calls.JOINING
 import xyz.t3500000.tether.calls.Ringing
 import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.Tile
@@ -123,6 +125,7 @@ import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.Looks
+import xyz.t3500000.tether.look.Note
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sheet
@@ -133,6 +136,7 @@ import xyz.t3500000.tether.look.drawnAt
 import xyz.t3500000.tether.look.fits
 import xyz.t3500000.tether.look.goesAway
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.passed
 import xyz.t3500000.tether.look.pulls
 import xyz.t3500000.tether.look.title
 
@@ -168,10 +172,24 @@ fun callLasts(call: Call): Long? {
 
 /** Somebody pulls at the line, and you're at its other end. It's on its way out once it isn't [there] any more. `onAnswer` with whether to turn the camera on. */
 @Composable
-fun IncomingCall(ringing: Ringing, calls: Calls, there: Boolean, onAnswer: (Boolean) -> Unit) = OverEverything("Incoming call") {
+internal fun IncomingCall(ringing: Ringing, page: CallPage, calls: Calls, there: Boolean, onAnswer: (Boolean) -> Unit) = OverEverything("Incoming call") {
     BackHandler(there) { calls.decline() }
     KeepScreenOn(true)
+    SideEffect { page.rang = true }
     val me by calls.tether.me.collectAsStateWithLifecycle()
+    val caller = CallMate(ringing.callerUserId.ifEmpty { "caller" }, ringing.name, Hues.of(ringing.name), ringing.callerUserId.ifEmpty { null })
+    val you = CallMate("you", "You", LocalMine.current, me?.userId, me?.username ?: "You", you = true, away = true)
+    Rings(ringing, { calls.decline() }, onAnswer, Modifier.onPlaced { page.all = it }) { modifier ->
+        val shows = Shows(page, Way.LINE, goes = false, emptySet())
+        CallLine(calls.tether, page.line, listOf(caller, you), modifier, named = false, rings = caller.id, shows = shows)
+    }
+}
+
+/** Who's calling and what to do about it, and the [line] to them between that. */
+@Composable
+private fun Rings(
+    ringing: Ringing, onDecline: () -> Unit, onAnswer: (Boolean) -> Unit, modifier: Modifier = Modifier, line: @Composable (Modifier) -> Unit,
+) {
     val hue = Hues.of(ringing.name)
     // "Mara in Weekend trip", in a group.
     val group = ringing.caller.removePrefix("${ringing.name} in ").takeIf { it != ringing.caller }
@@ -185,26 +203,16 @@ fun IncomingCall(ringing: Ringing, calls: Calls, there: Boolean, onAnswer: (Bool
             Text(what, color = Shade.dim, style = look(16.0), textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
-    val line: @Composable (Modifier) -> Unit = { modifier ->
-        CallLine(
-            calls.tether, remember(ringing.callId) { callLine() },
-            listOf(
-                CallMate("caller", ringing.name, hue, ringing.callerUserId.ifEmpty { null }),
-                CallMate("you", "You", LocalMine.current, me?.userId, me?.username ?: "You", you = true, away = true),
-            ),
-            modifier, named = false, rings = "caller",
-        )
-    }
     val buttons: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier, Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             if (ringing.video) QuietButton("Answer Without Camera") { onAnswer(false) }
             Row(Modifier.widthIn(max = 460.dp).fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
-                AnswerButton("Decline", Sign.PhoneOff, Shade.leave) { calls.decline() }
+                AnswerButton("Decline", Sign.PhoneOff, Shade.leave, onDecline)
                 AnswerButton("Answer", if (ringing.video) Sign.Video else Sign.Phone, Shade.good) { onAnswer(ringing.video) }
             }
         }
     }
-    val whole = Modifier.fillMaxSize().safeDrawingPadding()
+    val whole = modifier.fillMaxSize().safeDrawingPadding()
     if (sideways()) {
         Row(whole.padding(horizontal = 24.dp, vertical = 16.dp), Arrangement.spacedBy(24.dp), Alignment.CenterVertically) {
             line(Modifier.weight(1f).fillMaxHeight())
@@ -219,6 +227,21 @@ fun IncomingCall(ringing: Ringing, calls: Calls, there: Boolean, onAnswer: (Bool
             line(Modifier.weight(1f).fillMaxWidth())
             buttons(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 26.dp))
         }
+    }
+}
+
+/** What was said while it rang, and what there was to do, on its way out. A second tap on "Answer" isn't one on "Leave", which is there now. */
+@Composable
+private fun Rang(ringing: Ringing) {
+    var over by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(600)
+        over = true
+    }
+    if (over) return
+    val there = remember { MutableTransitionState(true) }.apply { targetState = false }
+    Box(Modifier.fillMaxSize().then(passed)) {
+        AnimatedVisibility(there, enter = EnterTransition.None, exit = fadeOut(tween(150))) { Rings(ringing, {}, {}) { Box(it) } }
     }
 }
 
@@ -322,12 +345,13 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
     }
     val turn = { calls.switchCamera() }.takeIf { camera && twoCameras }
     // Whoever it rings for pulls at the line. In a group, that's only once somebody is rung.
-    val waited = mates.firstOrNull { it.away && (call.dm || away.any(Away::rings)) }?.id
+    val waited = mates.firstOrNull { it.away && !it.you && (call.dm || away.any(Away::rings)) }?.id
     // Back goes to the chat; the call carries on.
     BackHandler(there) { if (full != null || large != null) show(null) else onHide() }
     val ground by animateColorAsState(if (full != null) Color.Black else Shade.ground, tween(250), label = "ground")
     val still = Looks.still
     LaunchedEffect(page.screen, still) { if (!still) page.screen.move() }
+    val rang = remember(page) { page.rang }
     OverEverything("Call", { ground }) {
         val buttons: @Composable (Boolean) -> Unit = { captions ->
             UpTo(1.35f) {
@@ -341,6 +365,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
         Around(
             // A shared screen on the whole display has its own ones.
             quiet || full != null,
+            rang,
             head = {
                 // While there's nothing to see of anybody else, their name is with their face.
                 val waits = pictures && cameras.shapes.keys.none { it != mates.last().id }
@@ -349,7 +374,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                 Head(call, onHide, onMessage, over = pictures, titled = !waits, turns, belling, { belling = true }.takeIf { !rows && away.isNotEmpty() })
             },
             notes = {
-                AnimatedVisibility(full == null, enter = fadeIn(tween(200)), exit = fadeOut(tween(120))) { Notes(call, calls, tiles, pictures) }
+                AnimatedVisibility(full == null, enter = fadeIn(tween(200)), exit = fadeOut(tween(120))) { Notes(call, calls, tiles, pictures, yours != null) }
             },
             buttons = {
                 Column {
@@ -446,6 +471,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                 }
             }
         }
+        if (rang) call.rang?.let { Rang(it) }
         setting?.let { now ->
             val tile = tiles.firstOrNull { it.key == now.key }
             // They've left, or don't share their screen any more.
@@ -474,11 +500,13 @@ private data class Scene(
 /**
  * The head, the notes and the buttons, and everybody behind them, who are
  * told how far those reach from the upper edge of the display and from the
- * lower one. The head and the buttons are gone while it's [quiet].
+ * lower one. The head and the buttons are gone while it's [quiet]. At first
+ * they're just there, unless they're to [come].
  */
 @Composable
 private fun Around(
     quiet: Boolean,
+    come: Boolean,
     head: @Composable () -> Unit,
     notes: @Composable () -> Unit,
     buttons: @Composable () -> Unit,
@@ -488,19 +516,13 @@ private fun Around(
     val gone by animateFloatAsState(if (quiet) 1f else 0f, tween(300), label = "gone")
     // How high it was when it was last there.
     val before = remember { intArrayOf(0) }
-    val comes = fadeIn(tween(250))
-    val goes = fadeOut(tween(250))
     SubcomposeLayout(Modifier.fillMaxSize()) { room ->
         val loose = room.copy(minWidth = 0, minHeight = 0)
         fun part(at: Int, what: @Composable () -> Unit) = subcompose(at, what).map { it.measure(loose) }
         fun List<Placeable>.high() = maxOfOrNull { it.height } ?: 0
-        val top = part(0) {
-            AnimatedVisibility(!quiet, enter = comes + slideInVertically(tween(300)) { -14.dp.roundToPx() }, exit = goes + slideOutVertically(tween(300)) { -14.dp.roundToPx() }) { head() }
-        }
+        val top = part(0) { Gliding(!quiet, come, (-14).dp, head) }
         val between = part(1, notes)
-        val bottom = part(2) {
-            AnimatedVisibility(!quiet, enter = comes + slideInVertically(tween(300)) { 18.dp.roundToPx() }, exit = goes + slideOutVertically(tween(300)) { 18.dp.roundToPx() }) { buttons() }
-        }
+        val bottom = part(2) { Gliding(!quiet, come, 18.dp, buttons) }
         if (!quiet) before[0] = top.high()
         val clear = edge.getTop(this)
         val above = (if (quiet) clear else top.high()) + between.high()
@@ -512,6 +534,15 @@ private fun Around(
             bottom.forEach { it.place(0, room.maxHeight - it.height) }
         }
     }
+}
+
+/** It fades on the way from that far beside its place, and back there. At first it's just there, unless it's to [come]. */
+@Composable
+private fun Gliding(there: Boolean, come: Boolean, beside: Dp, what: @Composable () -> Unit) {
+    val shown = remember { MutableTransitionState(there && !come) }.apply { targetState = there }
+    val far = with(LocalDensity.current) { beside.roundToPx() }
+    val enter = fadeIn(tween(250)) + slideInVertically(tween(300)) { far }
+    AnimatedVisibility(shown, enter = enter, exit = fadeOut(tween(250)) + slideOutVertically(tween(300)) { far }) { what() }
 }
 
 /** It takes room only as long as it's [there]. While it still goes, it's above whatever is there now. */
@@ -608,7 +639,11 @@ private fun HeadButton(title: String, sign: Sign, over: Boolean, lit: Color? = n
 
 /** What's worth knowing right now, and isn't said beside anybody's name. */
 @Composable
-private fun Notes(call: Call, calls: Calls, tiles: List<Tile>, pictures: Boolean) {
+private fun Notes(
+    call: Call, calls: Calls, tiles: List<Tile>, pictures: Boolean,
+    /** You see yourself: your name isn't there. */
+    yours: Boolean,
+) {
     val status by call.status.collectAsStateWithLifecycle()
     val tooSlow by call.tooSlow.collectAsStateWithLifecycle()
     val microphone by call.microphone.collectAsStateWithLifecycle()
@@ -621,7 +656,8 @@ private fun Notes(call: Call, calls: Calls, tiles: List<Tile>, pictures: Boolean
         Alignment.CenterHorizontally,
     ) {
         val line = when {
-            // Beside whom it's about, while nobody else is there.
+            // Beside whom it's about: you, on your way there, and then whoever isn't there yet.
+            status == JOINING -> JOINING.takeIf { yours }
             status != null -> status.takeIf { tiles.any { !it.local } }
             tooSlow -> "Your connection is too slow for video right now"
             tiles.any { it.local && it.trouble != null } -> "Your connection is weak"
@@ -643,7 +679,8 @@ private fun Notes(call: Call, calls: Calls, tiles: List<Tile>, pictures: Boolean
 private fun ColumnScope.Told(text: String?, colour: Color, action: String? = null, onAction: () -> Unit = {}) {
     val last = remember { arrayOf("") }
     if (text != null) last[0] = text
-    AnimatedVisibility(text != null, enter = fadeIn(tween(200)), exit = fadeOut(tween(120))) { Note(last[0], colour, action, onAction) }
+    val there = remember { MutableTransitionState(false) }.apply { targetState = text != null }
+    AnimatedVisibility(there, enter = fadeIn(tween(200)), exit = fadeOut(tween(120))) { Note(last[0], colour, action, onAction) }
 }
 
 @Composable
@@ -687,7 +724,7 @@ private fun Buttons(call: Call, calls: Calls, captions: Boolean, over: Boolean, 
             val now = output
             if (now != null && outputs.any { it.isHeadset }) {
                 CallButton("Sound on: ${now.called}", now.sign, captions, over, "Audio", onClick = onOutputs)
-            } else if (outputs.size != 1) { // A tablet has nothing but its speakers.
+            } else if (outputs.size > 1 || outputs.isEmpty() && calls.earpiece) { // A tablet has nothing but its speakers.
                 CallButton(
                     if (speaker) "Use Earpiece" else "Use Speaker", if (speaker) Sign.Volume2 else Sign.Volume1, captions, over, "Speaker", speaker,
                 ) { calls.setSpeaker(!speaker) }

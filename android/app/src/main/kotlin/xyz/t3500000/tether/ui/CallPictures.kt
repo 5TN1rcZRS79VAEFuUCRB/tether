@@ -161,8 +161,8 @@ internal class Eyes {
     /** Since when somebody else has been there. */
     private var company: Long? = null
 
-    /** The pictures had the display until now. */
-    private var had = true
+    /** The pictures had the display until now. Not at first: somebody may be there already, on the line. */
+    private var had = false
 
     /** With [lost], the connection is being got back: their videos are gone with the old one, but not they. */
     fun look(all: List<Eye>, you: Eye, lost: Boolean, now: Long): Cameras {
@@ -224,7 +224,7 @@ internal fun rememberCameras(call: Call, page: CallPage, mates: List<CallMate>, 
                     }
                 }
             }
-            Eyes.Eye(mate.id, shape.takeIf { on }, on, mate.tile != null)
+            Eyes.Eye(mate.id, shape.takeIf { on }, on, !mate.away)
         }
     }
     var again by remember(call) { mutableIntStateOf(0) }
@@ -268,6 +268,9 @@ internal class CallPage {
     /** Whom you're calling, while you see yourself. */
     var called: Pair<String, Spot>? = null
 
+    /** It rang on it until now: what wasn't there then comes little by little. */
+    var rang = false
+
     /** How they were shown until now. None: the page wasn't there. */
     private var shown: Way? = null
 
@@ -302,6 +305,7 @@ internal class CallPage {
     fun gone() {
         shown = null
         called = null
+        rang = false
         screen.comes(null)
     }
 }
@@ -315,6 +319,8 @@ internal data class Shows(private val page: CallPage, private val way: Way, val 
     fun taken(id: String) = goes && id in others
 
     fun last(id: String) = page.lasts[id]
+
+    val rang get() = page.rang
 
     /** Where that is on the page, in pixels. */
     fun onPage(what: LayoutCoordinates): Offset? = page.all?.takeIf { it.isAttached }?.localPositionOf(what, Offset.Zero)

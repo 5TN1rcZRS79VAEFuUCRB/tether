@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import xyz.t3500000.tether.calls.toAskForCall
 import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.ui.App
 import xyz.t3500000.tether.ui.Today
@@ -120,9 +121,11 @@ class MainActivity : ComponentActivity() {
             Notifications.ACTION_ANSWER -> {
                 val call = intent.getStringExtra(Notifications.EXTRA_CALL) ?: return
                 conversation ?: return
+                val video = intent.getBooleanExtra(Notifications.EXTRA_VIDEO, false)
                 tether.calls.answering()
-                tether.answerRequest.value =
-                    Tether.Answer(conversation, call, intent.getBooleanExtra(Notifications.EXTRA_VIDEO, false))
+                // With nothing to wait for, the call is there as Tether opens.
+                if (tether.client.value != null && toAskForCall(video).isEmpty()) tether.calls.join(conversation, call, video)
+                else tether.answerRequest.value = Tether.Answer(conversation, call, video)
             }
         }
     }

@@ -2,6 +2,7 @@ package xyz.t3500000.tether.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -52,6 +53,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -74,6 +76,7 @@ import kotlinx.coroutines.delay
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
+import xyz.t3500000.tether.calls.JOINING
 import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.Tile
 import xyz.t3500000.tether.calls.Volumes
@@ -137,22 +140,32 @@ internal fun matesOf(call: Call, calls: Calls): List<CallMate> {
     val deafened by Volumes.deafened.collectAsStateWithLifecycle()
     val me by calls.tether.me.collectAsStateWithLifecycle()
     val chat = remember(call) { calls.pictureId(call) }
-    val people = tiles.filter { !it.screen }
+    val own = tiles.firstOrNull { it.local && !it.screen }
+    // It's you who isn't there yet, and not whoever is in it already.
+    val joins = status == JOINING
+    return othersOf(call, tiles, status, chat) + CallMate(
+        "you", "You", LocalMine.current, me?.userId, me?.username ?: "You", own, you = true, away = joins, muted = !microphone,
+        deafened = deafened, sharing = tiles.any { it.screen && it.identity == own?.identity }, said = status.takeIf { joins },
+    )
+}
+
+/** Whoever is in the call, or is known to be before you are. With nobody there it's whom you're waiting for, on dots. */
+internal fun othersOf(call: Call, tiles: List<Tile>, status: String?, chat: String?, hue: (String) -> Hue = Hues::of): List<CallMate> {
     val sharing = tiles.filter { it.screen }.map { it.identity }.toSet()
     val ids = mutableSetOf<String>()
-    val others = people.filter { !it.local }.map { tile ->
+    val there = tiles.filter { !it.local && !it.screen }.map { tile ->
         CallMate(
             // The same as before they were there. Somebody can be in it with two devices.
             if (ids.add(tile.userId)) tile.userId else tile.identity,
-            tile.name, Hues.of(tile.name), tile.userId, tile = tile, muted = tile.muted, sharing = tile.identity in sharing,
+            tile.name, hue(tile.name), tile.userId, tile = tile, muted = tile.muted, sharing = tile.identity in sharing,
             said = if (tile.undecryptable) "Can't decrypt" else tile.trouble,
         )
-    }.ifEmpty { listOf(CallMate(chat ?: call.conversationId, call.title, Hues.of(call.title), chat, away = true, pale = call.dm, said = status)) }
-    val own = people.firstOrNull { it.local }
-    return others + CallMate(
-        "you", "You", LocalMine.current, me?.userId, me?.username ?: "You", own, you = true, muted = !microphone, deafened = deafened,
-        sharing = own?.identity in sharing,
-    )
+    }
+    val joins = status == JOINING
+    return there.ifEmpty { if (joins) call.company.map { CallMate(it.userId, it.username, hue(it.username), it.userId) } else there }.ifEmpty {
+        val said = status.takeIf { !joins }
+        listOf(CallMate(chat ?: call.conversationId, call.title, hue(call.title), chat, away = true, pale = call.dm, said = said))
+    }
 }
 
 /** A line for people in a call, as it moves from now on. */
@@ -215,7 +228,7 @@ internal fun CallLine(
     /** With their names. */
     named: Boolean = true,
     /** Who's pulled at again and again: it rings, there or here. */
-    rings: String? = mates.firstOrNull { it.away }?.id,
+    rings: String? = null,
     /** How loud somebody is just now. */
     loudness: (Tile) -> Float = { 0f },
     /** Set how loud somebody is, beside where they are on the screen. */
@@ -228,6 +241,7 @@ internal fun CallLine(
     val line = motion.line
     val brush = remember(line) { LineBrush(line) }
     val still = Looks.still
+    val window = LocalWindowInfo.current.containerSize.width
     val goes = shows?.goes == true
     Voices(motion, mates, loudness, line::setLoud)
     LaunchedEffect(motion, rings, still) {
@@ -262,7 +276,7 @@ internal fun CallLine(
                 if (!goes) {
                     val from = shows?.takesOver().orEmpty()
                     val before = line.knots.associate { it.who.id to it.who.away }
-                    val turned = before.isNotEmpty() && size.width != line.size.width
+                    val turned = motion.turned(window) && before.isNotEmpty()
                     line.set(size, tied.zip(seats), calm = still, from = from, turned = turned)
                     // Somebody has just come.
                     if (before.isNotEmpty()) for (one in tied) if (!one.away && before[one.id] != false) line.pluck(one.id, 330f)
@@ -297,7 +311,7 @@ internal fun CallLine(
             if (named) {
                 for (one in placed + left) {
                     val mate = one.mate
-                    if (strip || !mate.you || mine == null) key(mate.id) { Named(motion, one, small = strip) }
+                    if (strip || !mate.you || mine == null) key(mate.id) { Named(motion, one, small = strip, comes = shows?.rang == true) }
                 }
             }
         }
@@ -488,16 +502,18 @@ private fun Modifier.pulled(id: String, motion: Motion) = pointerInput(id, motio
     }
 }
 
-/** Their name beside their picture, wherever that goes. */
+/** Their name beside their picture, wherever that goes. At first it's just there, unless it [comes]. */
 @Composable
-private fun Named(motion: Motion, one: Placed, small: Boolean) {
+private fun Named(motion: Motion, one: Placed, small: Boolean, comes: Boolean) {
     val (mate, seat, most) = one
     // Room for a few lines.
     val high = 90f
     val gap = if (small) 5f else 9f
     // From one side to the other it doesn't jump.
     for (above in listOf(true, false)) key(above) {
-        AnimatedVisibility(one.above == above, Modifier.fillMaxSize(), enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
+        val there = one.above == above
+        val shown = remember { MutableTransitionState(there && !comes) }.apply { targetState = there }
+        AnimatedVisibility(shown, Modifier.fillMaxSize(), enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             val top = if (above) seat.at.y - seat.high / 2 - gap - high else seat.at.y + seat.high / 2 + gap
             // What fades is cut off at its edges: so those are the edges of all of it.
             Box(Modifier.fillMaxSize()) {

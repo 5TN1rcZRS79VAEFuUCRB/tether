@@ -12,6 +12,7 @@ import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
+import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.look.Heard
 
 /** One square in the call: a person, or the screen they're sharing. */
@@ -52,6 +53,8 @@ class Call(
     val title: String,
     val dm: Boolean,
     val video: Boolean,
+    /** It rang here until it was answered. */
+    val rang: Ringing? = null,
 ) {
     @Volatile
     var callId: String? = null
@@ -61,6 +64,8 @@ class Call(
     var incoming: Incoming? = null
     /** Joined someone else's call, rather than started one. */
     var joined = false
+    /** Who's in that one already, as far as it's known before this phone is. */
+    var company = emptyList<Person>()
     /** This phone is the one that started it, not finding one going on. */
     var started = false
     /** Those of the group who aren't in it. Null in one between two. */
@@ -225,6 +230,13 @@ class Call(
         val participant = room?.getParticipantByIdentity(Participant.Identity(tile.identity)) ?: return 0f
         return Heard.said(participant.audioLevel)
     }
+}
+
+/** Who of a group's [members] is in its call already: those who are [known] to be, and whoever [rang] from there. */
+internal fun whoIsThere(members: List<Person>, known: List<Person>, rang: String?): List<Person> {
+    // You may be in it as well, with another device.
+    val there = known.filter { one -> members.any { it.userId == one.userId } }
+    return if (there.any { it.userId == rang }) there else members.filter { it.userId == rang } + there
 }
 
 /** What goes out from this phone. */

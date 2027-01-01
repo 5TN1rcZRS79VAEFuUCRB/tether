@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
@@ -95,6 +96,9 @@ private const val JOIN_SECONDS = 20L
 /** Between muting and switching the microphone off. */
 private const val FADES_OUT_MILLISECONDS = 200L
 private const val WAITING = "Waiting for others…"
+
+/** On the way into a call that others are in. */
+internal const val JOINING = "Joining…"
 private const val SHARE_LOST = "Screen sharing stopped: the call's connection was lost."
 /** The notification Android shows while the screen is shared. */
 private const val SCREEN_NOTIFICATION = 2
@@ -105,6 +109,13 @@ fun clock(milliseconds: Long): String {
     val (hours, minutes) = seconds / 3600 to seconds / 60 % 60
     return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds % 60) else "%d:%02d".format(minutes, seconds % 60)
 }
+
+/** What Android has to be asked for before a call. Whatever it says, the call goes ahead: you can listen and watch without a microphone. */
+internal fun Context.toAskForCall(video: Boolean): List<String> = buildList {
+    add(Manifest.permission.RECORD_AUDIO)
+    if (video) add(Manifest.permission.CAMERA)
+    if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+}.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
 
 private val HEADSETS = listOf(AudioDevice.BluetoothHeadset::class.java, AudioDevice.WiredHeadset::class.java)
 
@@ -173,8 +184,9 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     fun start(conversationId: String, video: Boolean) = open(conversationId, null, video)
 
     fun join(conversationId: String, callId: String, video: Boolean) {
-        if (ringingState.value?.callId == callId) stopRinging()
-        open(conversationId, callId, video)
+        val rang = ringingState.value?.takeIf { it.callId == callId }
+        if (rang != null) stopRinging()
+        open(conversationId, callId, video, rang)
     }
 
     /**
@@ -192,7 +204,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
     fun answer(video: Boolean = ringingState.value?.video == true) {
         val ringing = ringingState.value ?: return
         stopRinging()
-        open(ringing.conversationId, ringing.callId, video)
+        open(ringing.conversationId, ringing.callId, video, ringing)
         // There's something to look at, camera or not: not one for the ear.
         if (ringing.video) activeState.value?.speaker?.value = true
     }
@@ -210,16 +222,20 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             .onFailure { Log.w("Tether", "couldn't decline the call", it) }
     }
 
-    private fun open(conversationId: String, callId: String?, video: Boolean) {
+    private fun open(conversationId: String, callId: String?, video: Boolean, rang: Ringing? = null) {
         if (activeState.value != null) return
         val client = client ?: return
         val conversation = runCatching { client.conversation(conversationId) }.getOrNull() ?: return
-        val call = Call(conversationId, conversation.title, conversation.kind == ConversationKind.DM, video)
+        val call = Call(conversationId, conversation.title, conversation.kind == ConversationKind.DM, video, rang)
         call.callId = callId
-        call.joined = callId != null
+        if (callId != null) {
+            call.joined = true
+            val known = conversation.ongoingCall?.takeIf { it.callId == callId }?.people.orEmpty()
+            call.company = if (call.dm) conversation.members else whoIsThere(conversation.members, known, rang?.callerUserId)
+        }
         call.camera.value = video && granted(Manifest.permission.CAMERA)
         call.status.value = when {
-            callId != null -> "Joining…"
+            callId != null -> JOINING
             call.dm -> "Calling…"
             else -> WAITING
         }
@@ -921,6 +937,12 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             if (call.chosen != null && call.chosen !in HEADSETS) call.chosen = device
         }
         applySpeaker(call)
+    }
+
+    /** There's one to choose besides the speaker. A call only finds out once it gets to the phone's sound, in the same way as here. */
+    val earpiece by lazy {
+        if (Build.VERSION.SDK_INT < 31) app.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+        else app.getSystemService(AudioManager::class.java).availableCommunicationDevices.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
     }
 
     /**

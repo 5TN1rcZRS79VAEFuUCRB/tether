@@ -23,6 +23,21 @@ class AwayTest {
         assertTrue(away("jonas", "mira", "theo").isEmpty())
     }
 
+    /** In one that's joined or answered, before it says itself who's there. */
+    @Test
+    fun whoeverRangIsInIt() {
+        val group = listOf(person("jonas"), person("mira"), person("theo"))
+        fun there(vararg known: String, rang: String? = null) = whoIsThere(group, known.map(::person), rang?.let { "id-$it" }).map { it.username }
+        assertEquals(listOf("mira", "theo"), there("mira", "theo"))
+        // Not everybody has got round to telling the server.
+        assertEquals(listOf("mira"), there(rang = "mira"))
+        assertEquals(listOf("mira", "theo"), there("theo", rang = "mira"))
+        assertEquals(listOf("theo", "mira"), there("theo", "mira", rang = "mira"))
+        // You, with another device; and somebody who isn't in the group any more.
+        assertEquals(listOf("mira"), there("alice", "mira"))
+        assertEquals(emptyList<String>(), there(rang = "robin"))
+    }
+
     @Test
     fun itSaysWhatCameOfIt() {
         fun said(state: Rings) = Away("1", "mira", state).let { it.news to it.says }
