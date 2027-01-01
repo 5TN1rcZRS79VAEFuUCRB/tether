@@ -34,6 +34,8 @@ struct Eyes {
     private var dark: [String: Double] = [:]
     /// Since when somebody else has been there.
     private var company: Double?
+    /// The pictures had the display until now.
+    private var had = true
 
     /// With `lost`, the connection is being got back: their videos are gone with the old one, but not they.
     mutating func look(_ others: [Eye], you: Eye, lost: Bool, now: Double) -> Cameras {
@@ -54,12 +56,14 @@ struct Eyes {
                 shapes[eye.id] = Self.upright
             }
         }
-        let soon = company.map { $0 + Self.comes }.flatMap { now < $0 ? $0 : nil }
+        // You go on seeing yourself for that long, if you did. Who's on the line stays there until there's something to see.
+        let soon = company.map { $0 + Self.comes }.flatMap { had && now < $0 ? $0 : nil }
         let coming = dark.filter { shapes[$0.key] == nil }
         let seen = others.contains { shapes[$0.id] != nil }
         let yours = shapes[you.id] != nil
+        had = seen || yours && (company == nil || soon != nil || had && others.contains { coming[$0.id] != nil })
         return Cameras(
-            shapes: shapes, pictures: seen || yours && (company == nil || soon != nil || others.contains { coming[$0.id] != nil }),
+            shapes: shapes, pictures: had,
             until: [yours && !seen ? soon : nil, coming.values.min().map { $0 + Self.dark }].compactMap { $0 }.min()
         )
     }

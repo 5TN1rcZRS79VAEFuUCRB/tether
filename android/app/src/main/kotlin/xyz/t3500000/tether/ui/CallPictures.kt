@@ -148,6 +148,9 @@ internal class Eyes {
     /** Since when somebody else has been there. */
     private var company: Long? = null
 
+    /** The pictures had the display until now. */
+    private var had = true
+
     /** With [lost], the connection is being got back: their videos are gone with the old one, but not they. */
     fun look(all: List<Eye>, you: Eye, lost: Boolean, now: Long): Cameras {
         val others = all.filter(Eye::there)
@@ -163,13 +166,14 @@ internal class Eyes {
             shape?.let { eye.id to it }
         }.toMap()
         // Whoever has just come may have a camera on as well: that takes a moment longer, and its first picture another one.
-        val soon = company?.let { it + COMES }?.takeIf { now < it }
+        // For that long you go on seeing yourself, if you did. Who's on the line stays there until there's something to see.
+        val soon = company?.let { it + COMES }?.takeIf { had && now < it }
         val coming = dark.filterKeys { it !in shapes }
         val seen = others.any { it.id in shapes }
         val yours = you.id in shapes
+        had = seen || yours && (company == null || soon != null || had && others.any { it.id in coming })
         return Cameras(
-            shapes, seen || yours && (company == null || soon != null || others.any { it.id in coming }),
-            listOfNotNull(soon.takeIf { yours && !seen }, coming.values.minOrNull()?.plus(DARK)).minOrNull(),
+            shapes, had, listOfNotNull(soon.takeIf { yours && !seen }, coming.values.minOrNull()?.plus(DARK)).minOrNull(),
         )
     }
 

@@ -81,6 +81,43 @@ final class CamerasTests: XCTestCase {
         XCTAssertEqual(Set(look(9.5, dark("bob"), off("kim")).shapes.keys), ["you"])
     }
 
+    /// Who's on the line with everybody doesn't see only themselves for a moment before it's both of them.
+    func testFromTheLineItGoesToThePicturesOnceThereAreOnes() {
+        _ = look(0)
+        _ = look(1, off("bob"))
+        XCTAssertFalse(look(3, off("bob")).pictures)
+        let soon = look(5, dark("bob"))
+        XCTAssertFalse(soon.pictures)
+        XCTAssertEqual(soon.until, 8, "it looks again once that takes too long")
+        XCTAssert(look(5.5, on("bob", 1.7)).pictures)
+        // Theirs goes off. Now somebody new comes, and turns theirs on.
+        XCTAssertFalse(look(9, off("bob")).pictures)
+        XCTAssertFalse(look(9.25, off("bob"), dark("kim")).pictures)
+        XCTAssert(look(9.5, off("bob"), on("kim", 1.7)).pictures)
+        // Without one, there's room for it at some time.
+        XCTAssertFalse(look(10, off("bob"), off("kim")).pictures)
+        XCTAssertFalse(look(10.25, dark("bob"), off("kim")).pictures)
+        XCTAssert(look(13.25, dark("bob"), off("kim")).pictures)
+    }
+
+    /// Turning your camera on a moment after somebody came.
+    func testYourOwnCameraStaysOnTheLineToo() {
+        XCTAssertFalse(look(0, you: off("you")).pictures)
+        XCTAssertFalse(look(1, off("bob"), you: off("you")).pictures)
+        let yours = look(1.5, off("bob"))
+        XCTAssertFalse(yours.pictures)
+        XCTAssertNil(yours.until)
+        XCTAssertFalse(look(1.75, dark("bob")).pictures)
+        // Alone again, you see yourself.
+        XCTAssert(look(2).pictures)
+    }
+
+    /// Whoever answers may find them there already, with a camera that's only about to come.
+    func testAtFirstYouSeeYourself() {
+        XCTAssert(look(0, dark("bob")).pictures)
+        XCTAssert(look(2.5, dark("bob")).pictures)
+    }
+
     /// Without a camera of your own there's no page of pictures until there's one of somebody else.
     func testNothingIsShownOfACameraThatIsOnlyAboutToCome() {
         _ = look(0, you: off("you"))

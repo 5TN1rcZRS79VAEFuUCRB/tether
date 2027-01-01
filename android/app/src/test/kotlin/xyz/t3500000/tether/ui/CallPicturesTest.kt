@@ -115,6 +115,48 @@ class CallPicturesTest {
         assertEquals(setOf("you"), look(9500, dark("bob"), off("kim")).shapes.keys)
     }
 
+    /** Who's on the line with everybody doesn't see only themselves for a moment before it's both of them. */
+    @Test
+    fun fromTheLineItGoesToThePicturesOnceThereAreOnes() {
+        look(0)
+        look(1000, off("bob"))
+        assertFalse(look(3000, off("bob")).pictures)
+        look(5000, dark("bob")).let {
+            assertFalse(it.pictures)
+            assertEquals("it looks again once that takes too long", 8000L, it.until)
+        }
+        assertTrue(look(5600, Eyes.Eye("bob", 1.7f)).pictures)
+        // Theirs goes off. Now somebody new comes, and turns theirs on.
+        assertFalse(look(9000, off("bob")).pictures)
+        assertFalse(look(9100, off("bob"), dark("kim")).pictures)
+        assertTrue(look(9500, off("bob"), Eyes.Eye("kim", 1.7f)).pictures)
+        // Without one, there's room for it at some time.
+        assertFalse(look(10_000, off("bob"), off("kim")).pictures)
+        assertFalse(look(10_100, dark("bob"), off("kim")).pictures)
+        assertTrue(look(13_100, dark("bob"), off("kim")).pictures)
+    }
+
+    /** Turning your camera on a moment after somebody came. */
+    @Test
+    fun yourOwnCameraStaysOnTheLineToo() {
+        assertFalse(look(0, you = off("you")).pictures)
+        assertFalse(look(1000, off("bob"), you = off("you")).pictures)
+        look(1500, off("bob")).let {
+            assertFalse(it.pictures)
+            assertNull(it.until)
+        }
+        assertFalse(look(1600, dark("bob")).pictures)
+        // Alone again, you see yourself.
+        assertTrue(look(2000).pictures)
+    }
+
+    /** Whoever answers may find them there already, with a camera that's only about to come. */
+    @Test
+    fun atFirstYouSeeYourself() {
+        assertTrue(look(0, dark("bob")).pictures)
+        assertTrue(look(2500, dark("bob")).pictures)
+    }
+
     /** Without a camera of your own there's no page of pictures until there's one of somebody else. */
     @Test
     fun nothingIsShownOfACameraThatIsOnlyAboutToCome() {
