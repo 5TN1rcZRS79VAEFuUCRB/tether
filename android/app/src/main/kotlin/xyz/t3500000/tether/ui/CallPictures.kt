@@ -442,7 +442,7 @@ internal fun CallPictures(
                 }
                 if (shared != null) {
                     val kind = places.screen?.kind ?: PaneKind.FILLING
-                    Shared(room, stage, shared, kind, sharedShape, below, quiet, shows.taken(SCREEN), actions) {
+                    Shared(room, stage, shared, kind, sharedShape, above, below, quiet, shows.taken(SCREEN), actions) {
                         tapped(SCREEN) { actions.onLarge(shared) }
                     }
                 }
@@ -454,7 +454,7 @@ internal fun CallPictures(
                     key(mate.id) {
                         val place = places.people[at]
                         val enlarge = { actions.onLarge(mate.tile.takeIf { place.kind != PaneKind.WHOLE }) }.takeIf { choice }
-                        val sounds = if (quiet) emptyList() else mate.tile?.let(actions.sounds).orEmpty()
+                        val sounds = if (quiet || place.buried(size, display)) emptyList() else mate.tile?.let(actions.sounds).orEmpty()
                         Name(stage, mate, place, quiet, nameless && !choice, corner, size, display, enlarge, sounds.isNotEmpty())
                         TheirVolume(stage, mate.id, place.kind, sounds, corner, size, display, actions.onVolume)
                     }
@@ -485,6 +485,18 @@ private fun depth(kind: PaneKind, yours: Boolean) = when (kind) {
     PaneKind.WHOLE -> 0f
     PaneKind.FILLING -> 1f
     else -> if (yours) 5f else 4f
+}
+
+/** All of it is under the buttons: as long as those are there, there's no room on it for anything else. */
+private fun CallPane.buried(size: Size, display: CallDisplay) = kind == PaneKind.FILLING && y + 38 > size.height - display.foot
+
+/** Who's small, and mustn't be covered; whoever is round has their name under them. */
+private fun Stage.whoIsSmall() = panes.mapNotNull {
+    when (it.kind) {
+        PaneKind.SMALL -> it.home
+        PaneKind.ROUND -> it.home.copy(bottom = it.home.bottom + 25)
+        else -> null
+    }
 }
 
 /** Where it is on the stage just now. */
@@ -775,7 +787,7 @@ private fun Name(
     val tiny = round || room < 100
     val names = !quiet && !nameless
     val sign = if (mate.deafened) Sign.HeadphoneOff else if (mate.muted) Sign.MicOff else null
-    val shown = names || sign != null || mate.said != null
+    val shown = (names || sign != null || mate.said != null) && !pane.buried(size, display)
     val now = NameWords(names, names && mate.sharing && !tiny, sign, mate.said, names && onLarge != null && !tiny)
     // It goes as it was.
     val last = remember { arrayOf(now) }
@@ -809,8 +821,7 @@ private fun Name(
                         val left = max(place.left, display.left.toFloat()) + edge
                         val end = min(place.bottom, low) - edge
                         // Nobody who's small down there is covered.
-                        val covered = stage.panes.filter { it.kind == PaneKind.ROUND || it.kind == PaneKind.SMALL }.map { it.home }
-                            .filter { left + wide > it.left - 8 && left < it.right + 8 && end - high < it.bottom + 25 }
+                        val covered = stage.whoIsSmall().filter { left + wide > it.left - 8 && left < it.right + 8 && end - high < it.bottom }
                         Offset(left, max(min(end, covered.minOfOrNull { it.top - 8 } ?: end) - high, place.top + 6))
                     }
                 }
@@ -863,6 +874,20 @@ internal fun volumeAt(place: Rect, head: Float, left: Float, small: List<Rect>):
     return Offset(if (free(right) || !free(across)) right else across, top)
 }
 
+/**
+ * Where the buttons of that [size] go on a shared screen that's there: into its lower right corner, as far as that's to be seen between
+ * [head] and [low]. Nobody who's [small] is covered: then they're beside them, or above them.
+ */
+internal fun buttonsAt(place: Rect, size: Size, head: Float, low: Float, small: List<Rect>): Offset {
+    val edge = 8f
+    val corner = Offset(place.right - edge - size.width, min(place.bottom, low) - edge - size.height)
+    fun near(at: Offset) = Rect(at, size).inflate(edge - 1).let { all -> small.filter { it.overlaps(all) } }
+    val there = near(corner).ifEmpty { return corner }
+    val beside = corner.copy(x = there.minOf { it.left } - edge - size.width)
+    val above = corner.copy(y = there.minOf { it.top } - edge - size.height)
+    return listOf(beside, above).firstOrNull { it.x >= place.left + edge && it.y >= max(place.top, head) && near(it).isEmpty() } ?: corner
+}
+
 /** How loud somebody is, on their picture. A finger that stays there does the same, but nobody knows. */
 @Composable
 private fun TheirVolume(
@@ -885,8 +910,7 @@ private fun TheirVolume(
                     val x = if (corner.right && !corner.low) 14 + display.left.toFloat() else size.width - display.right.toFloat() - 14 - VOLUME
                     Offset(x - room, display.head.toFloat() - room)
                 } else {
-                    val small = stage.panes.filter { it.kind == PaneKind.ROUND || it.kind == PaneKind.SMALL }.map { it.home }
-                    volumeAt(place, display.head.toFloat(), display.left.toFloat(), small)
+                    volumeAt(place, display.head.toFloat(), display.left.toFloat(), stage.whoIsSmall())
                 }
                 button.place((at.x * density).roundToInt(), (at.y * density).roundToInt())
             }
@@ -905,7 +929,7 @@ private val tinyName = look(12.0, FontWeight.SemiBold)
 /** What somebody shares, among everybody's pictures; or small, beside somebody large. */
 @Composable
 private fun Shared(
-    room: Room?, stage: Stage, tile: Tile, kind: PaneKind, shape: Float, below: Dp, quiet: Boolean,
+    room: Room?, stage: Stage, tile: Tile, kind: PaneKind, shape: Float, above: Dp, below: Dp, quiet: Boolean,
     /** It's shown in another way already. */
     taken: Boolean,
     actions: PictureActions, onTap: () -> Unit,
@@ -942,18 +966,16 @@ private fun Shared(
         }
     }
     if (small) return
-    // Not under the buttons, however far the screen goes down.
     AnimatedVisibility(
         !quiet,
         Modifier.zIndex(7f).layout { measurable, all ->
             val buttons = measurable.measure(all.copy(minWidth = 0, minHeight = 0))
             layout(all.maxWidth, all.maxHeight) {
                 val place = stage.pane(SCREEN)?.place ?: return@layout
-                val edge = 8.dp.roundToPx()
-                buttons.place(
-                    (place.right * density).roundToInt() - edge - buttons.width,
-                    min((place.bottom * density).roundToInt(), all.maxHeight - below.roundToPx()) - edge - buttons.height,
+                val at = buttonsAt(
+                    place, Size(buttons.width / density, buttons.height / density), above.value, all.maxHeight / density - below.value, stage.whoIsSmall(),
                 )
+                buttons.place((at.x * density).roundToInt(), (at.y * density).roundToInt())
             }
         }.beside(stage),
         enter = fadeIn(tween(200)), exit = fadeOut(tween(200)),

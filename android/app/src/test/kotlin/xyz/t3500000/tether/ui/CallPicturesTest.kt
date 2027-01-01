@@ -292,6 +292,27 @@ class CallPicturesTest {
         assertEquals("there's no better place", Offset(350f, 110f), volumeAt(upper, 110f, 0f, both))
     }
 
+    /** A wide screen ends above everybody. A phone's goes down to where you are. */
+    @Test
+    fun theButtonsOfASharedScreenCoverNobody() {
+        val size = Size(88f, 40f)
+        val you = Rect(322f, 745f, 397f, 820f)
+        fun at(place: Rect, vararg small: Rect) = buttonsAt(place, size, head = 108f, low = 790f, small.toList())
+        assertEquals(Offset(304f, 230f), at(Rect(0f, 47f, 400f, 278f), you))
+        val phones = Rect(30f, 47f, 370f, 783f)
+        assertEquals("not as far down as the screen's corner", Offset(274f, 735f), at(phones))
+        assertEquals("it may go on under the buttons", Offset(274f, 742f), at(phones.copy(bottom = 860f)))
+        assertEquals("beside you", Offset(226f, 735f), at(phones, you))
+        // With everybody else on the line there's only room above them.
+        val kim = Rect(40f, 750f, 90f, 825f)
+        val sam = Rect(180f, 740f, 230f, 815f)
+        assertEquals(Offset(274f, 697f), at(phones, you, kim, sam))
+        // You're up there, on a wide one.
+        val high = Rect(300f, 118f, 386f, 247f)
+        assertEquals(Offset(204f, 230f), at(Rect(0f, 47f, 400f, 278f), high))
+        assertEquals("there's no better place", Offset(304f, 230f), at(Rect(0f, 47f, 400f, 278f), high, Rect(150f, 118f, 236f, 247f)))
+    }
+
     @Test
     fun aSecondTapSoonAfterIsOne() {
         val taps = Taps().apply { down = 1000 }
