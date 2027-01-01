@@ -73,6 +73,7 @@ import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.of
 import xyz.t3500000.tether.look.title
 
 // Whoever of a group isn't in its call: they were only told of it, and here they can be rung.
@@ -166,10 +167,10 @@ private fun DrawScope.dots(colour: Color, far: Float) {
 
 /** It rings where they are. [wave]: how far it has come, if it moves. */
 private fun DrawScope.rung(hue: Hue, wave: Float?) {
-    drawCircle(hue.line, RING * density, style = Stroke(3 * density))
+    drawCircle(hue.ring, RING * density, style = Stroke(3 * density))
     for (one in 0..1) {
         val far = if (wave == null) (one + 1) / 2.4f else (wave + one / 2f) % 1f
-        drawCircle(hue.line, (RING + WAVES * far) * density, alpha = 0.55f * (1 - far), style = Stroke(3 * density))
+        drawCircle(hue.ring, (RING + WAVES * far) * density, alpha = 0.55f * (1 - far), style = Stroke(3 * density))
     }
 }
 
@@ -201,9 +202,10 @@ private fun AwayLine(tether: Tether, who: Away, onRing: () -> Unit) {
         Arrangement.spacedBy(13.dp), Alignment.CenterVertically,
     ) {
         Avatar(who.name, 44.dp, rememberPicture(tether, who.userId))
-        Text(
-            who.name, Modifier.weight(1f), hue.line, style = look(16.5, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+        // As wide as the name is, or it wouldn't reach their second colour.
+        Box(Modifier.weight(1f)) {
+            Text(who.name, style = look(16.5, FontWeight.SemiBold).of(hue), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         val words = if (who.news != null) hue.line else Shade.ink
         Row(
             Modifier.clip(RoundedCornerShape(12.dp)).background(if (who.news != null) lerp(Shade.up, hue.line, 0.2f) else LocalGround.current.button)

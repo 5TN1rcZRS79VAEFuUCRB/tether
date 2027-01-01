@@ -2,11 +2,16 @@ package xyz.t3500000.tether.look
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathNode
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -354,16 +359,79 @@ class LookTest {
         }
     }
 
-    /** Beside the last thing somebody says in a row it becomes the colour of whoever is next. */
+    /** What's behind something at either end doesn't count: what's seen of a piece goes all the way from 0 to 1. */
     @Test
-    fun theLineHasTheColourOfWhereItsCutOff() {
-        val last = Tie(first = false, last = true, below = 20f)
-        assertEquals(0f, Strand.turned(last, 10f, 100f, 90f), 0.001f)
-        assertEquals("it stays as it is for a bit", 0f, Strand.turned(last, 10f, 100f, 75f), 0.001f)
-        assertEquals(0.5f, Strand.turned(last, 10f, 100f, 35f), 0.001f)
-        assertEquals(1f, Strand.turned(last, 10f, 100f, -20f), 0.001f)
-        assertEquals("before the end", 1f, Strand.turned(last, 10f, 100f, -5f), 0.001f)
-        assertEquals("not beside the others", 0f, Strand.turned(last.copy(last = false), 10f, 100f, -20f), 0.001f)
+    fun theLineIsAsFarAlongWhereItsCutOff() {
+        val reach = Strand.reach(Tie(below = 20f, half = 15f), 10f, 5f, 100f)
+        for ((y, along) in listOf(0f to -1f, 10f to -1f, 12.5f to -0.5f, 15f to 0f, 60f to 0.5f, 105f to 1f, 112.5f to 1.5f, 120f to 2f, 200f to 2f)) {
+            assertEquals("$y", along, reach.along(y), 0.001f)
+            if (y in 10f..120f) assertEquals("$along", (y - 10) / 110, reach.part(along), 0.001f)
+        }
+        // Between two of a few in a row there's nothing on it.
+        val bare = Strand.reach(Tie(first = false, last = false), 0f, 0f, 40f)
+        assertEquals(listOf(0f, 0f, 0.25f, 1f, 1f), listOf(-5f, 0f, 10f, 40f, 45f).map(bare::along))
+        // Two signs that are too close to each other.
+        val none = Strand.reach(Tie(below = 30f, half = 15f), 30f, 15f, 20f)
+        assertEquals(listOf(-1f, 0f, 1f), listOf(30f, 45f, 46f).map(none::along))
+        assertEquals(1f, none.part(2f), 0.001f)
+    }
+
+    /** It goes through both of somebody's colours beside what they say, and then through both of whoever is next. */
+    @Test
+    fun theLineGoesThroughEverybodysColours() {
+        val (one, next) = hueAt(30) to hueAt(200)
+        fun turns(tie: Tie) = Turns.beside(tie, one, next, ::straight)
+        fun assertGoes(turns: Turns, vararg stops: Pair<Float, Color>) = stops.forEach { (along, colour) -> assertEquals("$along", colour, turns.at(along)) }
+        for (back in listOf(false, true)) {
+            val (from, to) = if (back) one.second to one.line else one.line to one.second
+            assertGoes(turns(Tie(last = false, back = back)), 0f to from, 0.5f to one.at(0.5f), 1f to to)
+            val third = 1 / 3f
+            assertGoes(turns(Tie(back = back)), 0f to from, third to to, 2 * third to next.line, 1f to next.second)
+            // That's your picture, and the line beside it goes on to your first colour.
+            assertGoes(turns(Tie(ends = true, back = back)), 0f to from, 0.5f to to, 1f to next.second, 2f to next.second)
+        }
+        // Behind what's on it it's the same for whoever comes there and leaves from there.
+        assertGoes(turns(Tie()), -1f to one.at(0.5f), 2f to next.at(0.5f))
+        // From one that's almost the same as the next there's nowhere to go.
+        val near = hueAt(30 + 46 + 2)
+        assertEquals(near.line, Turns.beside(Tie(), one, near, ::straight).at((1 + 2 / 46f) / (2 + 2 / 46f)))
+    }
+
+    /** A sign of somebody's, and another one: to both of their colours from somebody else's, and the next time back. */
+    @Test
+    fun betweenTheSignsOfOnePersonTheLineGoesThereAndBack() {
+        val (mine, theirs) = hueAt(300) to hueAt(100)
+        val there = Turns.between(mine, theirs, ways = ::straight)
+        val back = Turns.between(mine, theirs, back = true, ::straight)
+        assertEquals(listOf(mine.line, mine.second, theirs.line, theirs.second), (0..3).map { there.at(it / 3f) })
+        for (part in 0..12) assertNear(there.at(part / 12f), back.at(1 - part / 12f))
+        assertEquals(theirs.at(0.5f), there.at(-1f))
+        assertEquals(theirs.at(0.5f), back.at(2f))
+    }
+
+    /** At the end of a chat it's your second colour already, and goes on to the first all the way down to your picture. */
+    @Test
+    fun besideWhereOneWritesTheLineGetsToYourFirstColour() {
+        val (mine, other) = hueAt(300) to hueAt(100)
+        val end = Turns.home(mine.second, mine)
+        assertEquals(mine.second to mine.line, end.at(0f) to end.at(1f))
+        assertNear(lerp(mine.second, mine.line, 0.5f), end.at(0.5f))
+        val above = Turns.home(other.line, mine)
+        assertEquals(listOf(other.line, mine.second, mine.line), listOf(0f, 0.45f, 1f).map(above::at))
+    }
+
+    private fun assertNear(one: Color, other: Color) =
+        listOf(one.red to other.red, one.green to other.green, one.blue to other.blue).forEach { (a, b) -> assertEquals("$one $other", a, b, 0.02f) }
+
+    /** Round them, from the left to the right. */
+    @Test
+    fun aKnotHasTheColourOfTheRingItsTiedTo() {
+        val around = (0..360 step 45).map { spot(Offset(cos(it * PI.toFloat() / 180), sin(it * PI.toFloat() / 180)) * 30f) }
+        assertEquals("to the right it's nearly the second", 0.95f, around[0], 0.01f)
+        assertEquals("below it's further than in the middle", 0.715f, around[2], 0.01f)
+        assertEquals(0.05f, around[4], 0.01f)
+        assertEquals(around.first(), around.last(), 0.001f)
+        assertEquals("in the middle of them it's neither", 0.5f, spot(Offset.Zero), 0.001f)
     }
 
     /** What's behind a picture isn't drawn, and the rest is where it was. */

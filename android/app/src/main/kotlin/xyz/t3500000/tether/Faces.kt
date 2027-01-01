@@ -3,10 +3,12 @@ package xyz.t3500000.tether
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.res.ResourcesCompat
@@ -24,7 +26,7 @@ class Faces(private val context: Context, private val picture: (String) -> Bitma
     /** What the list shows for a chat. */
     fun of(chat: Conversation, round: Boolean = true) = of(pictureId(chat).orEmpty(), chat.title, round)
 
-    /** The picture of someone or of a group, or the name's initials in its colour. */
+    /** The picture of someone or of a group, or the name's initials on its colours. */
     fun of(id: String, name: String, round: Boolean = true): Bitmap {
         val hue = hue(name)
         val out = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
@@ -45,7 +47,11 @@ class Faces(private val context: Context, private val picture: (String) -> Bitma
             canvas.drawBitmap(own, square, middle, paint)
             return out
         }
-        paint.color = hue.line.toArgb()
+        val (upper, lower) = hue.face.map { it.toArgb() }
+        paint.shader = LinearGradient(middle.left, middle.top, middle.right, middle.bottom, upper, lower, Shader.TileMode.CLAMP)
+        canvas.drawRect(whole, paint)
+        paint.shader = null
+        paint.color = hue.letters.toArgb()
         paint.textSize = middle.height() * 0.42f
         paint.typeface = letters
         paint.textAlign = Paint.Align.CENTER

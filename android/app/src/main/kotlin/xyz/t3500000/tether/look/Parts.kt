@@ -52,6 +52,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -310,30 +311,30 @@ fun Slide(
 
 // Pictures.
 
-/** Their picture, or their initials in the colour that goes with the name. Their name is beside it, for screen readers. */
+/** Their picture, or their initials on the colours that go with the name. Their name is beside it, for screen readers. */
 @Composable
 fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null, modifier: Modifier = Modifier) {
     val hue = Hues.of(name)
-    val round = modifier.size(size).clip(CircleShape).background(hue.high)
+    val round = modifier.size(size).clip(CircleShape)
     if (picture != null) {
         // Some are see-through in places.
-        Image(picture, null, round, contentScale = ContentScale.Crop)
+        Image(picture, null, round.background(hue.high), contentScale = ContentScale.Crop)
         return
     }
-    Box(round.clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+    Box(round.background(remember(hue) { Brush.linearGradient(hue.face) }).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
         // As large as the circle asks for, whatever size text has.
         val high = with(LocalDensity.current) { (size * 0.42f).toSp() }
         Text(
-            remember(name) { faceOf(name).initials }, color = hue.line, maxLines = 1, softWrap = false,
+            remember(name) { faceOf(name).initials }, color = hue.letters, maxLines = 1, softWrap = false,
             style = TextStyle(fontFamily = Letters, fontSize = high, fontWeight = FontWeight.SemiBold),
         )
     }
 }
 
-/** With a ring in their colour around it. `size` is the whole. */
+/** With a ring in their colours around it. `size` is the whole. */
 @Composable
 fun Ringed(name: String, size: Dp, picture: ImageBitmap? = null, modifier: Modifier = Modifier, thick: Dp = 2.5.dp, gap: Dp = 2.dp) {
-    Box(modifier.size(size).border(thick, Hues.of(name).line, CircleShape), contentAlignment = Alignment.Center) {
+    Box(modifier.size(size).border(thick, Hues.of(name).ring, CircleShape), contentAlignment = Alignment.Center) {
         Avatar(name, size - (thick + gap) * 2, picture)
     }
 }

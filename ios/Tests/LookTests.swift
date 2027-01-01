@@ -2,6 +2,24 @@ import XCTest
 
 @testable import Tether
 
+extension CGColor {
+    /// Nobody sees any difference.
+    func looks(like other: Tone) -> Bool {
+        let (one, other) = (components ?? [], other.cg.components ?? [])
+        return one.count == other.count && zip(one, other).allSatisfy { abs($0 - $1) < 0.002 }
+    }
+}
+
+extension XCTestCase {
+    func assertSame(_ one: CGColor?, _ other: Tone, _ why: String = "", file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(one?.looks(like: other) ?? false, "\(why) \(String(describing: one)), not \(other)", file: file, line: line)
+    }
+
+    func assertSame(_ one: Tone?, _ other: Tone, _ why: String = "", file: StaticString = #filePath, line: UInt = #line) {
+        assertSame(one?.cg, other, why, file: file, line: line)
+    }
+}
+
 /// The line everybody is on: how it moves, where people are on it, its knot and its colours.
 final class LookTests: XCTestCase {
     private func onALine(_ count: Int) -> Line {
@@ -348,10 +366,84 @@ final class LookTests: XCTestCase {
         XCTAssertEqual(hex(Tone(0.62796, 0.25768, 29.234)), "ff0000")
         XCTAssertEqual(hex(Tone(0.207, 0.01, 273)), "16171c")
         XCTAssertEqual(hex(Tone(0.94, 0.024, 84)), "f3eada")
-        // The orange that also stands in the icon, #efad85: the core makes it, and a Mac rounds the other way.
-        XCTAssertTrue(["efad85", "f0ad85"].contains(hex(Hue(1).itself)), hex(Hue(1).itself))
         XCTAssertEqual(Hue(200), Hue(0))
         XCTAssertGreaterThanOrEqual(Hue.all.count, 9)
+    }
+
+    /// Everybody has two, which differ, and what's between them is no grey.
+    func testEverybodysColoursAreTwo() {
+        for hue in Hue.all {
+            assertSame(hue.at(0), hue.first)
+            assertSame(hue.at(1), hue.second)
+            XCTAssertGreaterThan(abs(remainder(hue.second.kind - hue.first.kind, 360)), 30, "\(hue)")
+            for part in stride(from: 0.0, through: 1, by: 0.25) {
+                XCTAssertGreaterThanOrEqual(hue.at(part).strong, min(hue.first.strong, hue.second.strong) - 0.001, "\(hue)")
+            }
+        }
+        for (one, leaves, other, comes) in [(Hue(0), 0.0, Hue(9), 1.0), (Hue(17), 1, Hue(3), 0), (Hue(5), 0.5, Hue(5), 0.5)] {
+            let way = Way.from(one, leaves, to: other, comes)
+            assertSame(way.tones.first, one.at(leaves))
+            assertSame(way.tones.last, other.at(comes))
+        }
+    }
+
+    /// Round them, from the left to the right.
+    func testAKnotHasTheColourOfTheRingItsTiedTo() {
+        func spot(_ angle: Double) -> Double { Hue.spot(Spot(cos(angle * .pi / 180), sin(angle * .pi / 180)) * 30) }
+        XCTAssertEqual(spot(0), 0.95, accuracy: 0.001, "to the right it's nearly the second")
+        XCTAssertEqual(spot(90), 0.715, accuracy: 0.001, "below it's further than in the middle")
+        XCTAssertEqual(spot(180), 0.05, accuracy: 0.001)
+        XCTAssertEqual(Hue.spot(.zero), 0.5, "in the middle of them it's neither")
+    }
+
+    /// It goes through both of somebody's colours beside what they say, and then through both of whoever is next.
+    func testTheLineGoesThroughEverybodysColours() {
+        let (one, next) = (Hue(2), Hue(11))
+        func goes(_ tie: Tie, _ stops: [(Double, Tone)], line: UInt = #line) {
+            let turns = Turns.beside(tie, one, next)
+            for (along, tone) in stops { assertSame(turns.at(along), tone, "\(along)", line: line) }
+        }
+        for back in [false, true] {
+            let (from, to) = back ? (one.second, one.first) : (one.first, one.second)
+            goes(Tie(last: false, back: back), [(0, from), (0.5, one.at(0.5)), (1, to)])
+            goes(Tie(back: back), [(0, from), (1 / 3, to), (2 / 3, next.first), (1, next.second)])
+            // That's your picture, and the line beside it goes on to your first colour.
+            goes(Tie(ends: true, back: back), [(0, from), (0.5, to), (1, next.second), (2, next.second)])
+        }
+        // Behind what's on it it's the same for whoever comes there and leaves from there.
+        goes(Tie(), [(-1, one.at(0.5)), (2, next.at(0.5))])
+        // From one that's almost the same as the next there's little to go.
+        let near = Hue.all.min { one.second.apart($0.first) < one.second.apart($1.first) }!
+        let long = one.second.apart(near.first) / 46
+        XCTAssertLessThan(long, 0.3)
+        assertSame(Turns.beside(Tie(), one, near).at((1 + long) / (2 + long)), near.first)
+    }
+
+    /// A sign of somebody's, and another one: to both of their colours from somebody else's, and the next time back.
+    func testBetweenTheSignsOfOnePersonTheLineGoesThereAndBack() {
+        let (mine, theirs) = (Hue(8), Hue(18))
+        let (there, back) = (Turns.between(mine, theirs), Turns.between(mine, theirs, back: true))
+        let stops: [(Double, Tone)] = [(0, mine.first), (1 / 3, mine.second), (2 / 3, theirs.first), (1, theirs.second)]
+        for (along, tone) in stops {
+            assertSame(there.at(along), tone)
+            assertSame(back.at(1 - along), tone)
+        }
+        for turns in [there, back] { for along in [-1.0, 2] { assertSame(turns.at(along), theirs.at(0.5)) } }
+    }
+
+    /// What's behind something at either end doesn't count: what's seen of a piece goes all the way from 0 to 1.
+    func testHowFarAlongItsPieceTheLineIs() {
+        let reach = Strand.reach(Tie(below: 20, half: 15), from: 10, half: 5, high: 100)
+        for (y, along) in [(0, -1), (10, -1), (12.5, -0.5), (15, 0), (60, 0.5), (105, 1), (112.5, 1.5), (120, 2), (200, 2)] {
+            XCTAssertEqual(reach.along(y), along, accuracy: 0.001)
+            if 10...120 ~= y { XCTAssertEqual(reach.part(along), (y - 10) / 110, accuracy: 0.001) }
+        }
+        // Between two of a few in a row there's nothing on it.
+        let bare = Strand.reach(Tie(first: false, last: false), from: 0, half: 0, high: 40)
+        XCTAssertEqual([-5, 0, 10, 40, 45].map(bare.along), [0, 0, 0.25, 1, 1])
+        // Two signs that are too close to each other.
+        let none = Strand.reach(Tie(below: 30, half: 15), from: 30, half: 15, high: 20)
+        XCTAssertEqual([30, 45, 46].map(none.along), [-1, 0, 1])
     }
 
     /// Where one row's piece of the line through a chat ends, the next one's begins, and goes the same way.
@@ -391,29 +483,19 @@ final class LookTests: XCTestCase {
         }
     }
 
-    /// Where the line is said to be beside a row is where it's drawn, and it takes on the next one's colour on the way there.
+    /// Where the line is said to be beside a row is where it's drawn.
     func testTheLineAtAnyHeight() {
         for (first, last) in [(true, true), (true, false), (false, false), (false, true)] {
             for ends in last ? [false, true] : [false] {
                 let tie = Tie(first: first, last: last, right: ends, below: Strand.end, ends: ends)
                 let from = first ? Strand.faceAt : 0
-                let long = 90 + Strand.end - from
                 let whole = Strand.piece(tie, from: from, start: from, high: 90)
-                var before = 0.0
                 for part in stride(from: 0.0, through: 1, by: 0.05) {
                     let spot = whole.at(part)
-                    let (aside, turned) = Strand.at(spot.y, tie, from: from, high: 90)
-                    XCTAssertEqual(aside, spot.x - Strand.x, accuracy: 0.01)
-                    XCTAssertGreaterThanOrEqual(turned, before)
-                    before = turned
-                }
-                for (part, turned) in [(0.0, 0.0), (0.15, 0), (0.5, 0.5), (0.85, 1), (1, 1)] {
-                    XCTAssertEqual(Strand.at(from + part * long, tie, from: from, high: 90).turned, last ? turned : 0, accuracy: 0.001)
+                    XCTAssertEqual(Strand.aside(spot.y, tie, from: from, high: 90), spot.x - Strand.x, accuracy: 0.01)
                 }
                 // Under all of it, it's as it ends.
-                let under = Strand.at(400, tie, from: from, high: 90)
-                XCTAssertEqual(under.aside, whole.d.x - Strand.x, accuracy: 0.01)
-                XCTAssertEqual(under.turned, last ? 1 : 0)
+                XCTAssertEqual(Strand.aside(400, tie, from: from, high: 90), whole.d.x - Strand.x, accuracy: 0.01)
             }
         }
     }

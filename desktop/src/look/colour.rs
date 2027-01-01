@@ -108,7 +108,7 @@ impl Hue {
 
     /// The colour itself, for lines and names.
     pub fn line(self) -> gdk::RGBA {
-        let Tone { light, strong, angle, .. } = tether_core::tone(self.0);
+        let Tone { light, strong, angle } = tether_core::colours(self.0).first;
         oklch(light, strong, angle)
     }
 
@@ -119,8 +119,7 @@ impl Hue {
 
     /// A touch of it, on something this light.
     fn touch(self, light: f64, strong: f64) -> gdk::RGBA {
-        let Tone { ground, touch, .. } = tether_core::tone(self.0);
-        oklch(light, strong * touch, ground)
+        oklch(light, strong * 1.3, tether_core::colours(self.0).first.angle)
     }
 
     /// The names of its shades in the stylesheet, and what they are: itself,
@@ -172,8 +171,8 @@ mod tests {
         assert_eq!(hex(Shade::Ground.rgba()), "#16171c");
         assert_eq!(hex(Shade::Ink.rgba()), "#f3eada");
         assert_eq!(hex(Shade::Link.rgba()), "#79b6f4");
-        // Somebody's orange: oklch(0.80226 0.09536 52).
-        assert_eq!(hex(Hue(1).line()), "#f0ad85");
+        // Somebody's green: oklch(0.8 0.138 165).
+        assert_eq!(hex(Hue(1).line()), "#54d9a7");
     }
 
     #[test]
@@ -184,6 +183,6 @@ mod tests {
         // One that doesn't exist (yet).
         assert_eq!(hue_of("teo"), Hue(tether_core::hue("teo")));
         assert_eq!(Hue(12).class(), "hue-12");
-        assert_eq!(Hue::all().last().map(Hue::class), Some("hue-80"));
+        assert_eq!(Hue::all().last().map(Hue::class), Some("hue-19"));
     }
 }

@@ -49,7 +49,7 @@ pub use drafts::Draft;
 pub use error::{Error, Result};
 pub use face::{Face, face};
 pub use groups::{MAX_FILE_SIZE, MAX_TEXT_SIZE, pasted_as_file};
-pub use hue::{HUES, Hues, Tone, hue, hue_of_picture, tone};
+pub use hue::{Colours, HUES, Hues, Tone, colours, hue, hues_of_picture, way};
 pub use link::links;
 pub use loudness::swings;
 pub use own::{

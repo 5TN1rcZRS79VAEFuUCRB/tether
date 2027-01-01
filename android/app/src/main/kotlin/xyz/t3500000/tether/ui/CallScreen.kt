@@ -119,6 +119,7 @@ import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.beside
 import xyz.t3500000.tether.look.fits
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.title
@@ -166,7 +167,7 @@ fun IncomingCall(ringing: Ringing, calls: Calls, there: Boolean, onAnswer: (Bool
     val head: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier.semantics(true) { heading() }, Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
             Text(
-                ringing.name, color = hue.name, style = title(27.0), textAlign = TextAlign.Center,
+                ringing.name, style = title(27.0).beside(hue), textAlign = TextAlign.Center,
                 maxLines = if (sideways()) 1 else 2, overflow = TextOverflow.Ellipsis,
             )
             Text(what, color = Shade.dim, style = look(16.0), textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)

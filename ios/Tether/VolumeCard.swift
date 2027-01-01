@@ -172,7 +172,7 @@ private struct VolumeRow: View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 // Whose screen it is, and that it's one.
-                Text(tile.name).foregroundStyle(hue.line).lineLimit(1).truncationMode(.middle).accessibilityHidden(true)
+                Text(tile.name).foregroundStyle(hue.across).lineLimit(1).truncationMode(.middle).accessibilityHidden(true)
                 Spacer(minLength: 0)
                 if volume != 1 {
                     Button("Reset") { model.calls.setVolume(tile, 1) }

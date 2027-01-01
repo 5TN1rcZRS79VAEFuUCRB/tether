@@ -11,6 +11,14 @@ struct Tone: Equatable {
         (self.light, self.strong, self.kind) = (light, strong, kind)
     }
 
+    /// As the core says it.
+    init(_ tone: HueTone) { self.init(tone.light, tone.strong, tone.angle) }
+
+    var told: HueTone { HueTone(light: light, strong: strong, angle: kind) }
+
+    /// How far it is to that one round the circle of all kinds, in degrees: 180 at most.
+    func apart(_ other: Tone) -> Double { abs(remainder(other.kind - kind, 360)) }
+
     /// Red, green and blue as screens have them, from 0 to 1.
     var parts: (red: Double, green: Double, blue: Double) {
         let angle = kind * .pi / 180
@@ -30,10 +38,11 @@ struct Tone: Equatable {
     }
 }
 
-/// Somebody's colour: their name, the ring round their picture, their piece of the line and whatever else is theirs
-/// wear it. Which one is whose, and what they look like, the core says (core/src/hue.rs).
+/// Somebody's two colours. The ring round their picture, or the letters in its place, their name and their piece of the
+/// line go from one to the other. What's small or there to be tapped only wears the first. Which ones are whose, and what
+/// they look like, the core says (core/src/hue.rs).
 struct Hue: Hashable {
-    private static let looks = hueTones()
+    private static let looks = hueColours()
 
     let number: Int
 
@@ -41,14 +50,23 @@ struct Hue: Hashable {
 
     static var all: [Hue] { looks.indices.map { Hue($0) } }
 
-    /// The colour itself, for lines and names.
-    var itself: Tone { Tone(Self.looks[number].light, Self.looks[number].strong, Self.looks[number].angle) }
+    var first: Tone { Tone(Self.looks[number].first) }
+    var second: Tone { Tone(Self.looks[number].second) }
 
-    /// The same, only this light, and with this much of its strength.
-    func paler(_ light: Double, _ part: Double) -> Tone { Tone(light, itself.strong * part, itself.kind) }
+    /// Under the letters that stand for a picture, from the upper left to the lower right, and those.
+    var upper: Tone { Tone(Self.looks[number].upper) }
+    var lower: Tone { Tone(Self.looks[number].lower) }
+    var written: Tone { touch(0.965, 0.03) }
 
-    /// A touch of it, on something this light.
-    func touch(_ light: Double, _ strong: Double) -> Tone {
-        Tone(light, strong * Self.looks[number].touch, Self.looks[number].ground)
+    /// What's between both: 0 is the first, and 1 the second.
+    func at(_ part: Double) -> Tone {
+        let (one, other, part) = (first, second, min(max(part, 0), 1))
+        return Tone(
+            one.light + (other.light - one.light) * part, one.strong + (other.strong - one.strong) * part,
+            one.kind + remainder(other.kind - one.kind, 360) * part
+        )
     }
+
+    /// A touch of the first, on something this light.
+    func touch(_ light: Double, _ strong: Double) -> Tone { Tone(light, strong, first.kind) }
 }

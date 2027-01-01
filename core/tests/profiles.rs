@@ -3,7 +3,7 @@ mod common;
 use std::collections::HashMap;
 
 use common::{server, sync_all};
-use tether_core::{Event, Hues, hue_of_picture};
+use tether_core::{Client, Event, Hues, hues_of_picture};
 
 /// Profile pictures reach the people you talk to (and your other devices),
 /// end to end encrypted, and the server keeps them past the attachment expiry.
@@ -82,14 +82,15 @@ async fn people_wear_their_pictures_colours() {
     let named = hues();
     assert!(named.unseen.is_empty() && named.of["alice"] != named.of["bob"], "{named:?}");
 
-    alice.set_picture(Some(b"something green"), "image/png").await.unwrap();
+    // Far enough from Bob's own.
+    alice.set_picture(Some(b"something blue"), "image/png").await.unwrap();
     bob.sync().await.unwrap();
     let waiting = hues();
     assert_eq!(waiting, Hues { unseen: vec![alice_id.clone()], ..named.clone() });
-    let green = plain([40, 160, 70, 255]);
-    bob.look_at_picture(&alice_id, &green).unwrap();
-    let green = hue_of_picture(&green).unwrap();
-    let worn = Hues { of: [("alice".into(), green), ("bob".into(), named.of["bob"])].into(), unseen: vec![] };
+    let picture = plain([40, 90, 210, 255]);
+    bob.look_at_picture(&alice_id, &picture).unwrap();
+    let blue = hues_of_picture(&picture)[0];
+    let worn = Hues { of: [("alice".into(), blue), ("bob".into(), named.of["bob"])].into(), unseen: vec![] };
     assert_eq!(hues(), worn);
 
     // If an older Tether looked at it, in another way, this one looks again,
@@ -98,14 +99,14 @@ async fn people_wear_their_pictures_colours() {
     let (before, after) = seen.split_once('/').unwrap();
     bob.keep("picture-colours", &format!("{before}:{}", after.split_once(':').unwrap().1)).unwrap();
     assert_eq!(hues(), Hues { unseen: vec![alice_id.clone()], ..worn.clone() });
-    bob.look_at_picture(&alice_id, &plain([40, 160, 70, 255])).unwrap();
+    bob.look_at_picture(&alice_id, &picture).unwrap();
     assert_eq!(hues(), worn);
 
     // The next one is looked at too, and until then she keeps her colour.
     alice.set_picture(Some(b"something black and white"), "image/png").await.unwrap();
     bob.sync().await.unwrap();
     let waiting = hues();
-    assert_eq!((waiting.of["alice"], &waiting.unseen[..]), (green, &[alice_id.clone()][..]));
+    assert_eq!((waiting.of["alice"], &waiting.unseen[..]), (blue, &[alice_id.clone()][..]));
     bob.look_at_picture(&alice_id, &plain([90, 90, 90, 255])).unwrap();
     assert_eq!(hues(), named, "without a clear colour it's the one for her name");
 
@@ -117,6 +118,40 @@ async fn people_wear_their_pictures_colours() {
     alice.set_picture(None, "").await.unwrap();
     bob.sync().await.unwrap();
     assert_eq!(hues(), named);
+}
+
+/// People have the same colours on all devices of an account, also where those
+/// were given out one after the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_gives_people_the_same_colours() {
+    let server = server("").await;
+    let (alice, bob) = (server.register("alice", "phone").await, server.register("bob", "phone").await);
+    let dm = alice.start_dm("bob").await.unwrap();
+    bob.sync().await.unwrap();
+    bob.accept_request(&dm).unwrap();
+    bob.set_picture(Some(b"something blue"), "image/png").await.unwrap();
+    let hues = |client: &Client| {
+        let people = [&alice, &bob].map(|person| (person.account().user_id, person.account().username));
+        client.hues(people.into(), HashMap::new()).unwrap()
+    };
+    let blue = [40, 90, 210, 255].repeat(64 * 64);
+    alice.sync().await.unwrap();
+    alice.look_at_picture(&bob.account().user_id, &blue).unwrap();
+    let before = hues(&alice);
+    // She has the same picture's colour now, and he made room for her.
+    alice.set_picture(Some(b"something blue, too"), "image/png").await.unwrap();
+    alice.look_at_picture(&alice.account().user_id, &blue).unwrap();
+    let now = hues(&alice);
+    assert!(now.of["alice"] == before.of["bob"] && now.of["bob"] != before.of["bob"], "{before:?} {now:?}");
+
+    let desk = server.link(&alice, "desk").await;
+    desk.sync().await.unwrap();
+    let there = hues(&desk);
+    assert_eq!((&there.of, there.unseen.len()), (&now.of, 2), "before it has looked at the pictures");
+    for person in [&alice, &bob] {
+        desk.look_at_picture(&person.account().user_id, &blue).unwrap();
+    }
+    assert_eq!(hues(&desk), now);
 }
 
 /// A group's picture reaches its members, including ones who join later, and

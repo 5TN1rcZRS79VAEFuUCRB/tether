@@ -154,7 +154,7 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
     val cut by derivedStateOf {
         val shown = list.layoutInfo
         val end = under + shown.viewportStartOffset
-        shown.visibleItemsInfo.firstOrNull { it.offset + it.size > end }?.let { rows[it.key]?.line?.invoke(end - it.offset) }
+        shown.visibleItemsInfo.asSequence().filter { it.offset + it.size > end }.firstNotNullOfOrNull { rows[it.key]?.lineAt(end - it.offset) }
     }
 
     /** How far the words of each row are from the list's lower end, from the newest one on. */

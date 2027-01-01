@@ -717,7 +717,7 @@ private struct TileView: View {
     let tile: Tile
     /// All of it, or as large as fills the room.
     var fit = true
-    /// A frame in that colour, for a small one over something else.
+    /// A frame in those colours, for a small one over something else.
     var edge: Hue?
     @Environment(AppModel.self) private var model
 
@@ -739,7 +739,7 @@ private struct TileView: View {
         }
         .clipShape(.rect(cornerRadius: edge == nil ? 0 : 14))
         .overlay {
-            if let edge { RoundedRectangle(cornerRadius: 14).strokeBorder(edge.line, lineWidth: 2.5).allowsHitTesting(false) }
+            if let edge { RoundedRectangle(cornerRadius: 14).strokeBorder(edge.ring, lineWidth: 2.5).allowsHitTesting(false) }
         }
     }
 }

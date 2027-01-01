@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 
 extension Tone {
@@ -64,26 +65,40 @@ extension ShapeStyle where Self == Color {
 
 extension Hue {
     private struct Shades {
-        let line, on, faint, soft: Color
+        let line, turned, on, after, soft, letters: Color
+        let both, pale, face: Gradient
         let low, middle, high: Color
         let mine, count: Color
     }
 
     private static let shades: [Shades] = all.map { hue in
-        Shades(
-            line: hue.itself.color, on: hue.touch(0.215, 0.035).color,
-            faint: hue.paler(0.9, 0.53).color, soft: hue.touch(0.82, 0.027).color,
-            low: hue.touch(0.238, 0.02).color, middle: hue.touch(0.3, 0.034).color, high: hue.touch(0.36, 0.046).color,
-            mine: hue.touch(0.285, 0.038).color, count: hue.paler(0.85, 0.84).color
+        let parts = [0, 0.5, 1].map(hue.at)
+        func paler(_ tone: Tone) -> Color { Tone(0.87, tone.strong * 0.8, tone.kind).color }
+        return Shades(
+            line: hue.first.color, turned: hue.second.color, on: hue.touch(0.215, 0.045).color, after: paler(hue.second),
+            soft: hue.touch(0.82, 0.035).color, letters: hue.written.color, both: Gradient(colors: parts.map(\.color)),
+            pale: Gradient(colors: parts.map(paler)), face: Gradient(colors: [hue.upper.color, hue.lower.color]),
+            low: hue.touch(0.243, 0.036).color, middle: hue.touch(0.305, 0.057).color, high: hue.touch(0.365, 0.073).color,
+            mine: hue.touch(0.29, 0.06).color, count: Tone(0.85, hue.first.strong * 0.84, hue.first.kind).color
         )
     }
 
-    /// The colour itself, for lines and names.
+    /// The first of both, for signs and buttons too, and the second, which the line has turned to beside what they say.
     var line: Color { Self.shades[number].line }
-    /// Words on it.
+    var turned: Color { Self.shades[number].turned }
+    /// From one to the other.
+    var both: Gradient { Self.shades[number].both }
+    /// That across a name, and round a picture: to the right, and a little down.
+    var across: LinearGradient { LinearGradient(gradient: both, startPoint: .leading, endPoint: .trailing) }
+    var ring: LinearGradient { LinearGradient(gradient: both, startPoint: Self.from, endPoint: Self.to) }
+    /// Names beside pictures, on the usual ground, and signs after them.
+    var pale: LinearGradient { LinearGradient(gradient: Self.shades[number].pale, startPoint: .leading, endPoint: .trailing) }
+    var after: Color { Self.shades[number].after }
+    /// Under the letters that stand for a picture, and those.
+    var face: LinearGradient { LinearGradient(gradient: Self.shades[number].face, startPoint: .topLeading, endPoint: .bottomTrailing) }
+    var letters: Color { Self.shades[number].letters }
+    /// Words on the first.
     var on: Color { Self.shades[number].on }
-    /// Names under pictures, on the usual ground.
-    var name: Color { Self.shades[number].faint }
     /// Small words on one of the grounds below.
     var soft: Color { Self.shades[number].soft }
     /// Dark grounds with a touch of it, each lighter than the one before.
@@ -95,8 +110,42 @@ extension Hue {
     var count: Color { Self.shades[number].count }
 }
 
-/// Who has which colour, by name: letter pictures and names only know that. It's their picture's, or one for their name
-/// that nobody else has whom one knows (the core sees to that).
+extension Hue {
+    private static let down = Spot(0.45, 0.215)
+    private static let (from, to) = (UnitPoint(x: 0.5 - down.x, y: 0.5 - down.y), UnitPoint(x: 0.5 + down.x, y: 0.5 + down.y))
+
+    /// From the middle of something this large to where the second colour is reached.
+    static func tilt(_ size: Spot) -> Spot { size * down }
+
+    /// Which part of the way from the first colour to the second that side of somebody has, whose ring goes round them.
+    static func spot(_ side: Spot) -> Double { min(max(0.5 + (side * down).sum() / max(side.long, 0.001), 0), 1) }
+}
+
+/// From somebody's colours to somebody else's, evenly. The core knows the way: none goes through grey.
+struct Way {
+    let tones: [Tone]
+    let gradient: Gradient
+
+    private static let known = OSAllocatedUnfairLock(initialState: [Int: Way]())
+
+    /// From so far between both of the one's to so far between both of the other's.
+    static func from(_ one: Hue, _ leaves: Double, to other: Hue, _ comes: Double) -> Way {
+        // As exact as anybody sees.
+        let (leaves, comes) = (Int((leaves * 8).rounded()), Int((comes * 8).rounded()))
+        let which = ((one.number * 100 + other.number) * 10 + leaves) * 10 + comes
+        return known.withLock { known in
+            if let way = known[which] { return way }
+            let way = Way(hueWay(from: one.at(Double(leaves) / 8).told, to: other.at(Double(comes) / 8).told).map(Tone.init))
+            known[which] = way
+            return way
+        }
+    }
+
+    init(_ tones: [Tone]) { (self.tones, gradient) = (tones, Gradient(colors: tones.map(\.color))) }
+}
+
+/// Who has which colours, by name: letter pictures and names only know that. They're their picture's, or those for their
+/// name that nobody else has whom one knows (the core sees to that).
 @MainActor @Observable
 final class Hues {
     static let shared = Hues()
@@ -150,7 +199,7 @@ private struct TheirHue: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// Your own colour: what's chosen, switched on or to be tapped wears it.
+    /// Your own colours: what's chosen, switched on or to be tapped wears the first.
     var mine: Hue {
         get { self[MyHue.self] }
         set { self[MyHue.self] = newValue }

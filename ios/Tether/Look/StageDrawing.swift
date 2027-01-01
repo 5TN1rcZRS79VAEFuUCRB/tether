@@ -28,8 +28,9 @@ extension Stage {
             let inside = Spot(way.x > 0 ? cord.thick / 2 : -cord.thick / 2, 0)
             var context = context
             context.opacity = wire.there
-            cord.tie(context, at: wire.from - inside, angle: angle, colour: wire.first.color, ground: ground)
-            if !last { cord.tie(context, at: wire.to + inside, angle: angle, colour: wire.second.color, ground: ground) }
+            guard let leaves = wire.colours.first, let comes = wire.colours.last else { continue }
+            cord.tie(context, at: wire.from - inside, angle: angle, colour: leaves.color, ground: ground)
+            if !last { cord.tie(context, at: wire.to + inside, angle: angle, colour: comes.color, ground: ground) }
         }
     }
 
@@ -38,7 +39,13 @@ extension Stage {
         for pane in panes where pane.kind == .round {
             let out = loud(pane) * 7
             guard out > 0.14 else { continue }
-            context.fill(Path(ellipseIn: pane.place.insetBy(dx: -out, dy: -out)), with: .color(pane.hue.line.opacity(0.28)))
+            let (middle, tilt) = (Spot(pane.place.midX, pane.place.midY), Hue.tilt(Spot(pane.place.width, pane.place.height)))
+            var context = context
+            context.opacity = 0.28
+            context.fill(
+                Path(ellipseIn: pane.place.insetBy(dx: -out, dy: -out)),
+                with: .linearGradient(pane.hue.both, startPoint: (middle - tilt).point, endPoint: (middle + tilt).point)
+            )
         }
     }
 
@@ -51,11 +58,10 @@ extension Stage {
         } else {
             path.addQuadCurve(to: wire.to.point, control: ((wire.from + wire.to) / 2 + wire.sag * 2).point)
         }
-        let stops = [Gradient.Stop(color: wire.first.color, location: 0.12), Gradient.Stop(color: wire.second.color, location: 0.88)]
         var context = context
         context.opacity = wire.there
         context.stroke(
-            path, with: .linearGradient(Gradient(stops: stops), startPoint: wire.from.point, endPoint: wire.to.point),
+            path, with: .linearGradient(Gradient(colors: wire.colours.map(\.color)), startPoint: wire.from.point, endPoint: wire.to.point),
             style: StrokeStyle(lineWidth: thick, lineCap: .round, lineJoin: .round)
         )
     }

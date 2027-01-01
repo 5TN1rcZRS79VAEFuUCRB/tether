@@ -153,38 +153,59 @@ final class RowsTests: XCTestCase {
         for number in [2, 5, 6, 8] { (all[number].outgoing, all[number].senderUserId, all[number].senderUsername) = (true, "me", "robin") }
         // A day later.
         for number in 5..<9 { (all[number].sentAt, all[number].receivedAt) = (all[number].sentAt + 86_400_000, all[number].receivedAt + 86_400_000) }
+        all.append(message(9, .call(callId: "another", video: false, ended: true, text: "Call", missed: false)))
+        all.append(message(10, .notice(text: "Something happened")))
+        for number in 9...10 { (all[number].sentAt, all[number].receivedAt) = (all[8].sentAt + 1, all[8].receivedAt + 1) }
         let rows = shownMessages(all, newFrom: "7", all: true)
-        XCTAssertEqual(rows.count, 9)
+        XCTAssertEqual(rows.count, 11)
         XCTAssertEqual(rows.filter(\.marked).map(\.id), ["0", "5", "7"])
         let high = 140.0
         var before: LineAt?
-        var (most, least, colours) = (0.0, 0.0, Set<Hue>())
+        var (most, least, colours) = (0.0, 0.0, Set<CGColor>())
         for number in rows.indices {
-            for y in stride(from: 0, to: high, by: 0.5) {
-                let own = rows[number].line(at: y, of: high, mine: mine)
-                guard let line = own ?? (number > 0 ? rows[number - 1].line(at: high + y, of: high, mine: mine) : nil) else {
+            for y in stride(from: 0, to: high, by: 0.1) {
+                let own = rows[number].line(at: y, of: high, mine: mine, other: bob)
+                guard let line = own ?? (number > 0 ? rows[number - 1].line(at: high + y, of: high, mine: mine, other: bob) : nil) else {
                     XCTAssertEqual(number, 0, "nothing's over the first one")
                     continue
                 }
                 if let before {
-                    XCTAssertEqual(line.aside, before.aside, accuracy: 0.3, "\(number) \(y)")
-                    // What says that this is new is in your colour, and lies over where the line changes to that.
-                    let hidden = rows[number].new && y == Strand.dayAt
-                    for (one, other) in zip(line.colour.components ?? [], before.colour.components ?? []) where !hidden {
+                    XCTAssertEqual(line.aside, before.aside, accuracy: 0.1, "\(number) \(y)")
+                    for (one, other) in zip(line.colour.components ?? [], before.colour.components ?? []) {
                         XCTAssertEqual(one, other, accuracy: 0.03, "\(number) \(y)")
                     }
                 }
                 (most, least) = (max(most, line.aside), min(least, line.aside))
-                if line.turned == 0 { colours.insert(line.hue) }
+                colours.insert(line.colour)
                 before = line
             }
         }
-        XCTAssertEqual(colours, [mine, bob])
+        // Through both of everybody's.
+        for tone in [mine.first, mine.second, bob.first, bob.second] {
+            XCTAssertTrue(colours.contains { $0.looks(like: tone) }, "\(tone)")
+        }
         XCTAssertGreaterThan(most - least, Strand.aside)
-        // It ends upright, in your colour.
-        let end = try XCTUnwrap(rows.last?.line(at: high + Strand.end, of: high, mine: mine))
+        // It ends upright, in your second colour: beside where you write it goes on to the first.
+        let end = try XCTUnwrap(rows.last?.line(at: high + Strand.end, of: high, mine: mine, other: bob))
         XCTAssertEqual(end.aside, 0, accuracy: 0.01)
-        XCTAssertEqual(end.colour, LineAt(hue: mine, next: mine).colour)
+        assertSame(end.colour, mine.second)
+    }
+
+    /// Beside a few in a row it goes from one colour to the other, there and back. That stays as it is when it turns out that
+    /// they weren't the first ones in a row, and when more of them come.
+    func testTheLineGoesThereAndBackBesideAFewInARow() {
+        let shown = (3...7).map { text($0) }
+        var before = shownMessages(shown, newFrom: nil, all: false)
+        XCTAssertEqual(before.map(\.tie.back), [false, true, false, true, false])
+        for older in 1...3 {
+            let all = ((3 - older)..<3).map { text($0) } + shown + [text(8)]
+            let after = shownMessages(all, newFrom: nil, all: true).bending(like: before)
+            let now = Dictionary(uniqueKeysWithValues: after.map { ($0.id, $0.tie.back) })
+            for row in before where row.id != "8" { XCTAssertEqual(now[row.id], row.tie.back, "\(older): \(row.id)") }
+            for (one, other) in zip(after, after.dropFirst()) { XCTAssertNotEqual(one.tie.back, other.tie.back) }
+            XCTAssertEqual(shownMessages(all, newFrom: nil, all: true).bending(like: after), after)
+            before = after
+        }
     }
 
     /// While a row gets higher, what's under it is there sooner than the row's own end. The line goes on until there.
@@ -196,27 +217,36 @@ final class RowsTests: XCTestCase {
         }
     }
 
-    /// Beside where one writes, it goes from there to its place over your picture.
+    /// Beside where one writes, it goes from there to its place over your picture, and through your second colour to the first.
     @MainActor
     func testTheLineGoesBackToItsPlace() throws {
-        let view = StrandEndView(Hue(3))
+        let view = StrandEndView(Hue(3), half: 19)
         view.frame = CGRect(x: 0, y: 0, width: 56, height: 40)
         view.layoutIfNeeded()
         func box() throws -> CGRect { try XCTUnwrap((view.layer.mask as? CAShapeLayer)?.path?.boundingBoxOfPath) }
-        func colours() throws -> [CGColor] { try XCTUnwrap((view.layer as? CAGradientLayer)?.colors as? [CGColor]) }
-        let mine = LineAt(hue: Hue(3), next: Hue(3)).colour
+        func assertGoes(_ stops: [(Double, Tone)], line: UInt = #line) throws {
+            let layer = try XCTUnwrap(view.layer as? CAGradientLayer)
+            let (colours, places) = (try XCTUnwrap(layer.colors as? [CGColor]), try XCTUnwrap(layer.locations))
+            XCTAssertEqual(colours.count, stops.count, line: line)
+            for (number, (place, tone)) in stops.enumerated() {
+                assertSame(colours[number], tone, line: line)
+                XCTAssertEqual(places[number].doubleValue, place, accuracy: 0.001, line: line)
+            }
+        }
+        let mine = Hue(3)
         XCTAssertEqual(try box(), CGRect(x: Strand.x, y: 0, width: 0, height: 40))
-        XCTAssertEqual(try colours(), [mine, mine])
-        view.goOn(from: LineAt(aside: -5, hue: Hue(1), next: Hue(2), turned: 0.5), eased: false)
+        // At the end of a chat it has the second already.
+        try assertGoes([(0, mine.second), (0, mine.second), (21.0 / 40, mine.first)])
+        view.goOn(from: LineAt(aside: -5, colour: Hue(16).first.cg), eased: false)
         XCTAssertEqual(try box(), CGRect(x: Strand.x - 5, y: 0, width: 5, height: 40))
-        XCTAssertEqual(try colours()[1], mine)
-        XCTAssertNotEqual(try colours()[0], mine)
+        try assertGoes([(0, Hue(16).first), (0.45 * 21 / 40, mine.second), (21.0 / 40, mine.first)])
         view.frame.size.height = 90
         view.layoutIfNeeded()
         XCTAssertEqual(try box().height, 90)
+        try assertGoes([(0, Hue(16).first), (0.45 * 71 / 90, mine.second), (71.0 / 90, mine.first)])
         view.goOn(from: nil, eased: false)
         XCTAssertEqual(try box().width, 0)
-        XCTAssertEqual(try colours(), [mine, mine])
+        try assertGoes([(0, mine.second), (0, mine.second), (71.0 / 90, mine.first)])
     }
 
     private func text(_ number: Int) -> Message { message(number, .text(text: "hi", replyTo: nil, emojis: [])) }

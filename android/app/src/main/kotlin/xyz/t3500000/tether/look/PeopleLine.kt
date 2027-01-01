@@ -109,7 +109,7 @@ fun PeopleLine(mates: List<Mate>, modifier: Modifier = Modifier, there: Boolean 
                                 mate.name,
                                 Modifier.offset(y = (seat.at.y + Seats.ACROSS / 2 + 5).dp).goesWith(motion, mate.id, seat.at, picture = false)
                                     .widthIn(max = (Seats.APART - 6).dp).clearAndSetSemantics {},
-                                color = mate.hue.name, style = nameWords, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = nameWords.beside(mate.hue), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

@@ -10,8 +10,12 @@ import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
 import xyz.t3500000.tether.core.Quote
+import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.Tie
+import xyz.t3500000.tether.look.Turns
+import xyz.t3500000.tether.look.Ways
+import xyz.t3500000.tether.look.way
 
 /** What one row of a chat shows. */
 internal data class ShownMessage(
@@ -56,6 +60,13 @@ internal data class ShownMessage(
             message.happened -> Strand.SIGN / 2
             else -> 0f
         }
+
+    /** How the line goes on from the mark over it. */
+    val marks get() = Tie(below = beadAt, half = beadHalf)
+
+    /** What colours it goes through from here: this one's, those of whoever is next, and between two signs of the same person's another one's, too. */
+    fun turns(hue: Hue, next: Hue, other: Hue, ways: Ways = ::way): Turns =
+        if (message.happened && next === hue && !tie.ends) Turns.between(other, hue, back = !tie.right, ways) else Turns.beside(tie, hue, next, ways)
 }
 
 /** Nobody said it. */
@@ -109,17 +120,19 @@ internal fun shownMessages(messages: List<Message>, newFrom: String?, all: Boole
             heading = !message.happened && (new || before == null || !message.continues(before)),
         )
     }
-    // From each to the next, on one side and then on the other.
+    // From each to the next, on one side and then on the other, and in a few in a row there and back.
     var right = false
+    var back = false
     for (at in rows.indices) {
         val row = rows[at]
         if (row.first) right = !right
+        back = !row.first && !back
         val next = rows.getOrNull(at + 1)
         rows[at] = row.copy(
-            tie = if (next == null) Tie(row.first, right = right, below = Strand.END, ends = true)
+            tie = if (next == null) Tie(row.first, right = right, below = Strand.END, ends = true, back = back)
             else Tie(
                 row.first, next.first, right, if (next.marked) Strand.DAY_AT else next.beadAt,
-                next.message.senderUsername.takeIf { !next.message.outgoing },
+                if (next.marked) Strand.DAY_HALF else next.beadHalf, next.message.senderUsername.takeIf { !next.message.outgoing }, back = back,
             ),
         )
     }
@@ -157,12 +170,19 @@ private fun Message.bare() = copy(
 private val nothing = ByteArray(0)
 private fun Attachment.bare() = copy(sha256 = nothing, key = nothing, loudness = nothing)
 
-/** The line beside them bends to the same sides as before, whatever came above them. */
+/** The line beside them bends to the same sides as before, and turns the same way, whatever came above them. */
 internal fun List<ShownMessage>.bendingLike(before: List<ShownMessage>): List<ShownMessage> {
-    val sides = before.associate { it.id to it.tie.right }
+    val ties = before.associate { it.id to it.tie }
     // The newest that was there: an older one can have become part of an album.
-    val known = firstOrNull { it.id in sides } ?: return this
-    return if (known.tie.right == sides[known.id]) this else map { it.copy(tie = it.tie.copy(right = !it.tie.right)) }
+    val known = firstOrNull { it.id in ties } ?: return this
+    val right = known.tie.right != ties.getValue(known.id).right
+    // All of a few in a row turn round together, or the line wouldn't be whole: as the newest of them that was there did.
+    var run = 0
+    val runs = map { if (it.tie.last) ++run else run }
+    val back = indices.filter { this[it].id in ties }.distinctBy { runs[it] }
+        .filter { ties.getValue(this[it].id).back != this[it].tie.back }.map { runs[it] }.toSet()
+    if (!right && back.isEmpty()) return this
+    return mapIndexed { at, row -> row.copy(tie = row.tie.copy(right = row.tie.right != right, back = row.tie.back != (runs[at] in back))) }
 }
 
 /** Which row a message is in: one of an album, or of several deleted, is shown with the first of them. */

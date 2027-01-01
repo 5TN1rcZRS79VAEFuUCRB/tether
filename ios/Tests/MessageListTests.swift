@@ -470,9 +470,9 @@ final class MessageListTests: XCTestCase {
     func testTheLineGoesOnFromWhereTheListEnds() async throws {
         let chat = Chat(rows(60))
         // Beside every third row it's still the one's before.
-        chat.line = { row, y, _ in row % 3 == 1 ? nil : LineAt(aside: Double(row) * 1000 + y, hue: Hue(0), next: Hue(1)) }
+        chat.line = { row, y, _ in row % 3 == 1 ? nil : LineAt(aside: Double(row) * 1000 + y, colour: Hue(0).first.cg) }
         try show(chat)
-        let line = StrandEndView(Hue(0))
+        let line = StrandEndView(Hue(0), half: 19)
         chat.place.take(line)
         await wait(0.4)
         var others = Set<Int>()

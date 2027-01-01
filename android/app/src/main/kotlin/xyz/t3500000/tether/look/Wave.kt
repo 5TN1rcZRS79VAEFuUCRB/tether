@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -78,12 +79,13 @@ fun Wave(
                 val wide = size.width / density - THICK
                 val high = size.height / density
                 val line = swinging(wide, loudness)
+                val colours = Brush.horizontalGradient(hue.both, 0f, wide)
                 onDrawBehind {
                     val gone = wide * now.coerceIn(0f, 1f)
                     alongside {
                         translate(THICK / 2, high / 2) {
-                            clipRect(-THICK, -high, gone, high) { drawPath(line, hue.line, style = voiceLine) }
-                            clipRect(gone, -high, wide + THICK, high) { drawPath(line, hue.line, 0.42f, voiceLine) }
+                            clipRect(-THICK, -high, gone, high) { drawPath(line, colours, style = voiceLine) }
+                            clipRect(gone, -high, wide + THICK, high) { drawPath(line, colours, 0.42f, voiceLine) }
                         }
                     }
                 }
@@ -125,7 +127,7 @@ private fun swinging(wide: Float, loudness: ByteArray) = Path().apply {
 /** How loud the last moments of a recording were: your line swings with it, the newest at the end. */
 @Composable
 fun Levels(levels: List<Float>, modifier: Modifier = Modifier) {
-    val colour = LocalMine.current.line
+    val mine = LocalMine.current
     Canvas(modifier.height(28.dp)) {
         val apart = 7f
         val wide = size.width / density
@@ -146,7 +148,8 @@ fun Levels(levels: List<Float>, modifier: Modifier = Modifier) {
             }
             lineTo(min(x, 0f), if (x > 0) middle else y)
         }
-        alongside { clipRect(0f, 0f, wide, middle * 2) { drawPath(line, colour, style = voiceLine) } }
+        val colours = Brush.horizontalGradient(mine.both, 0f, wide)
+        alongside { clipRect(0f, 0f, wide, middle * 2) { drawPath(line, colours, style = voiceLine) } }
     }
 }
 

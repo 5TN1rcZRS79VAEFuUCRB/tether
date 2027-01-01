@@ -164,7 +164,7 @@ enum Notice {
 }
 
 /// Pictures for notifications, the same as in the app: the one of someone or
-/// of a group, or the name's initials in the colour that goes with it.
+/// of a group, or the name's initials on the colours that go with it.
 enum Pictures {
     static func of(_ client: TetherClient, _ id: String, _ name: String) -> UIImage {
         let whole = CGRect(x: 0, y: 0, width: 192, height: 192)
@@ -181,9 +181,13 @@ enum Pictures {
                 own.draw(in: CGRect(x: whole.midX - size.width / 2, y: whole.midY - size.height / 2, width: size.width, height: size.height))
             } else {
                 let hue = hue(name, client)
-                hue.touch(0.36, 0.046).ui.setFill()
-                renderer.fill(whole)
-                write(faceOf(name: name).initials, hue.itself.ui, in: whole)
+                let colours = [hue.upper.cg, hue.lower.cg] as CFArray
+                if let ground = CGGradient(colorsSpace: nil, colors: colours, locations: nil) {
+                    renderer.cgContext.drawLinearGradient(
+                        ground, start: .zero, end: CGPoint(x: whole.maxX, y: whole.maxY), options: []
+                    )
+                }
+                write(faceOf(name: name).initials, hue.written.ui, in: whole)
             }
         }
     }
@@ -225,6 +229,11 @@ extension Tone {
     var ui: UIColor {
         let (red, green, blue) = parts
         return UIColor(red: red, green: green, blue: blue, alpha: 1)
+    }
+
+    var cg: CGColor {
+        let (red, green, blue) = parts
+        return CGColor(srgbRed: red, green: green, blue: blue, alpha: 1)
     }
 }
 

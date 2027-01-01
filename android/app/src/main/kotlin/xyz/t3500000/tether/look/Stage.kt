@@ -10,7 +10,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.lerp
 import kotlin.math.PI
@@ -31,17 +30,17 @@ import xyz.t3500000.tether.core.PaneKind
  * between those that fill the display, and from one small one to the next, up
  * to the edge. (The iPhone's one is ios/Tether/Look/Stage.swift.)
  */
-class Stage : Moves() {
+class Stage(private val ways: Ways = ::way) : Moves() {
     /** Somebody's picture, or a shared screen. */
-    class Pane internal constructor(val id: String) {
+    class Pane internal constructor(val id: String, hue: Hue) {
         /** Where it belongs, and what it is there. */
         var home by mutableStateOf(Rect.Zero)
             private set
         var kind by mutableStateOf(PaneKind.FILLING)
             private set
 
-        /** Their colour. */
-        var line = Shade.ink
+        /** Their colours. */
+        var hue = hue
             internal set
 
         /** Where it is. What's laid out by one of these isn't laid out again when others change. */
@@ -136,7 +135,7 @@ class Stage : Moves() {
     /** Where one piece of the line ends at another, and is tied round it. */
     class Tied(val at: Offset, val upright: Boolean, val by: Pane)
 
-    /** Between two pictures; its colour is `of` somebody, or goes from one's to the other's. */
+    /** Between two pictures; its colours are those `of` somebody, or go from one's to the other's. */
     private class Piece(val from: Offset, val to: Offset, val beside: List<Pane>, val of: Pane?)
 
     /** A piece of the line, as it is just now. */
@@ -145,8 +144,8 @@ class Stage : Moves() {
         val to: Offset,
         /** How far its middle hangs beside the straight way. */
         val sag: Offset,
-        val first: Color,
-        val second: Color,
+        /** From where it begins to its end, evenly. */
+        val colours: List<Color>,
         val there: Float,
         /** Who shakes it: from where it begins, from its end, or all of it from beside. */
         private val begins: Pane? = null,
@@ -207,14 +206,14 @@ class Stage : Moves() {
      * numbers: the others, then you, then what's shared, if something is. With
      * [still] all of it is there at once.
      */
-    fun set(size: Size, who: List<Pair<String, Color>>, places: CallPanes, still: Boolean) {
+    fun set(size: Size, who: List<Pair<String, Hue>>, places: CallPanes, still: Boolean) {
         val before = panes.associateBy { it.id }
         val first = before.isEmpty()
         this.size = size
         this.still = still
-        val all = who.zip(places.people + listOfNotNull(places.screen)) { (id, line), place ->
-            (before[id] ?: Pane(id)).also {
-                it.line = line
+        val all = who.zip(places.people + listOfNotNull(places.screen)) { (id, hue), place ->
+            (before[id] ?: Pane(id, hue)).also {
+                it.hue = hue
                 it.belongs(place)
                 if (still || first) it.settle() else if (id !in before) it.settle(there = 0f)
             }
@@ -265,13 +264,13 @@ class Stage : Moves() {
     /** How much there's to see of what runs between the pictures. */
     val come get() = ((since - WAITS) / COMES).coerceIn(0f, 1f)
 
-    /** What runs between the pictures that fill the display. It's in the colour of whoever talks beside it. */
+    /** What runs between the pictures that fill the display. It's in the colours of whoever talks beside it. */
     fun between(): List<Wire> = pieces.map { piece ->
         val talks = piece.beside.maxBy(::loud)
-        fun Pane.shade() = lerp(line, talks.line, (loud(talks) * 1.6f).coerceAtMost(1f))
-        val one = piece.of ?: piece.beside.first()
-        val other = piece.of ?: piece.beside.last()
-        Wire(piece.from, piece.to, Offset.Zero, one.shade(), other.shade(), come, beside = talks, time = time, still = still)
+        val theirs = (loud(talks) * 1.6f).coerceAtMost(1f)
+        val all = ways((piece.of ?: piece.beside.first()).hue, 0f, (piece.of ?: piece.beside.last()).hue, 1f)
+        val colours = if (theirs == 0f) all else all.mapIndexed { at, one -> lerp(one, talks.hue.at(at / (all.size - 1f)), theirs) }
+        Wire(piece.from, piece.to, Offset.Zero, colours, come, beside = talks, time = time, still = still)
     }
 
     /** From each small one to the next, and from the last of them to the edge of the display. */
@@ -281,16 +280,19 @@ class Stage : Moves() {
         if (next == null) {
             val right = middle.x > size.width / 2
             val from = middle + Offset(if (right) pane.width / 2 else -pane.width / 2, 0f)
+            val leaves = spot(from - middle)
+            val colours = ways(pane.hue, leaves, (beyond ?: pane).hue, if (beyond == null) leaves else 1 - leaves)
             val to = Offset(if (right) size.width + 3 else -3f, pane.home.center.y)
             // While you hold it, it hangs.
             val sag = Offset(0f, min((to - from).getDistance() * 0.12f, 26f))
-            Wire(from, to, sag, pane.line, (beyond ?: pane).line, pane.there, pane, beyond, time = time, still = still)
+            Wire(from, to, sag, colours, pane.there, pane, beyond, time = time, still = still)
         } else {
             val there = next.place.center
             val side = if (there.x > middle.x) 0.5f else -0.5f
             val from = middle + Offset(side * pane.width, 0f)
             val to = there - Offset(side * next.width, 0f)
-            Wire(from, to, Offset(0f, 4f), pane.line, next.line, min(pane.there, next.there), pane, next, time = time, still = still)
+            val colours = ways(pane.hue, spot(from - middle), next.hue, spot(to - there))
+            Wire(from, to, Offset(0f, 4f), colours, min(pane.there, next.there), pane, next, time = time, still = still)
         }
     }
 
@@ -313,7 +315,7 @@ class StageBrush(private val stage: Stage) {
         if (stage.come == 0f) return
         for (wire in stage.between()) scope.draw(wire, cord)
         for (tied in stage.knots) {
-            knot.tie(scope, tied.at, if (tied.upright) 0f else PI.toFloat() / 2, tied.by.line, ground, alpha = stage.come)
+            knot.tie(scope, tied.at, if (tied.upright) 0f else PI.toFloat() / 2, tied.by.hue.line, ground, alpha = stage.come)
         }
     }
 
@@ -327,8 +329,8 @@ class StageBrush(private val stage: Stage) {
             // The last one goes wherever the edge is. Between two of them it's as good as level.
             val angle = if (last) atan2(way.y, way.x) else 0f
             val in_ = Offset(if (way.x > 0) thin.thick / 2 else -thin.thick / 2, 0f)
-            thin.tie(scope, wire.from - in_, angle, wire.first, ground, alpha = wire.there)
-            if (!last) thin.tie(scope, wire.to + in_, angle, wire.second, ground, alpha = wire.there)
+            thin.tie(scope, wire.from - in_, angle, wire.colours.first(), ground, alpha = wire.there)
+            if (!last) thin.tie(scope, wire.to + in_, angle, wire.colours.last(), ground, alpha = wire.there)
         }
     }
 
@@ -342,8 +344,6 @@ class StageBrush(private val stage: Stage) {
             val bend = (wire.from + wire.to) / 2f + wire.sag * 2f
             path.quadraticTo(bend.x, bend.y, wire.to.x, wire.to.y)
         }
-        val brush = if (wire.first == wire.second) SolidColor(wire.first)
-        else Brush.linearGradient(0.12f to wire.first, 0.88f to wire.second, start = wire.from, end = wire.to)
-        drawPath(path, brush, wire.there, cord.whole)
+        drawPath(path, Brush.linearGradient(wire.colours, wire.from, wire.to), wire.there, cord.whole)
     }
 }

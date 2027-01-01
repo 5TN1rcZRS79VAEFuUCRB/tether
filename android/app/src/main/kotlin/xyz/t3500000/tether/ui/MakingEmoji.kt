@@ -92,6 +92,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Tiles
 import xyz.t3500000.tether.look.focusedAtOnce
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.of
 import xyz.t3500000.tether.look.title
 import xyz.t3500000.tether.within
 
@@ -286,7 +287,7 @@ private fun Preview(tether: Tether, look: EmojiLook?, modifier: Modifier = Modif
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    me.username, Modifier.alignByBaseline().weight(1f, fill = false), mine.line, style = whoWords, maxLines = 1,
+                    me.username, Modifier.alignByBaseline().weight(1f, fill = false), style = whoWords.of(mine), maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(clockTime(remember { System.currentTimeMillis() }), Modifier.alignByBaseline(), Shade.faint, style = whenWords, maxLines = 1)

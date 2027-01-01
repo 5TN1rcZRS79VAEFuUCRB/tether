@@ -8,7 +8,14 @@ final class StageTests: XCTestCase {
 
     private func who(_ ids: [String]) -> [(id: String, hue: Hue)] { ids.map { ($0, hues[$0]!) } }
 
-    private func tone(_ id: String) -> Tone { hues[id]!.itself }
+    /// Where a piece is on somebody's right side, it has nearly reached the second of their colours.
+    private let (right, left) = (Hue.spot(Spot(1, 0)), Hue.spot(Spot(-1, 0)))
+
+    /// It goes from there in the one's colours to there in the other's.
+    private func assertEnds(_ wire: Stage.Wire, _ one: String, _ leaves: Double, _ other: String, _ comes: Double, line: UInt = #line) {
+        assertSame(wire.colours.first, hues[one]!.at((leaves * 8).rounded() / 8), line: line)
+        assertSame(wire.colours.last, hues[other]!.at((comes * 8).rounded() / 8), line: line)
+    }
 
     private func pane(_ kind: PaneKind, _ x: Double, _ y: Double, _ width: Double, _ height: Double) -> CallPane {
         CallPane(kind: kind, x: x, y: y, width: width, height: height)
@@ -136,8 +143,7 @@ final class StageTests: XCTestCase {
         let stage = stage(three, ["bob", "robin", "you"])
         let calm = stage.between()[0]
         XCTAssertFalse(calm.shakes)
-        XCTAssertEqual(calm.first, tone("bob"))
-        XCTAssertEqual(calm.second, tone("robin"))
+        assertEnds(calm, "bob", 0, "robin", 1)
 
         stage.setLoud("robin", 1)
         XCTAssert(run(stage, 0.3))
@@ -148,14 +154,15 @@ final class StageTests: XCTestCase {
         for (part, end) in [(0.0, Spot(0, 400)), (1, Spot(400, 400))] {
             XCTAssertLessThan((wire.point(part) - end).long, 0.1, "it's torn off at \(part)")
         }
-        XCTAssertEqual(wire.first, tone("robin"), "all of it has the talker's colour")
+        // All of it has the talker's.
+        assertEnds(wire, "robin", 0, "robin", 1)
         stage.step(1 / 60)
         XCTAssertGreaterThan((stage.between()[0].point(0.5) - wire.point(0.5)).long, 0.2, "it stands still")
 
         stage.setLoud("robin", 0)
         XCTAssertFalse(run(stage, 1), "it never stops")
         XCTAssertFalse(stage.between()[0].shakes)
-        XCTAssertEqual(stage.between()[0].first.kind, tone("bob").kind, accuracy: 0.1)
+        assertEnds(stage.between()[0], "bob", 0, "robin", 1)
     }
 
     /// With several of them, each piece belongs to those beside it.
@@ -169,8 +176,8 @@ final class StageTests: XCTestCase {
             knots: [CallKnot(x: 200, y: 400, upright: false, of: 0)]
         )
         let stage = stage(halves, ["bob", "robin", "you"])
-        // It has one colour where the core says whose it is.
-        XCTAssertEqual(stage.between()[2].first, tone("you"))
+        // It's in one person's where the core says whose it is.
+        assertEnds(stage.between()[2], "you", 0, "you", 1)
         stage.setLoud("robin", 0.8)
         run(stage, 0.3)
         XCTAssertEqual(stage.between().map(\.shakes), [true, false, true])
@@ -181,30 +188,29 @@ final class StageTests: XCTestCase {
 
     func testTheLineGoesFromYouToTheNearerEdge() {
         let stage = stage(two, ["bob", "you"])
-        let right = stage.small()[0]
-        XCTAssertEqual(right.from, Spot(386, 724.5))
-        XCTAssertEqual(right.to, Spot(403, 724.5))
+        let edge = stage.small()[0]
+        XCTAssertEqual(edge.from, Spot(386, 724.5))
+        XCTAssertEqual(edge.to, Spot(403, 724.5))
         // At its other end is whoever has the display.
-        XCTAssertEqual(right.first, tone("you"))
-        XCTAssertEqual(right.second, tone("bob"))
+        assertEnds(edge, "you", right, "bob", left)
 
         var other = two
         other.people[1] = pane(.small, 14, 660, 86, 129)
         stage.set(size: display, who: who(["bob", "you"]), places: other, still: false)
         run(stage, 3)
-        let left = stage.small()[0]
-        XCTAssertEqual(left.from.x, 14, accuracy: 0.1)
-        XCTAssertEqual(left.to.x, -3)
+        let turned = stage.small()[0]
+        XCTAssertEqual(turned.from.x, 14, accuracy: 0.1)
+        XCTAssertEqual(turned.to.x, -3)
+        assertEnds(turned, "you", left, "bob", right)
         // Between the others there's nobody at its other end.
-        XCTAssertEqual(self.stage(three, ["bob", "robin", "you"]).small()[0].second, tone("you"))
+        assertEnds(self.stage(three, ["bob", "robin", "you"]).small()[0], "you", right, "you", right)
     }
 
     func testSmallOnesAreTiedToEachOther() {
         let wires = stage(large, ["bob", "robin", "you"]).small()
         XCTAssertEqual(wires.map(\.from.x), [258, 386])
         XCTAssertEqual(wires[0].to.x, 300)
-        XCTAssertEqual(wires[0].first, tone("robin"))
-        XCTAssertEqual(wires[0].second, tone("you"))
+        assertEnds(wires[0], "robin", right, "you", left)
         // From right to left as well.
         let other = places([large.people[0], pane(.small, 142, 690, 58, 87), pane(.small, 14, 660, 86, 129)], strung: [1, 2], beyond: 0)
         let turned = stage(other, ["bob", "robin", "you"]).small()
@@ -283,7 +289,7 @@ final class StageTests: XCTestCase {
         let wire = stage.between()[0]
         XCTAssertFalse(wire.shakes)
         XCTAssertEqual(swing(wire), 0, accuracy: 0.01)
-        XCTAssertEqual(wire.first, tone("robin"))
+        assertEnds(wire, "robin", 0, "robin", 1)
         XCTAssertEqual(stage.loud(stage.pane("robin")!), 1)
         // Also when that's chosen in the middle of a word.
         let talks = self.stage(three, ["bob", "robin", "you"])
@@ -322,7 +328,7 @@ final class StageTests: XCTestCase {
     func testSomebodysColourCanChange() {
         let stage = stage(two, ["bob", "you"])
         stage.set(size: display, who: [("bob", Hue(6)), ("you", hues["you"]!)], places: two, still: false)
-        XCTAssertEqual(stage.small()[0].second, Hue(6).itself)
+        assertSame(stage.small()[0].colours.last, Hue(6).at((left * 8).rounded() / 8))
     }
 
     /// What a finger lands on is what's seen there.

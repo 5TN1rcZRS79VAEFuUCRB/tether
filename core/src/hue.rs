@@ -1,7 +1,9 @@
-//! Everybody has a colour: their name, the ring round their picture and their
-//! piece of the line that ties everybody together wear it. It's their picture's
-//! main colour, toned so that it works on dark grounds whatever it is. Whoever
-//! has no picture, or one without a clear colour, gets one of a few for names.
+//! Everybody has two colours, one going over into the other: their name, the
+//! ring round their picture and their piece of the line that ties everybody
+//! together wear them. Where there's a picture, its main colour is among them,
+//! at its best on dark grounds whatever the picture is like. Whoever has none,
+//! or one without a clear colour, gets those that go with their name. People
+//! whom one knows look clearly different while there's room.
 
 use std::collections::HashMap;
 
@@ -9,100 +11,187 @@ use rusqlite::Connection;
 
 use crate::{Client, error::Result};
 
-/// The colours for names come first (as angles, in OKLCH): red, orange, indigo,
-/// green, teal, cyan, blue, violet and pink. …
-const NAMES: [f64; 9] = [18.0, 52.0, 273.0, 148.0, 178.0, 212.0, 246.0, 300.0, 345.0];
-/// … Then come the pictures', in so many steps around the circle, …
-const STEPS: usize = 24;
-const STEP: f64 = 360.0 / STEPS as f64;
-/// … each as strong as in calm pictures, in most, and in vivid ones.
-const STRENGTHS: [f64; 3] = [0.72, 1.0, 1.12];
+/// The first colour of each pair, as an angle (in OKLCH): from green over blue,
+/// violet, pink and red to orange, each as different from the next as eyes see
+/// it. Yellow is only ever a second one, as it's mustard on signs and olive on
+/// dark grounds, and nobody wears the yellowish green after it.
+const FIRSTS: [f64; 20] = [
+    150.0, 165.0, 181.0, 197.0, 211.0, 225.0, 239.0, 252.0, 265.0, 279.0, 292.0, 305.0, 318.0, 331.0, 344.0, 357.0,
+    370.0, 382.0, 393.0, 404.0,
+];
+/// So much further round is the second. They all go the same way, as gold and
+/// orange would look like orange and gold.
+const FURTHER: f64 = 46.0;
 
-/// How many colours there are.
-pub const HUES: u8 = (NAMES.len() + STEPS * STRENGTHS.len()) as u8;
+/// How many pairs there are.
+pub const HUES: u8 = FIRSTS.len() as u8;
 
-/// Where a device keeps who was given which: "id=hue id=hue", …
+/// How light and how strong each kind looks best on dark grounds: orange as
+/// light as yellow would be beige.
+const BEST: [[f64; 3]; 17] = [
+    [0.0, 0.735, 0.165],
+    [22.0, 0.715, 0.165],
+    [45.0, 0.755, 0.15],
+    [60.0, 0.79, 0.145],
+    [78.0, 0.835, 0.15],
+    [95.0, 0.885, 0.15],
+    [150.0, 0.795, 0.16],
+    [165.0, 0.8, 0.138],
+    [180.0, 0.81, 0.125],
+    [205.0, 0.805, 0.12],
+    [230.0, 0.775, 0.12],
+    [248.0, 0.74, 0.135],
+    [268.0, 0.695, 0.15],
+    [285.0, 0.695, 0.155],
+    [300.0, 0.72, 0.155],
+    [325.0, 0.745, 0.165],
+    [360.0, 0.735, 0.165],
+];
+
+/// So many steps from each other, two are clearly different.
+const ENOUGH: f64 = 4.0;
+/// How much it speaks against one that it's a step further from a picture's
+/// own colour: as much as being so much nearer to somebody else's.
+const ASIDE: f64 = 0.15;
+
+/// Where a device keeps who was given which, and what their picture had then
+/// (nothing if it was for their name): "id=hue.hue:hue id=:hue", …
 const GIVEN: &str = "colours";
-/// … and what the pictures have, each with which one it is; no hue if it has no
-/// clear one: "id=which:hue id=which:".
+/// … and what the pictures have, each with which one it is; nothing if it has
+/// no clear colour: "id=which:hue.hue id=which:".
 const SEEN: &str = "picture-colours";
 /// How pictures are looked at. With another number here, each is looked at
-/// again, and keeps the colour it had until then.
-const LOOK: u8 = 2;
+/// again, and people keep the colours they had until then.
+const LOOK: u8 = 4;
 
-/// What a colour looks like, as eyes see it (OKLCH).
+/// A colour as eyes see it (OKLCH).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tone {
-    /// Lines and names: how light, from 0 to 1, how strong, from grey at 0 to
-    /// about 0.3, and of which kind, as an angle.
+    /// How light, from 0 to 1, …
     pub light: f64,
+    /// … how strong, from grey at 0 to about 0.3, …
     pub strong: f64,
+    /// … and of which kind, as an angle.
     pub angle: f64,
-    /// Dark grounds with a touch of it: of which kind they are, …
-    pub ground: f64,
-    /// … and how much of a touch, 1 being usual.
-    pub touch: f64,
 }
 
-/// The one with this number.
-pub fn tone(hue: u8) -> Tone {
-    let hue = usize::from(hue % HUES);
-    let (angle, strength) = match hue.checked_sub(NAMES.len()) {
-        Some(hue) => (greener((hue / STRENGTHS.len()) as f64 * STEP), STRENGTHS[hue % STRENGTHS.len()]),
-        None => (NAMES[hue], 1.0),
-    };
-    // Yellow is only yellow when it's light: darker it's mustard, and olive
-    // when it's darkest. So it's lighter, on a warm brown.
-    let yellow = |width: f64| (-((angle - 97.0) / width).powi(2) / 2.0).exp();
-    Tone {
-        light: 0.8 + 0.075 * yellow(17.0),
-        strong: (0.095 + 0.012 * yellow(17.0)) * strength,
-        angle,
-        ground: angle - 24.0 * yellow(15.0),
-        touch: (1.0 - 0.25 * yellow(17.0)) * strength.min(1.05),
+/// What somebody's colours look like.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Colours {
+    /// Lines and names go from this one …
+    pub first: Tone,
+    /// … to this one.
+    pub second: Tone,
+    /// Under the letters that stand for a picture it's darker, from this one …
+    pub upper: Tone,
+    /// … to this one.
+    pub lower: Tone,
+}
+
+/// Those with this number.
+pub fn colours(hue: u8) -> Colours {
+    let angle = FIRSTS[usize::from(hue % HUES)];
+    let (first, second) = (best(angle), best(angle + FURTHER));
+    let darker =
+        |tone: Tone, light, strong, angle| Tone { light: tone.light * light, strong: tone.strong * strong, angle };
+    // Yellow is olive when it's dark: that's brown instead.
+    let yellow = (-((second.angle - 92.0) / 18.0).powi(2) / 2.0).exp();
+    Colours {
+        first,
+        second,
+        upper: darker(first, 0.7, 0.86, first.angle),
+        lower: darker(second, 0.52, 0.78, second.angle - 25.0 * yellow),
     }
 }
 
-/// Nobody wears the yellowish green between yellow (105) and green: a picture
-/// that has it, as every lawn does, gives a real green, and those that follow
-/// make room for it.
-fn greener(angle: f64) -> f64 {
-    const LEAST: f64 = 141.0;
-    const NEXT: f64 = 165.0;
-    let part = (NEXT - angle) / (NEXT - 105.0 - STEP);
-    if (0.0..=1.0).contains(&part) { NEXT - part * (NEXT - LEAST) } else { angle }
+/// From one colour to another, both included: as strong all the way as they
+/// are themselves, and not through grey. Only the yellowish green between gold
+/// and green, which nobody wears, is a soft one.
+pub fn way(from: Tone, to: Tone) -> Vec<Tone> {
+    const PIECES: u32 = 6;
+    let part = |at: u32| f64::from(at) / f64::from(PIECES);
+    let mut turn = (to.angle - from.angle + 540.0).rem_euclid(360.0) - 180.0;
+    // Rather the other way round than through the yellowish green that nobody
+    // wears, if that isn't much longer.
+    let green = (1..PIECES).any(|at| (106.0..138.0).contains(&(from.angle + turn * part(at)).rem_euclid(360.0)));
+    if green && turn.abs() > 125.0 {
+        turn -= 360.0 * turn.signum();
+    }
+    let between = |from: f64, to: f64, at: u32| from + (to - from) * part(at);
+    (0..=PIECES)
+        .map(|at| {
+            let angle = (from.angle + turn * part(at)).rem_euclid(360.0);
+            let soft = (1.0 - (angle - 120.0).abs() / 30.0).max(0.0);
+            Tone {
+                light: between(from.light, to.light, at) + 0.05 * soft,
+                strong: between(from.strong, to.strong, at) * (1.0 - 0.5 * soft),
+                angle,
+            }
+        })
+        .collect()
 }
 
-/// The one that goes with a name, the same on all devices.
+fn best(angle: f64) -> Tone {
+    let angle = angle.rem_euclid(360.0);
+    let next = BEST.iter().position(|[known, ..]| *known > angle).unwrap_or(BEST.len() - 1);
+    let ([from, light, strong], [to, next_light, next_strong]) = (BEST[next - 1], BEST[next]);
+    let part = (angle - from) / (to - from);
+    Tone { light: light + (next_light - light) * part, strong: strong + (next_strong - strong) * part, angle }
+}
+
+/// The pair for a picture's colour. Red, orange and gold are in so many of them
+/// that they go to the few warm ones, and a yellowish green, as every lawn has
+/// it, gives a real green.
+fn with(angle: f64) -> u8 {
+    let first = match angle.rem_euclid(360.0) {
+        red @ 0.0..45.0 => 360.0 + red * 25.0 / 45.0,
+        gold @ 45.0..112.0 => 385.0 + (gold - 45.0) * 19.0 / 67.0,
+        112.0..150.0 => 150.0,
+        other => other,
+    };
+    let off = |hue: &usize| (FIRSTS[*hue] - first).abs();
+    (0..FIRSTS.len()).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(0) as u8
+}
+
+/// How many steps two are from each other.
+fn apart(one: u8, other: u8) -> f64 {
+    f64::from(one.abs_diff(other))
+}
+
+fn degrees(one: f64, other: f64) -> f64 {
+    ((one - other + 540.0) % 360.0 - 180.0).abs()
+}
+
+/// The pair that goes with a name, the same on all devices.
 pub fn hue(name: &str) -> u8 {
     // Both halves have a say: the end of this hash alone changes little from
     // one short name to the next.
     let hash = name.bytes().fold(5381u32, |hash, byte| hash.wrapping_mul(33) ^ u32::from(byte));
-    ((hash ^ (hash >> 15)) % NAMES.len() as u32) as u8
+    ((hash ^ (hash >> 15)) % u32::from(HUES)) as u8
 }
 
-/// The main colour of a picture, or none if it hasn't got a clear one, as in
-/// black and white. It's given as the RGBA bytes of a square (premultiplied,
-/// where one can see through), and looked at in the circle it's shown in.
-pub fn hue_of_picture(rgba: &[u8]) -> Option<u8> {
-    /// This many points across are enough, …
+/// The pair for a picture's main colour, and perhaps one for a second, quite
+/// different one; or none if it hasn't got a clear one, as in black and white. It's given as the
+/// RGBA bytes of a square (premultiplied, where one can see through), and
+/// looked at in the circle it's shown in.
+pub fn hues_of_picture(rgba: &[u8]) -> Vec<u8> {
+    /// This many points across are enough.
     const POINTS: usize = 48;
-    /// … and their colours are counted by angle, in so many bins …
-    const BINS: usize = 72;
-    const BIN: f64 = 360.0 / BINS as f64;
-    /// … to find the one with most of it up to this far around.
-    const AROUND: f64 = 25.0;
     /// Weaker than this it's grey, …
     const GREY: f64 = 0.03;
     /// … and stronger than this makes no difference.
-    const FULL: f64 = 0.23;
-    /// That much a point must have of it on average: little, as fair hair in
-    /// front of a white wall is a colour to go by, too.
-    const CLEAR: f64 = 0.0035;
+    const FULL: f64 = 0.2;
+    /// That much a point must have of a colour on average: little, as a small
+    /// sign on a white wall is one to go by, too.
+    const CLEAR: f64 = 0.0016;
+    /// So far from the main one it's another colour, …
+    const OTHER: f64 = 42.0;
+    /// … and counts if there's at least this part as much of it.
+    const PART: f64 = 0.16;
 
     let side = (rgba.len() / 4).isqrt();
     if side < POINTS || side * side * 4 != rgba.len() {
-        return None;
+        return Vec::new();
     }
     let mut points = Vec::with_capacity(POINTS * POINTS);
     let edge = |point: usize| point * side / POINTS;
@@ -120,16 +209,36 @@ pub fn hue_of_picture(rgba: &[u8]) -> Option<u8> {
         }
         let many = f64::from(((edge(row + 1) - edge(row)) * (edge(column + 1) - edge(column))) as u32);
         let [red, green, blue, _] = sums.map(|sum| f64::from(sum) / many / 255.0);
-        let (strong, angle) = strong_and_angle(red, green, blue);
-        let mut weight = (strong.min(FULL) - GREY).max(0.0);
-        // Skin and wood are in nearly every photo, and say little about it.
-        if strong < 0.1 && (35.0..85.0).contains(&angle) {
-            weight *= 0.6;
+        let Tone { light, strong, angle } = seen_as(red, green, blue);
+        let mut weight = (strong.min(FULL) - GREY).max(0.0).powf(1.25);
+        // Skin, wood and sand are in nearly every photo, and say little about
+        // it, …
+        if strong < 0.125 && (30.0..88.0).contains(&angle) {
+            weight *= 0.35;
         }
-        points.push((angle, strong, weight));
+        // … like what's almost black, or blown out.
+        weight *= ((light - 0.12) / 0.2).clamp(0.0, 1.0) * ((1.01 - light) / 0.06).clamp(0.0, 1.0);
+        points.push((angle, weight));
     }
+    let Some((main, clear)) = most(&points).filter(|(_, clear)| *clear >= CLEAR) else { return Vec::new() };
+    points.iter_mut().filter(|(angle, _)| degrees(*angle, main) <= OTHER).for_each(|(_, weight)| *weight = 0.0);
+    let second = most(&points).filter(|(_, much)| *much >= (clear * PART).max(CLEAR / 2.0));
+    let mut hues = vec![with(main)];
+    hues.extend(second.map(|(angle, _)| with(angle)).filter(|hue| *hue != hues[0]));
+    hues
+}
+
+/// The angle that there's most of around it among points with an angle and a
+/// weight each, and how much a point has of that on average.
+fn most(points: &[(f64, f64)]) -> Option<(f64, f64)> {
+    /// They're counted in so many bins …
+    const BINS: usize = 72;
+    const BIN: f64 = 360.0 / BINS as f64;
+    /// … to find the one with most of it up to this far around.
+    const AROUND: f64 = 25.0;
+
     let mut bins = [0.0; BINS];
-    for (angle, _, weight) in &points {
+    for (angle, weight) in points {
         let (bin, part) = ((angle / BIN) as usize, (angle / BIN).fract());
         bins[bin % BINS] += weight * (1.0 - part);
         bins[(bin + 1) % BINS] += weight * part;
@@ -138,27 +247,17 @@ pub fn hue_of_picture(rgba: &[u8]) -> Option<u8> {
         (0..=18).map(|at| bins[(bin + BINS + at - 9) % BINS] * (-((at as f64 - 9.0) / 3.0).powi(2) / 2.0).exp()).sum()
     };
     let most = (0..BINS).max_by(|a, b| near(*a).total_cmp(&near(*b)))? as f64 * BIN;
-    let apart = |angle: f64| (angle - most + 540.0) % 360.0 - 180.0;
-    let (mut all, mut turned, mut strong) = (0.0, 0.0, 0.0);
-    for (angle, strength, weight) in points.iter().filter(|(angle, ..)| apart(*angle).abs() < AROUND) {
+    let off = |angle: f64| (angle - most + 540.0) % 360.0 - 180.0;
+    let (mut all, mut turned) = (0.0, 0.0);
+    for (angle, weight) in points.iter().filter(|(angle, _)| off(*angle).abs() < AROUND) {
         all += weight;
-        turned += weight * apart(*angle);
-        strong += weight * strength;
+        turned += weight * off(*angle);
     }
-    if all / (points.len() as f64) < CLEAR {
-        return None;
-    }
-    let step = ((most + turned / all) / STEP).round() as usize % STEPS;
-    let strength = match strong / all {
-        ..0.07 => 0,
-        ..0.105 => 1,
-        _ => 2,
-    };
-    Some((NAMES.len() + step * STRENGTHS.len() + strength) as u8)
+    (all > 0.0).then(|| ((most + turned / all).rem_euclid(360.0), all / points.len() as f64))
 }
 
-/// Of a colour as screens have it, from 0 to 1 each.
-fn strong_and_angle(red: f64, green: f64, blue: f64) -> (f64, f64) {
+/// A colour as screens have it, from 0 to 1 each, the way eyes see it.
+fn seen_as(red: f64, green: f64, blue: f64) -> Tone {
     let linear = |part: f64| if part <= 0.040_45 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) };
     let (red, green, blue) = (linear(red), linear(green), linear(blue));
     let long = (0.412_221_470_8 * red + 0.536_332_536_3 * green + 0.051_445_992_9 * blue).cbrt();
@@ -166,7 +265,11 @@ fn strong_and_angle(red: f64, green: f64, blue: f64) -> (f64, f64) {
     let short = (0.088_302_461_9 * red + 0.281_718_837_6 * green + 0.629_978_700_5 * blue).cbrt();
     let a = 1.977_998_495_1 * long - 2.428_592_205 * middle + 0.450_593_709_9 * short;
     let b = 0.025_904_037_1 * long + 0.782_771_766_2 * middle - 0.808_675_766 * short;
-    (a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.0))
+    Tone {
+        light: 0.210_454_255_3 * long + 0.793_617_785 * middle - 0.004_072_046_8 * short,
+        strong: a.hypot(b),
+        angle: b.atan2(a).to_degrees().rem_euclid(360.0),
+    }
 }
 
 /// Who has which.
@@ -175,123 +278,177 @@ pub struct Hues {
     /// By name.
     pub of: HashMap<String, u8>,
     /// Whose picture hasn't been looked at yet, by id: `look_at_picture`, and
-    /// ask again. Until then they have one for their name.
+    /// ask again. Until then they keep the one they had.
     pub unseen: Vec<String>,
 }
 
 impl Client {
     /// The colours of you and these people, by name, and of those of the groups
-    /// that have one of their own. Both are given as names by id. The people
-    /// know each other: nobody without a picture has one that somebody else
-    /// has, while there are enough; and whoever was given one keeps it.
+    /// that have one of their own. Both are given as names by id. Whoever was
+    /// given one keeps it while their picture stays the same.
     pub fn hues(&self, people: HashMap<String, String>, groups: HashMap<String, String>) -> Result<Hues> {
-        let given = self.kept(GIVEN)?.unwrap_or_default();
-        let mut given: HashMap<String, u8> =
-            pairs(&given).filter_map(|(id, hue)| Some((id.to_owned(), hue.parse().ok()?))).collect();
+        let seen = read(&self.kept(SEEN)?.unwrap_or_default());
+        let pictures = pictures(&self.db())?;
+        let of_picture = |id: &str| match pictures.get(id) {
+            None => Some(Vec::new()),
+            Some(which) => seen.get(id).filter(|(seen, _)| Some(seen) == which.as_ref()).map(|(_, hues)| hues.clone()),
+        };
+        let person = |(id, name): (String, String)| Person { picture: of_picture(&id), id, name };
         let me = self.account().user_id;
-        // The same order each time, whoever wrote last.
-        let mut others: Vec<(String, String)> = people.into_iter().filter(|(id, _)| *id != me).collect();
-        others.sort();
-        let all: Vec<_> = [(me, self.username())].into_iter().chain(others).collect();
+        let mut others: Vec<Person> = people.into_iter().filter(|(id, _)| *id != me).map(person).collect();
+        // The same order on all devices.
+        others.sort_by(|a, b| a.id.cmp(&b.id));
+        let all: Vec<Person> = [person((me, self.username()))].into_iter().chain(others).collect();
 
-        let kept = self.kept(SEEN)?.unwrap_or_default();
-        let seen = seen(&kept);
-        let (mut worn, mut unseen) = (HashMap::new(), Vec::new());
-        let mut pictures: Vec<_> = pictures(&self.db())?.into_iter().collect();
-        pictures.sort();
-        for (id, which) in pictures {
-            if !groups.contains_key(&id) && !all.iter().any(|(person, _)| *person == id) {
-                continue;
-            }
-            let last = seen.get(id.as_str());
-            // Until a new one has been looked at, the last one's stays.
-            if let Some((_, Some(hue))) = last {
-                worn.insert(id.clone(), *hue);
-            }
-            if last.is_none_or(|(looked_at, _)| *looked_at != which) {
-                unseen.push(id);
-            }
+        let asked = all.iter().map(|person| &person.id).chain(groups.keys());
+        let is_here = |id: &&String| pictures.get(*id).is_some_and(Option::is_some);
+        let mut unseen: Vec<String> = asked.filter(is_here).filter(|id| of_picture(id).is_none()).cloned().collect();
+        unseen.sort();
+        let mut given = read(&self.kept(GIVEN)?.unwrap_or_default());
+        // Only once all pictures have been looked at: whoever has none goes by
+        // what's left.
+        if give_out(&all, &mut given) && unseen.is_empty() {
+            self.keep(GIVEN, &written(&given))?;
         }
-        if give_out(&all, &worn, &mut given) {
-            let given: Vec<String> = given.iter().map(|(id, hue)| format!("{id}={hue}")).collect();
-            self.keep(GIVEN, &given.join(" "))?;
-        }
-        let groups = groups.into_iter().filter_map(|(id, name)| Some((name, *worn.get(&id)?)));
-        let people = all.into_iter().filter_map(|(id, name)| Some((name, *worn.get(&id).or_else(|| given.get(&id))?)));
+        let groups = groups.into_iter().filter_map(|(id, name)| Some((name, *of_picture(&id)?.first()?)));
+        let people = all.into_iter().filter_map(|person| Some((person.name, *given.get(&person.id)?.1.first()?)));
         Ok(Hues { of: groups.chain(people).collect(), unseen })
     }
 
     /// `rgba` is what somebody's (or a group's) picture is made of, as
-    /// `hue_of_picture` takes it: from now on they wear its colour. Empty if it
+    /// `hues_of_picture` takes it: from now on they wear its colour. Empty if it
     /// can't be read.
     pub fn look_at_picture(&self, id: &str, rgba: &[u8]) -> Result<()> {
         let pictures = pictures(&self.db())?;
-        let Some(which) = pictures.get(id) else { return Ok(()) };
-        let kept = self.kept(SEEN)?.unwrap_or_default();
-        let mut seen = seen(&kept);
-        seen.retain(|id, _| pictures.contains_key(*id));
-        seen.insert(id, (which, hue_of_picture(rgba)));
-        let seen: Vec<String> = seen
-            .iter()
-            .map(|(id, (which, hue))| format!("{id}={which}:{}", hue.map(|hue| hue.to_string()).unwrap_or_default()))
-            .collect();
-        self.keep(SEEN, &seen.join(" "))
+        let Some(Some(which)) = pictures.get(id) else { return Ok(()) };
+        let mut seen = read(&self.kept(SEEN)?.unwrap_or_default());
+        seen.retain(|id, _| pictures.contains_key(id));
+        seen.insert(id.to_owned(), (which.clone(), hues_of_picture(rgba)));
+        self.keep(SEEN, &written(&seen))
+    }
+
+    /// Which ones this device has given out, for another one of yours.
+    pub(crate) fn colours_given(&self) -> Result<String> {
+        Ok(self.kept(GIVEN)?.unwrap_or_default())
+    }
+
+    /// Those of another device of yours: if it has given out more of them, as
+    /// when this one is new, people get the same ones here.
+    pub(crate) fn take_colours(&self, theirs: &str) -> Result<()> {
+        match taken_over(&self.colours_given()?, theirs) {
+            Some(all) => self.keep(GIVEN, &all),
+            None => Ok(()),
+        }
     }
 }
 
-/// Whose pictures are here, by id, and which ones: from when, how long, and
-/// how they're looked at. A new one's time comes first, and the last one stays
-/// until it's here itself.
-fn pictures(connection: &Connection) -> Result<HashMap<String, String>> {
+/// Whose pictures there are, by id, and which ones: from when, how long, and
+/// how they're looked at. None while it's still to come. A new one's time comes
+/// first, and the last one stays until it's here itself.
+fn pictures(connection: &Connection) -> Result<HashMap<String, Option<String>>> {
     let mut query = connection.prepare(
-        "SELECT user_id, changed_at || '.' || length(image) || '/' || ?1 FROM pictures
-         WHERE blob_id IS NOT NULL AND image IS NOT NULL",
+        "SELECT user_id, changed_at || '.' || length(image) || '/' || ?1 FROM pictures WHERE blob_id IS NOT NULL",
     )?;
     let rows = query.query_map([LOOK], |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn pairs(kept: &str) -> impl Iterator<Item = (&str, &str)> {
-    kept.split_whitespace().filter_map(|pair| pair.rsplit_once('='))
+/// What's kept about people: a word, and colours, by id.
+type Kept = HashMap<String, (String, Vec<u8>)>;
+
+fn read(kept: &str) -> Kept {
+    let one = |pair: &str| {
+        let (id, (word, hues)) = pair.split_once('=').and_then(|(id, rest)| Some((id, rest.split_once(':')?)))?;
+        let hues = hues.split_terminator('.').map(|hue| hue.parse().ok().filter(|hue| *hue < HUES));
+        Some((id.to_owned(), (word.to_owned(), hues.collect::<Option<_>>()?)))
+    };
+    kept.split_whitespace().filter_map(one).collect()
 }
 
-/// What's kept about pictures: which one each is, and its colour.
-fn seen(kept: &str) -> HashMap<&str, (&str, Option<u8>)> {
-    pairs(kept)
-        .filter_map(|(id, seen)| {
-            let (which, hue) = seen.split_once(':')?;
-            Some((id, (which, hue.parse().ok().filter(|hue| *hue < HUES))))
+fn written(kept: &Kept) -> String {
+    let all: Vec<String> = kept.iter().map(|(id, (word, hues))| format!("{id}={word}:{}", listed(hues))).collect();
+    all.join(" ")
+}
+
+fn listed(hues: &[u8]) -> String {
+    hues.iter().map(u8::to_string).collect::<Vec<_>>().join(".")
+}
+
+/// What this device has given out together with what another one has, if those
+/// are more.
+fn taken_over(ours: &str, theirs: &str) -> Option<String> {
+    let (mut ours, theirs) = (read(ours), read(theirs));
+    (theirs.len() > ours.len()).then(|| {
+        ours.extend(theirs);
+        written(&ours)
+    })
+}
+
+/// Somebody who's to have a colour.
+struct Person {
+    id: String,
+    name: String,
+    /// What their picture has: nothing if there's none, or none that's clear,
+    /// and `None` while that isn't known.
+    picture: Option<Vec<u8>>,
+}
+
+impl Person {
+    /// Whether they keep the one they were given: unless they've changed their
+    /// picture.
+    fn is_content(&self, given: &Kept) -> bool {
+        given.get(&self.id).is_some_and(|(had, hues)| {
+            hues.len() == 1 && self.picture.as_ref().is_none_or(|picture| listed(picture) == *had)
         })
-        .collect()
+    }
+
+    /// The best pair for them among people who have these: far from those, and
+    /// near to what their picture has.
+    fn best(&self, taken: &[u8]) -> u8 {
+        // And how much speaks against each.
+        let mut choice: Vec<(u8, f64)> = if let Some([own, others @ ..]) = self.picture.as_deref() {
+            // What else the picture has is as good as one not far from its own.
+            let aside = |hue| if others.contains(&hue) { 3.0 } else { apart(*own, hue) };
+            (0..HUES).map(|hue| (hue, aside(hue) * ASIDE)).collect()
+        } else {
+            (0..HUES).map(|step| ((hue(&self.name) + step * 7) % HUES, 0.0)).collect()
+        };
+        choice.sort_by(|(_, one), (_, other)| one.total_cmp(other));
+        let good =
+            |(hue, against): (u8, f64)| taken.iter().map(|other| apart(*other, hue)).fold(ENOUGH, f64::min) - against;
+        choice
+            .into_iter()
+            .reduce(|best, next| if good(next) > good(best) { next } else { best })
+            .map_or(0, |best| best.0)
+    }
 }
 
-/// `worn` are the colours of pictures, and `given` those given out before, by
-/// user id. Those change only where somebody without a picture's is new.
-/// Returns whether they did.
-fn give_out(people: &[(String, String)], worn: &HashMap<String, u8>, given: &mut HashMap<String, u8>) -> bool {
-    let mut uses = [0u32; NAMES.len()];
-    for (id, _) in people {
-        let hue = worn.get(id).or_else(|| given.get(id)).map(|hue| tone(*hue).angle);
-        let apart = |a: f64, b: f64| ((a - b + 540.0) % 360.0 - 180.0).abs();
-        let nearest =
-            hue.and_then(|hue| (0..NAMES.len()).min_by(|a, b| apart(NAMES[*a], hue).total_cmp(&apart(NAMES[*b], hue))));
-        if let Some(nearest) = nearest {
-            uses[nearest] += 1;
-        }
-    }
+/// Gives one to whoever is new or has a new picture; all others keep theirs.
+/// The first of these people is you. Returns whether anybody got one.
+fn give_out(people: &[Person], given: &mut Kept) -> bool {
+    let Some((you, others)) = people.split_first() else { return false };
+    let give = |person: &Person, hue: u8, given: &mut Kept| {
+        let had = listed(person.picture.as_deref().unwrap_or_default());
+        given.insert(person.id.clone(), (had, vec![hue]));
+    };
     let mut changed = false;
-    for (id, name) in people {
-        let has_one = given.get(id).is_some_and(|hue| usize::from(*hue) < NAMES.len());
-        if has_one || worn.contains_key(id) {
-            continue;
-        }
-        // Their name's, or else the next one that fewest have.
-        let first = usize::from(hue(name));
-        let fewest = uses.iter().min().copied().unwrap_or(0);
-        let hue = (0..uses.len()).map(|step| (first + step * 4) % uses.len()).find(|hue| uses[*hue] == fewest);
-        let hue = hue.unwrap_or(first);
-        uses[hue] += 1;
-        given.insert(id.clone(), hue as u8);
+    if !you.is_content(given) {
+        // Yours is always your picture's own, and whoever has nearly the same
+        // makes room.
+        let yours = you.best(&[]);
+        given.retain(|_, (_, hues)| hues.iter().all(|hue| apart(*hue, yours) >= ENOUGH));
+        give(you, yours, given);
+        changed = true;
+    }
+    let (content, mut new): (Vec<&Person>, Vec<&Person>) = others.iter().partition(|person| person.is_content(given));
+    let mut taken: Vec<u8> =
+        content.iter().chain([&you]).filter_map(|person| given.get(&person.id)?.1.first().copied()).collect();
+    // Those with a picture first, as they have less to choose from.
+    new.sort_by_key(|person| person.picture.as_ref().is_none_or(Vec::is_empty));
+    for person in new {
+        let hue = person.best(&taken);
+        taken.push(hue);
+        give(person, hue, given);
         changed = true;
     }
     changed
@@ -301,47 +458,95 @@ fn give_out(people: &[(String, String)], worn: &HashMap<String, u8>, given: &mut
 mod tests {
     use super::*;
 
-    fn person(name: &str) -> (String, String) {
-        (format!("id of {name}"), name.to_owned())
+    const ORANGE: u8 = 18;
+    const GREEN: u8 = 1;
+    const BLUE: u8 = 7;
+
+    fn person(name: &str, picture: &[u8]) -> Person {
+        Person { id: format!("id of {name}"), name: name.to_owned(), picture: Some(picture.to_vec()) }
+    }
+
+    /// Theirs, in this order.
+    fn hues(people: &[Person], given: &mut Kept) -> Vec<u8> {
+        give_out(people, given);
+        people.iter().map(|person| given[&person.id].1[0]).collect()
+    }
+
+    /// How many steps those two are from each other that look most alike.
+    fn nearest(hues: &[u8]) -> f64 {
+        let pairs = hues.iter().enumerate().flat_map(|(at, one)| hues[..at].iter().map(|other| apart(*one, *other)));
+        pairs.fold(f64::from(HUES), f64::min)
     }
 
     #[test]
     fn friends_have_different_colours() {
         let names = ["ada", "ben", "cleo", "dan", "eve", "finn", "gus", "hana", "ivo"];
-        let people: Vec<_> = names.iter().map(|name| person(name)).collect();
-        let (nobody, mut given) = (HashMap::new(), HashMap::new());
-        assert!(give_out(&people, &nobody, &mut given));
-        let mut hues: Vec<_> = given.values().copied().collect();
-        hues.sort_unstable();
-        assert_eq!(hues, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        let mut people: Vec<_> = names.iter().map(|name| person(name, &[])).collect();
+        let mut given = Kept::new();
+        let old = hues(&people, &mut given);
+        assert!(nearest(&old[..4]) >= ENOUGH && nearest(&old) >= 2.0, "{old:?}");
+        assert!(!give_out(&people, &mut given), "nobody is new");
         // Somebody else comes, and all the others stay as they are.
-        let old = given.clone();
-        let more: Vec<_> = [person("jo")].into_iter().chain(people).collect();
-        assert!(give_out(&more, &nobody, &mut given));
-        assert!(old.iter().all(|(id, hue)| given[id] == *hue));
-        assert!(!give_out(&more, &nobody, &mut given));
+        people.push(person("jo", &[ORANGE]));
+        assert_eq!(hues(&people, &mut given)[..9], old);
         // And nobody is left with one that no longer exists.
-        given.insert("id of ada".into(), 200);
-        assert!(give_out(&more, &nobody, &mut given));
-        assert!(usize::from(given["id of ada"]) < NAMES.len());
+        let mut given = read("idofada=:3 idofben=:200");
+        people.truncate(2);
+        people.iter_mut().for_each(|person| person.id.retain(|letter| letter != ' '));
+        assert_eq!(hues(&people, &mut given)[0], 3);
     }
 
     #[test]
-    fn nobody_gets_the_colour_of_somebodys_picture() {
-        let blue = |x: usize, _| if x < 128 { [30, 110, 220] } else { [240, 240, 240] };
-        let worn = HashMap::from([("id of ada".to_owned(), hue_of_picture(&square(blue)).unwrap())]);
-        let names = ["ada", "ben", "cleo", "dan", "eve", "finn", "gus", "hana", "ivo"];
-        let people: Vec<_> = names.iter().map(|name| person(name)).collect();
-        let mut given = HashMap::new();
-        give_out(&people, &worn, &mut given);
-        assert!(!given.contains_key("id of ada"), "she wears her picture's");
-        assert!(given.values().all(|hue| *hue != 6), "{given:?}");
+    fn pictures_that_look_alike_give_different_colours() {
+        let mut people: Vec<_> = ["you", "ada", "ben"].map(|name| person(name, &[ORANGE])).into();
+        people.push(person("dan", &[ORANGE, BLUE]));
+        people.push(person("eve", &[]));
+        let mut given = Kept::new();
+        let all = hues(&people, &mut given);
+        assert!(nearest(&all) >= 3.0, "{all:?}");
+        assert_eq!((all[0], all[3]), (ORANGE, BLUE), "your own, and the other one that a picture has");
+        assert!(apart(all[1], ORANGE) <= ENOUGH, "near to what the picture has: {all:?}");
+        // Whoever comes, and whatever somebody else changes to, they keep them.
+        people.insert(1, person("abe", &[GREEN]));
+        people[2].picture = Some(vec![GREEN]);
+        let later = hues(&people, &mut given);
+        assert_eq!((later[0], &later[3..]), (all[0], &all[2..]));
+        assert!(apart(later[1], GREEN) <= 3.0 && nearest(&later) >= 3.0, "{later:?}");
+        // While a new picture is on its way, too.
+        people[2].picture = None;
+        assert_eq!(hues(&people, &mut given), later);
+    }
+
+    #[test]
+    fn you_wear_your_own_pictures_colour() {
+        let mut people = vec![person("you", &[GREEN]), person("ada", &[BLUE]), person("ben", &[ORANGE])];
+        let mut given = Kept::new();
+        assert_eq!(hues(&people, &mut given), [GREEN, BLUE, ORANGE]);
+        people[0].picture = Some(vec![BLUE, GREEN]);
+        let now = hues(&people, &mut given);
+        assert_eq!((now[0], now[2]), (BLUE, ORANGE));
+        assert!(apart(now[1], BLUE) == ENOUGH && nearest(&now) >= ENOUGH, "{now:?}");
+    }
+
+    #[test]
+    fn nobody_moves_for_nothing() {
+        // When there are that many, what their picture has is better than being
+        // a little further from the next one.
+        let mut people: Vec<_> = (0..HUES).map(|hue| person(&hue.to_string(), &[hue])).collect();
+        let mut given = people
+            .iter()
+            .map(|person| {
+                (person.id.clone(), (listed(person.picture.as_ref().unwrap()), person.picture.clone().unwrap()))
+            })
+            .collect();
+        people.push(person("ada", &[BLUE]));
+        assert_eq!(hues(&people, &mut given).last(), Some(&BLUE));
     }
 
     #[test]
     fn a_name_has_the_same_colour_everywhere() {
-        // They mustn't change: other devices may have an older version.
-        for (name, expected) in [("", 8), ("alice", 5), ("bob", 0), ("noa", 6), ("Late shift", 6), ("Zoë", 1)] {
+        // They mustn't change any more: other devices may have an older version.
+        for (name, expected) in [("", 1), ("alice", 18), ("bob", 0), ("noa", 11), ("Late shift", 17), ("Zoë", 15)] {
             assert_eq!(hue(name), expected, "{name}");
         }
     }
@@ -358,63 +563,109 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_gives_its_main_colour() {
-        let looks = |picture: &[u8]| hue_of_picture(picture).map(tone).map(|tone| (tone.angle, tone.strong));
+    fn a_picture_gives_its_main_colours() {
         let plain = |colour: [u8; 3]| square(move |_, _| colour);
-        // Red as screens have it is at 29 degrees, green at 142 and blue at 264.
-        for (colour, angle) in [([255, 0, 0], 30.0), ([0, 255, 0], 149.0), ([0, 0, 255], 270.0), ([250, 0, 60], 15.0)] {
-            assert_eq!(looks(&plain(colour)).map(|(angle, _)| angle), Some(angle), "{colour:?}");
+        // Red, orange, skin, teal, blue as screens have it, violet, crimson.
+        let clear =
+            [[255, 0, 0], [250, 130, 20], [205, 130, 90], [0, 160, 150], [0, 0, 255], [150, 70, 230], [250, 0, 60]];
+        for colour in clear {
+            let hues = hues_of_picture(&plain(colour));
+            let [red, green, blue] = colour.map(|part| f64::from(part) / 255.0);
+            let from_first = (seen_as(red, green, blue).angle - FIRSTS[usize::from(hues[0])]).rem_euclid(360.0);
+            assert!(hues.len() == 1 && (from_first < FURTHER || from_first > 352.0), "{colour:?}: {hues:?}");
+        }
+        for green in [[0, 255, 0], [90, 140, 60], [150, 190, 40]] {
+            assert_eq!(hues_of_picture(&plain(green)), [0], "{green:?}");
         }
         // Black, white, and a grey with a touch of blue have none.
         for colour in [[0, 0, 0], [255, 255, 255], [120, 122, 128]] {
-            assert_eq!(hue_of_picture(&plain(colour)), None, "{colour:?}");
+            assert!(hues_of_picture(&plain(colour)).is_empty(), "{colour:?}");
         }
         // A small blue sign on white has one, if it's not tiny.
         let sign = |across: usize| {
-            square(
-                move |x, y| if x.abs_diff(128).max(y.abs_diff(128)) < across / 2 { [30, 110, 220] } else { [255; 3] },
-            )
+            hues_of_picture(&square(move |x, y| {
+                if x.abs_diff(128).max(y.abs_diff(128)) < across / 2 { [40, 130, 220] } else { [255; 3] }
+            }))
         };
-        assert_eq!(looks(&sign(80)).map(|(angle, _)| angle), Some(255.0));
-        assert_eq!(hue_of_picture(&sign(20)), None);
+        assert_eq!((sign(80), sign(12)), (vec![BLUE], vec![]));
         // A face in front of a lawn has the lawn's, although it takes more room.
-        let lawn =
-            square(
-                |x, y| if (x as f64 - 128.0).hypot(y as f64 - 128.0) < 90.0 { [205, 160, 130] } else { [90, 140, 60] },
-            );
-        assert_eq!(looks(&lawn).map(|(angle, _)| angle), Some(149.0));
-        // Fair hair in front of a white wall is enough, and calm.
-        let fair = square(|x, _| if x < 128 { [222, 200, 172] } else { [240, 239, 237] });
-        assert_eq!(looks(&fair).map(|(angle, strong)| (angle, strong < 0.075)), Some((75.0, true)));
+        let round = |x: usize, y: usize| (x as f64 - 128.0).hypot(y as f64 - 128.0);
+        let lawn = square(|x, y| if round(x, y) < 90.0 { [205, 160, 130] } else { [90, 140, 60] });
+        assert_eq!(hues_of_picture(&lawn)[0], 0);
+        // Red with some blue has both, and with a little of it only the red.
+        let flag = |blue| hues_of_picture(&square(move |x, _| if x < blue { [40, 130, 220] } else { [210, 40, 40] }));
+        assert_eq!((&flag(110)[1..], flag(20).len()), (&[BLUE][..], 1));
         // What's outside of the circle isn't seen.
-        let corners =
-            square(|x, y| if (x as f64 - 128.0).hypot(y as f64 - 128.0) > 132.0 { [255, 0, 0] } else { [90, 90, 90] });
-        assert_eq!(hue_of_picture(&corners), None);
-        // Calm pictures have calm colours, and vivid ones none that glare.
-        let strong = |colour| looks(&plain(colour)).unwrap().1;
-        assert!(strong([200, 180, 150]) < 0.075, "{}", strong([200, 180, 150]));
-        assert!(strong([255, 0, 0]) < 0.11, "{}", strong([255, 0, 0]));
+        let corners = square(|x, y| if round(x, y) > 132.0 { [255, 0, 0] } else { [90, 90, 90] });
+        assert!(hues_of_picture(&corners).is_empty());
         // Whatever comes instead of a square is no picture.
-        assert_eq!(hue_of_picture(&[]), None);
-        assert_eq!(hue_of_picture(&[200; 4099]), None);
+        assert!(hues_of_picture(&[]).is_empty() && hues_of_picture(&[200; 4099]).is_empty());
     }
 
     #[test]
     fn no_colour_is_mustard() {
         for hue in 0..HUES {
-            let tone = tone(hue);
-            let yellow = (75.0..115.0).contains(&tone.angle);
-            assert!(!yellow || usize::from(hue) >= NAMES.len(), "only pictures have yellow");
-            assert!(!yellow || (tone.light > 0.83 && tone.ground < 95.0 && tone.touch < 0.95), "{tone:?}");
-            assert!(tone.light >= 0.8 && tone.strong > 0.06 && tone.strong < 0.125, "{tone:?}");
-            assert!(!(106.0..140.0).contains(&tone.angle), "nobody's is a yellowish green: {tone:?}");
+            let Colours { first, second, upper, lower } = colours(hue);
+            for tone in [first, second] {
+                assert!(tone.light >= 0.69 && (0.11..0.17).contains(&tone.strong), "{tone:?}");
+            }
+            assert!(!(45.0..149.0).contains(&first.angle), "gold is only a second one: {first:?}");
+            assert!(!(91.0..149.0).contains(&second.angle), "nobody's is a yellowish green: {second:?}");
+            assert!((degrees(first.angle, second.angle) - FURTHER).abs() < 0.001, "{first:?} {second:?}");
+            // White letters can be read on these.
+            assert!(upper.light < 0.58 && lower.light < 0.46 && !(70.0..149.0).contains(&lower.angle), "{lower:?}");
         }
     }
 
     #[test]
-    fn what_was_seen_comes_back() {
-        let all = seen("a=17.900:12 b=18.70: c=nothing d=19.5:200 nonsense");
-        assert_eq!(all, HashMap::from([("a", ("17.900", Some(12))), ("b", ("18.70", None)), ("d", ("19.5", None))]));
+    fn every_pair_is_as_different_from_the_next() {
+        let place = |tone: Tone| {
+            let (sin, cos) = tone.angle.to_radians().sin_cos();
+            [tone.light, tone.strong * cos, tone.strong * sin]
+        };
+        let differ = |one: Tone, other: Tone| {
+            place(one).iter().zip(place(other)).map(|(one, other)| (one - other).powi(2)).sum::<f64>().sqrt()
+        };
+        for hue in 1..HUES {
+            let (one, other) = (colours(hue - 1), colours(hue));
+            let both = (differ(one.first, other.first) + differ(one.second, other.second)) / 2.0;
+            assert!((0.033..0.045).contains(&both), "{hue}: {both}");
+        }
+    }
+
+    #[test]
+    fn between_two_colours_nothing_is_grey() {
+        let all: Vec<Colours> = (0..HUES).map(colours).collect();
+        for (from, to) in all.iter().flat_map(|one| all.iter().map(|other| (one.second, other.first))) {
+            let way = way(from, to);
+            assert_eq!((way.len(), way[0]), (7, from));
+            assert!(degrees(way[6].angle, to.angle) < 0.001 && (way[6].light - to.light).abs() < 0.001);
+            let least = from.strong.min(to.strong);
+            for tone in &way {
+                let green = (105.0..135.0).contains(&tone.angle);
+                assert!(if green { tone.strong < 0.13 } else { tone.strong > least * 0.7 }, "{way:?}");
+                assert!(tone.strong > 0.05, "{way:?}");
+            }
+            let steps = way.windows(2).map(|two| degrees(two[0].angle, two[1].angle));
+            assert!(steps.fold(0.0, f64::max) < 40.0, "{way:?}");
+        }
+    }
+
+    #[test]
+    fn what_was_kept_comes_back() {
+        // Together with what older versions wrote.
+        let all = read("a=17.900/3:12.19 b=18.70/3: c=nothing d=19.5/3:200 e=:4 f=5 nonsense");
+        let expected = [("a", "17.900/3", vec![12, 19]), ("b", "18.70/3", vec![]), ("e", "", vec![4])];
+        assert_eq!(all, expected.map(|(id, word, hues)| (id.to_owned(), (word.to_owned(), hues))).into());
+        assert_eq!(read(&written(&all)), all);
+    }
+
+    #[test]
+    fn a_device_takes_over_what_one_that_knows_more_has_given_out() {
+        let taken = |ours| taken_over(ours, "a=:1 b=:2 c=:3").map(|all| read(&all));
+        assert_eq!(taken(""), Some(read("a=:1 b=:2 c=:3")));
+        assert_eq!(taken("a=:7 d=:4"), Some(read("a=:1 b=:2 c=:3 d=:4")), "whom only this one knows stays");
+        assert_eq!(taken("a=:7 d=:4 e=:5"), None, "it knows as many itself");
     }
 
     #[test]
@@ -426,12 +677,12 @@ mod tests {
         };
         let table = "CREATE TABLE pictures (user_id TEXT, changed_at INTEGER, blob_id TEXT, image BLOB);";
         assert_eq!(change(table), None);
-        assert_eq!(change("INSERT INTO pictures VALUES ('ada', 5, 'one', NULL)"), None, "it's still to come");
-        let first = change("UPDATE pictures SET image = x'010203'");
+        assert_eq!(change("INSERT INTO pictures VALUES ('ada', 5, 'one', NULL)"), Some(None), "it's still to come");
+        let first = change("UPDATE pictures SET image = x'010203'").unwrap();
         assert!(first.is_some());
         // Announced, but what's here is still the old one.
-        let between = change("UPDATE pictures SET changed_at = 6, blob_id = 'two'");
-        let second = change("UPDATE pictures SET image = x'01020304'");
+        let between = change("UPDATE pictures SET changed_at = 6, blob_id = 'two'").unwrap();
+        let second = change("UPDATE pictures SET image = x'01020304'").unwrap();
         assert!(second.is_some() && second != between && second != first);
         assert_eq!(change("UPDATE pictures SET blob_id = NULL, image = NULL"), None);
     }

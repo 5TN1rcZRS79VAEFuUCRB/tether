@@ -111,12 +111,14 @@ import xyz.t3500000.tether.core.PaneKind
 import xyz.t3500000.tether.core.callPanes
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Focused
+import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Stage
 import xyz.t3500000.tether.look.StageBrush
+import xyz.t3500000.tether.look.beside
 import xyz.t3500000.tether.look.inDp
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.saysButton
@@ -309,7 +311,7 @@ internal fun CallPictures(
             )
             val places = remember(people, display) { callPanes(people, display) }
             val all = others + you
-            val who = all.map { it.id to it.hue.line } + listOfNotNull(sharer?.let { SHARED to others[it].hue.line })
+            val who = all.map { it.id to it.hue } + listOfNotNull(sharer?.let { SHARED to others[it].hue })
             // Before anything is drawn.
             DisposableEffect(stage, who, places, still) {
                 stage.set(size, who, places, still)
@@ -483,8 +485,8 @@ private fun Picture(
             },
     ) {
         Box(
-            Modifier.fillMaxSize().then(if (round) Modifier.shines(stage, mate.id, mate.hue.line) else Modifier).then(
-                if (round || place.kind == PaneKind.SMALL) Modifier.shadow(8.dp, edge).clip(edge).framed(mate.hue.line, round, corner)
+            Modifier.fillMaxSize().then(if (round) Modifier.shines(stage, mate.id, mate.hue) else Modifier).then(
+                if (round || place.kind == PaneKind.SMALL) Modifier.shadow(8.dp, edge).clip(edge).framed(mate.hue, round, corner)
                 else Modifier.clipToBounds().corners(stage, mate.id, size),
             ),
         ) {
@@ -512,20 +514,20 @@ private fun Picture(
 }
 
 /** A shine round somebody while they talk. */
-private fun Modifier.shines(stage: Stage, id: String, line: Color) = drawBehind {
+private fun Modifier.shines(stage: Stage, id: String, hue: Hue) = drawBehind {
     stage.picture
     val loud = stage.pane(id)?.let(stage::loud) ?: return@drawBehind
-    if (loud > 0.02f) drawCircle(line.copy(alpha = 0.28f), size.minDimension / 2 + loud * 7 * density)
+    if (loud > 0.02f) drawCircle(hue.ring, size.minDimension / 2 + loud * 7 * density, alpha = 0.28f)
 }
 
-/** The edge of a small one, in their colour. */
-private fun Modifier.framed(line: Color, round: Boolean, corner: Float) = drawWithContent {
+/** The edge of a small one, in their colours. */
+private fun Modifier.framed(hue: Hue, round: Boolean, corner: Float) = drawWithContent {
     drawContent()
     val thick = 2.5f * density
     val from = Offset(thick / 2, thick / 2)
     val inner = Size(size.width - thick, size.height - thick)
-    if (round) drawOval(line, from, inner, style = Stroke(thick))
-    else drawRoundRect(line, from, inner, CornerRadius(corner * density - thick / 2), Stroke(thick))
+    if (round) drawOval(hue.ring, from, inner, style = Stroke(thick))
+    else drawRoundRect(hue.ring, from, inner, CornerRadius(corner * density - thick / 2), style = Stroke(thick))
 }
 
 /** Its corners are round where they aren't at the edge of the display. */
@@ -724,12 +726,12 @@ private fun Name(
             val across = if (tiny) 12.dp else 15.dp
             if (words.name) {
                 Text(
-                    mate.name, Modifier.weight(1f, fill = false), mate.hue.name, style = if (tiny) tinyName else pictureName, maxLines = 1,
+                    mate.name, Modifier.weight(1f, fill = false), style = (if (tiny) tinyName else pictureName).beside(mate.hue), maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (words.sharing) Icon(Sign.MonitorUp, null, tint = mate.hue.name, across = across)
-            if (words.sign != null) Icon(words.sign, null, tint = mate.hue.name, across = across)
+            if (words.sharing) Icon(Sign.MonitorUp, null, tint = mate.hue.after, across = across)
+            if (words.sign != null) Icon(words.sign, null, tint = mate.hue.after, across = across)
             if (words.said != null) {
                 val broken = mate.tile?.undecryptable == true
                 val colour = if (broken) Shade.bad else Shade.warned
@@ -804,7 +806,7 @@ private fun Shared(
     room: Room?, stage: Stage, tile: Tile, kind: PaneKind, shape: Float, below: Dp, quiet: Boolean, actions: PictureActions, onTap: () -> Unit,
 ) {
     val density = LocalDensity.current.density
-    val line = stage.pane(SHARED)?.line
+    val hue = stage.pane(SHARED)?.hue
     val small = kind == PaneKind.SMALL
     val edge = RoundedCornerShape(13.dp)
     val video = tile.video
@@ -827,7 +829,7 @@ private fun Shared(
     ) {
         Box(
             Modifier.fillMaxSize()
-                .then(if (small && line != null) Modifier.shadow(8.dp, edge).clip(edge).framed(line, false, 13f) else Modifier.clipToBounds())
+                .then(if (small && hue != null) Modifier.shadow(8.dp, edge).clip(edge).framed(hue, false, 13f) else Modifier.clipToBounds())
                 .background(Color.Black),
         ) {
             if (room != null && video != null && !tile.undecryptable) {
@@ -911,7 +913,7 @@ private fun Waiting(tether: Tether, mate: CallMate, rings: Boolean, modifier: Mo
             // Only drawn there: a screen reader would be told of every step otherwise.
             Modifier.drawWithContent { translate(top = pull.value * density) { this@drawWithContent.drawContent() } }.size(99.dp)
                 .background(Shade.ground, CircleShape)
-                .drawBehind { drawCircle(mate.hue.line, size.minDimension / 2 - 1.75f * density, style = Stroke(3.5f * density)) },
+                .drawBehind { drawCircle(mate.hue.ring, size.minDimension / 2 - 1.75f * density, style = Stroke(3.5f * density)) },
             Alignment.Center,
         ) { Avatar(mate.called, 86.dp, rememberPicture(tether, mate.picture)) }
         Text(

@@ -238,7 +238,7 @@ private struct EmojiPreview: View {
                 Avatar(name: me.username, size: 36, picture: model.picture(me.userId)).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(me.username).font(.look(15, .bold, like: .subheadline)).foregroundStyle(mine.line)
+                        Text(me.username).font(.look(15, .bold, like: .subheadline)).foregroundStyle(mine.across)
                         Text(Date.now, style: .time).font(.look(12, like: .caption)).foregroundStyle(.faint).layoutPriority(1)
                     }
                     HStack(spacing: 5) {

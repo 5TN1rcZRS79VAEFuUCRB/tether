@@ -231,13 +231,14 @@ struct ChatView: View {
         let (rows, lit, changing, flying, fresh, typing, mine) = (rows, highlighted, editing?.id, flying, fresh, typing, mine)
         let (group, canAnswer) = (conversation?.kind == .group, conversation?.state == .active)
         let people = people
+        let other = people.other(mine)
         let newestMine = messages.last { $0.outgoing }?.id
         let more = messages.count - coming.count >= Int(asked)
         func part(_ what: Part.What) -> Part { Part(what: what, group: group, canAnswer: canAnswer, people: people, mine: mine) }
         return MessageList(
             place: place, ids: rows.map(\.id), opensAt: opensAt, mine: messages.last?.outgoing == true, kept: changing,
             older: more ? loadOlder : nil,
-            line: { rows.indices.contains($0) ? rows[$0].line(at: $1, of: $2, mine: mine) : nil },
+            line: { rows.indices.contains($0) ? rows[$0].line(at: $1, of: $2, mine: mine, other: other) : nil },
             input: { spot in
                 switch spot {
                 case .top: return part(.top(more: more))
@@ -285,8 +286,11 @@ struct ChatView: View {
             case .message(let shown, let oldest, let showSeen, let highlighted, let editing, let flying, let fresh):
                 VStack(alignment: .leading, spacing: 0) {
                     if shown.marked {
-                        ChatDivider(day: shown.day, new: shown.new, hue: shown.hue(part.mine), below: shown.beadUnderMark)
-                            .modifier(Appears(slowly: fresh != nil))
+                        ChatDivider(
+                            day: shown.day, new: shown.new, hue: shown.hue(part.mine), other: shown.another(part.mine, part.people.other(part.mine)),
+                            tie: shown.marks
+                        )
+                        .modifier(Appears(slowly: fresh != nil))
                     }
                     MessageRow(
                         client: client, shown: shown, group: part.group, showSeen: showSeen,
@@ -296,7 +300,8 @@ struct ChatView: View {
                 }
                 .overlay(alignment: .topLeading) {
                     if oldest {
-                        StrandBeyond(hue: shown.hue(part.mine)).offset(y: shown.beadBegins - StrandBeyond.long)
+                        StrandBeyond(Turns.between(shown.another(part.mine, part.people.other(part.mine)), shown.hue(part.mine)).above)
+                            .offset(y: shown.beadBegins - Strand.beyond)
                             .modifier(Appears(slowly: fresh != nil))
                     }
                 }
@@ -1095,16 +1100,17 @@ func shownMessages(_ messages: [Message], newFrom: String?, all: Bool) -> [Shown
             day: day ? message.date : nil, new: new, heading: !message.happened && (new || !message.continues(previous))
         ))
     }
-    // From each to the next, on one side and then on the other.
-    var right = false
+    // From each to the next, on one side and then on the other, and in a few in a row there and back.
+    var (right, back) = (false, false)
     for at in rows.indices {
         let first = rows[at].heading || rows[at].message.happened
         if first { right.toggle() }
-        rows[at].tie = Tie(first: first, right: right, below: Strand.end, ends: true)
+        back = !first && !back
+        rows[at].tie = Tie(first: first, right: right, below: Strand.end, ends: true, back: back)
         guard at + 1 < rows.count else { break }
         let next = rows[at + 1]
         rows[at].tie.last = next.heading || next.message.happened
-        rows[at].tie.below = next.beadAt
+        (rows[at].tie.below, rows[at].tie.half) = (next.beadAt, next.marked ? Strand.dayHalf : next.beadHalf)
         rows[at].tie.next = next.message.outgoing ? .you : .somebody(next.message.senderUsername)
         rows[at].tie.ends = false
     }
@@ -1115,15 +1121,26 @@ extension ShownMessage {
     /// How far under its upper edge the first thing is that it has on the line. Nothing, in the middle of a few from
     /// the same person: 0.
     fileprivate var beadAt: Double { marked ? Strand.dayAt : beadUnderMark }
-    /// The same without the mark of a day.
-    var beadUnderMark: Double { heading ? Strand.faceAt : message.happened ? Strand.signAt : 0 }
-    /// Where that begins.
-    fileprivate var beadBegins: Double {
-        beadAt - (marked ? 9 : heading ? Strand.face / 2 : message.happened ? Strand.sign / 2 : 0)
+    /// The same without the mark of a day, and half of how high it is.
+    fileprivate var beadUnderMark: Double { heading ? Strand.faceAt : message.happened ? Strand.signAt : 0 }
+    fileprivate var beadHalf: Double {
+        if heading { return Strand.face / 2 }
+        switch message.body {
+        case .notice: return 4.5
+        case .call: return Strand.sign / 2
+        default: return 0
+        }
     }
+    /// Where the first thing begins.
+    fileprivate var beadBegins: Double { beadAt - (marked ? Strand.dayHalf : beadHalf) }
+    /// How the line goes on from the mark over it.
+    var marks: Tie { Tie(below: beadUnderMark, half: beadHalf) }
 
     @MainActor
     func hue(_ mine: Hue) -> Hue { message.outgoing ? mine : Hues.of(message.senderUsername) }
+
+    /// Yours, or of another one in the chat if this is from you.
+    func another(_ mine: Hue, _ other: Hue) -> Hue { message.outgoing ? other : mine }
 
     /// Whose what's next on the line is.
     @MainActor
@@ -1136,29 +1153,53 @@ extension ShownMessage {
 
     /// What the line is like so far under the upper edge of this row, which is so high. None where it's still the one's before.
     @MainActor
-    func line(at y: Double, of high: Double, mine: Hue) -> LineAt? {
+    func line(at y: Double, of high: Double, mine: Hue, other: Hue) -> LineAt? {
         guard y >= beadAt else { return nil }
-        let hue = hue(mine)
         // How high the mark of a day is, which has a piece of its own.
         let mark = marked ? Strand.dayAt + 10 : 0
         if marked, y < mark + beadUnderMark {
-            let (aside, turned) = Strand.at(y, Tie(below: beadUnderMark), from: Strand.dayAt, high: mark)
-            return LineAt(aside: aside, hue: new ? mine : hue, next: hue, turned: turned)
+            let turns = Turns.between(another(mine, other), hue(mine))
+            return LineAt(y, tie: marks, turns: turns, from: Strand.dayAt, half: Strand.dayHalf, high: mark)
         }
-        let (aside, turned) = Strand.at(y - mark, tie, from: beadUnderMark, high: high - mark)
-        return LineAt(aside: aside, hue: hue, next: next(mine), turned: turned)
+        return LineAt(y - mark, tie: tie, turns: turns(mine, other), from: beadUnderMark, half: beadHalf, high: high - mark)
+    }
+
+    /// What colours the line goes through from here: this one's, those of whoever is next, and between two signs of the same
+    /// person's another one's, too.
+    @MainActor
+    func turns(_ mine: Hue, _ other: Hue) -> Turns {
+        let (hue, next) = (hue(mine), next(mine))
+        return message.happened && next == hue && !tie.ends
+            ? .between(another(mine, other), hue, back: !tie.right) : .beside(tie, hue, next)
     }
 }
 
+extension [String] {
+    /// The colours of the first of these people who hasn't got yours.
+    @MainActor
+    func other(_ mine: Hue) -> Hue { lazy.map(Hues.of).first { $0 != mine } ?? mine }
+}
+
 extension [ShownMessage] {
-    /// The line beside them bends to the same sides as before, whatever came above them.
+    /// The line beside them bends to the same sides as before, and turns the same way, whatever came above them.
     func bending(like before: [ShownMessage]) -> [ShownMessage] {
-        guard let known = before.first(where: \.tie.first), let same = first(where: { $0.id == known.id }),
-              same.tie.right != known.tie.right else { return self }
-        return map {
-            var other = $0
-            other.tie.right.toggle()
-            return other
+        let ties = Dictionary(before.map { ($0.id, $0.tie) }) { $1 }
+        // The newest that was there: an older one can have become part of an album.
+        guard let known = last(where: { ties[$0.id] != nil }) else { return self }
+        let right = ties[known.id]?.right != known.tie.right
+        // All of a few in a row turn round together, or the line wouldn't be whole: as the newest of them that was there did.
+        var (run, runs, back) = (0, [Int](), [Int: Bool]())
+        for row in self {
+            if row.tie.first { run += 1 }
+            runs.append(run)
+            if let was = ties[row.id] { back[run] = was.back != row.tie.back }
+        }
+        guard right || back.values.contains(true) else { return self }
+        return zip(self, runs).map { row, run in
+            var row = row
+            if right { row.tie.right.toggle() }
+            if back[run] == true { row.tie.back.toggle() }
+            return row
         }
     }
 }
@@ -1237,6 +1278,8 @@ struct MessageRow: View {
     /// It's all there. Before that it fades in.
     @State private var came = false
     @Environment(\.mine) private var mine
+    /// Everybody in the chat.
+    @Environment(\.people) private var people
 
     private var message: Message { shown.message }
     private var comes: Bool { fresh != nil && !came }
@@ -1295,7 +1338,7 @@ struct MessageRow: View {
     /// Who called, if that's not plain, what became of it, and when.
     private func called(_ text: String, missed: Bool, time: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
-            if group, !message.outgoing { Text(name).font(.look(14.5, .semibold, like: .subheadline)).foregroundStyle(hue.line) }
+            if group, !message.outgoing { Text(name).font(.look(14.5, .semibold, like: .subheadline)).foregroundStyle(hue.across) }
             Text(text).font(.look(14.5, like: .subheadline)).foregroundStyle(missed ? .bad : .dim)
             if time { Text(message.date, style: .time).font(.look(12, like: .caption)).foregroundStyle(.faint) }
         }
@@ -1317,7 +1360,7 @@ struct MessageRow: View {
         .padding(.trailing, 14)
         .background(alignment: .topLeading) { ground(over: Strand.signAt - 10) }
         .contentShape(.rect)
-        .overlay { strand(from: Strand.signAt - 10, half: happenedHalf) }
+        .overlay { strand(from: Strand.signAt - 10) }
         .padding(.top, 10)
     }
 
@@ -1334,15 +1377,10 @@ struct MessageRow: View {
         }
     }
 
-    /// Half of how high the sign is.
-    private var happenedHalf: Double { if case .notice = message.body { 4.5 } else { Strand.sign / 2 } }
-
     /// This row's piece of the line, from what it has on it.
-    private func strand(from: Double, half: Double) -> some View {
-        StrandPiece(
-            tie: shown.tie, hue: hue, next: shown.next(mine), from: from, start: half > 0 ? from + half + 1 : from, fresh: fresh != nil
-        )
-        .modifier(Appears(slowly: fresh?.begins == true))
+    private func strand(from: Double) -> some View {
+        StrandPiece(tie: shown.tie, turns: shown.turns(mine, people.other(mine)), from: from, half: shown.beadHalf, fresh: fresh != nil)
+            .modifier(Appears(slowly: fresh?.begins == true))
     }
 
     private var said: some View {
@@ -1369,7 +1407,7 @@ struct MessageRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 if heading {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(name).font(.look(15, .bold, like: .subheadline)).foregroundStyle(hue.line)
+                        Text(name).font(.look(15, .bold, like: .subheadline)).foregroundStyle(hue.across)
                         Text(message.date, style: .time).font(.look(12, like: .caption)).foregroundStyle(.faint)
                     }
                     .lineLimit(1)
@@ -1417,9 +1455,9 @@ struct MessageRow: View {
         // The menu that's closing follows what it was for. When that's suddenly a lot lower, it's not to fly there.
         .id(editing && message.isHigh)
         .modifier(PullToReply(pulled: $pulled, enabled: answerable && !editing) { onAction(.reply) })
-        .overlay { strand(from: heading ? Strand.faceAt - 14 : 0, half: heading ? Strand.face / 2 : 0) }
+        .overlay { strand(from: heading ? Strand.faceAt - 14 : 0) }
         .overlay(alignment: .topLeading) {
-            if message.reply != nil, !heading { QuoteHook(hue: hue, right: shown.tie.right, fresh: fresh != nil) }
+            if message.reply != nil, !heading { QuoteHook(hue: hue, tie: shown.tie, fresh: fresh != nil) }
         }
         .overlay(alignment: .bottomLeading) {
             if !seen.isEmpty { seenFaces.transition(.opacity.animation(.easeOut(duration: 0.15))) }
@@ -1834,7 +1872,7 @@ private struct QuoteView: View {
                     Avatar(name: name, size: 17, picture: model.picture(named: name))
                     Text(quote.senderUsername)
                         .font(.look(14, .semibold, like: .subheadline))
-                        .foregroundStyle(you ? mine.line : Hues.of(name).line)
+                        .foregroundStyle((you ? mine : Hues.of(name)).across)
                         .layoutPriority(1)
                 }
                 if let picture = quote.picture {
@@ -1855,18 +1893,18 @@ private struct QuoteView: View {
 /// From the line to what a message answers, where there's no picture beside it.
 private struct QuoteHook: View {
     let hue: Hue
-    /// The side the line is on here.
-    let right: Bool
+    /// How the line is here.
+    let tie: Tie
     /// The message has only just come: this grows out of the line, as that bends.
     let fresh: Bool
     @State private var bent = false
     @State private var grown = false
 
     var body: some View {
-        let aside = right ? Strand.aside : -Strand.aside
+        let aside = tie.right ? Strand.aside : -Strand.aside
         Hook(x: Strand.x + (fresh && !bent ? 0 : aside))
             .trim(from: 0, to: fresh && !grown ? 0 : 1)
-            .stroke(hue.line, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+            .stroke(tie.back ? hue.turned : hue.line, style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
             .opacity(0.85)
             .onAppear {
                 guard fresh else { return }
@@ -2277,7 +2315,7 @@ private struct Composer: View {
 
     /// The line, down to your picture.
     private var end: some View {
-        StrandEnd(place: place, mine: mine)
+        StrandEnd(place: place, mine: mine, half: Self.you / 2)
             .frame(width: Strand.words)
             .padding(.bottom, 13 + Self.you / 2)
             .opacity(strung ? 1 : 0)
@@ -2296,7 +2334,7 @@ private struct Composer: View {
             HStack(spacing: 6) {
                 Text(message.outgoing ? "You" : message.senderUsername)
                     .font(.look(13.5, .semibold, like: .footnote))
-                    .foregroundStyle(hue.line)
+                    .foregroundStyle(hue.across)
                     .layoutPriority(1)
                 if case .attachment(let file) = message.body, file.mime.hasPrefix("image/") {
                     SmallPicture(client: client, attachment: file).frame(width: 24).accessibilityHidden(true)
@@ -2324,7 +2362,7 @@ private struct Composer: View {
             ForEach(over.meant, id: \.userId) { person in
                 MeantRow { draft.finishMention(person.username) } words: {
                     Avatar(name: person.username, size: 28, picture: model.picture(person.userId))
-                    Text(person.username).font(.look(15.5, .semibold)).foregroundStyle(Hues.of(person.username).line)
+                    Text(person.username).font(.look(15.5, .semibold)).foregroundStyle(Hues.of(person.username).across)
                 }
                 .accessibilityLabel("Mention \(person.username)")
             }

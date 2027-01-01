@@ -56,10 +56,14 @@ extension Line {
         }
     }
 
-    /// The ring round somebody, or the frame of a moving picture, and a shine while they talk.
+    /// The ring round somebody, or the frame of a moving picture, in both their colours, and a shine while they talk.
     func drawRing(_ context: GraphicsContext, _ id: String, _ hue: Hue, shine: Double) {
         guard let place = place(id) else { return }
         let half = Spot(place.width, place.height) / 2 * place.scale
+        let tilt = Hue.tilt(Spot(place.width, place.height))
+        let colours = GraphicsContext.Shading.linearGradient(
+            hue.both, startPoint: (place.at - tilt).point, endPoint: (place.at + tilt).point
+        )
         /// That far outside its edge.
         func edge(_ out: Double) -> Path {
             let area = CGRect(
@@ -68,24 +72,41 @@ extension Line {
             return place.round ? Path(ellipseIn: area) : Path(roundedRect: area, cornerRadius: max(Self.corner(place.height) + out, 0))
         }
         let shine = place.loud * shine
+        var faint = context
         if place.loud > 0.01 {
-            context.stroke(edge(shine / 2), with: .color(hue.line.opacity(0.28)), lineWidth: shine)
+            faint.opacity = context.opacity * 0.28
+            faint.stroke(edge(shine / 2), with: colours, lineWidth: shine)
         }
         let thick = (place.round ? thick : min(thick, 4)) * place.scale
         guard min(half.x, half.y) * 2 > thick else { return }
         if place.away {
             let dots = StrokeStyle(lineWidth: thick * 0.8, lineCap: .round, dash: [0.1, thick * 2.2])
-            context.stroke(edge(-thick / 2), with: .color(hue.line.opacity(0.6)), style: dots)
+            faint.opacity = context.opacity * 0.6
+            faint.stroke(edge(-thick / 2), with: colours, style: dots)
         } else {
-            context.stroke(edge(-thick / 2), with: .color(hue.line), lineWidth: thick)
+            context.stroke(edge(-thick / 2), with: colours, lineWidth: thick)
         }
     }
 
     /// How round the corners of a moving picture are, by how high it is.
     static func corner(_ high: Double) -> Double { min(high * 0.17, 16) }
 
-    private func colour(_ at: Int, or other: Int) -> Color {
-        (knots[at].who.hue ?? knots[other].who.hue)?.line ?? .ink
+    /// From the colour of the ring that a piece is tied to where it begins to that where it ends.
+    private func colours(_ at: Int) -> Gradient {
+        let (a, b) = (knots[at], knots[at + 1])
+        // Where they belong, so that nothing flickers while they sway.
+        let (from, to) = tips(at, home: true)
+        let (leaves, comes) = (Hue.spot(from - a.seat.at), Hue.spot(to - b.seat.at))
+        switch (a.who.hue, b.who.hue) {
+        case (let one?, let other?):
+            // Between two that are alike it'd look like a single colour: it goes through the other one of whoever it comes to.
+            guard one.at(leaves).apart(other.at(comes)) < 50 else { return Way.from(one, leaves, to: other, comes).gradient }
+            let (there, on) = (Way.from(one, leaves, to: other, 1 - comes), Way.from(other, 1 - comes, to: other, comes))
+            return Gradient(colors: (there.gradient.stops + on.gradient.stops.dropFirst()).map(\.color))
+        case (let one?, nil): return Gradient(colors: [one.at(leaves).color])
+        case (nil, let other?): return Gradient(colors: [other.at(comes).color])
+        case (nil, nil): return Gradient(colors: [.ink])
+        }
     }
 
     private func drawPiece(_ context: GraphicsContext, _ at: Int) {
@@ -106,14 +127,10 @@ extension Line {
             path.addCurve(to: to.point, control1: one.point, control2: two.point)
         }
         let away = a.who.away || b.who.away
-        let stops = [
-            Gradient.Stop(color: colour(at, or: at + 1), location: 0.12),
-            Gradient.Stop(color: colour(at + 1, or: at), location: 0.88),
-        ]
         var context = context
         if away { context.opacity = 0.5 }
         context.stroke(
-            path, with: .linearGradient(Gradient(stops: stops), startPoint: from.point, endPoint: to.point),
+            path, with: .linearGradient(colours(at), startPoint: from.point, endPoint: to.point),
             style: StrokeStyle(lineWidth: thick, lineCap: .round, lineJoin: .round, dash: away ? [0.1, thick * 2.6] : [])
         )
     }
@@ -127,7 +144,7 @@ extension Line {
         let off = knot.seat.height == nil ? at - knot.at : side
         let angle = atan2(off.y, off.x)
         Cord.of(thick).tie(
-            context, at: at - Spot(cos(angle), sin(angle)) * (thick / 2), angle: angle, colour: hue.line, ground: ground,
+            context, at: at - Spot(cos(angle), sin(angle)) * (thick / 2), angle: angle, colour: hue.at(Hue.spot(off)).color, ground: ground,
             grown: min((knot.grown - 0.75) * 4, 1)
         )
     }

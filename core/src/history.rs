@@ -66,6 +66,9 @@ pub(crate) struct History {
     emojis: Vec<KnownRow>,
     #[serde(default)]
     own_emojis: Vec<OwnRow>,
+    /// Who has which colour there (see hue.rs).
+    #[serde(default)]
+    colours: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -675,6 +678,7 @@ impl Client {
             readers,
             emojis,
             own_emojis,
+            colours: self.colours_given()?,
         })
     }
 
@@ -706,6 +710,7 @@ impl Client {
         if own_changed.get() {
             self.emit(Event::OwnEmojisChanged);
         }
+        self.take_colours(&history.colours)?;
         self.emit(Event::ConversationsChanged);
         Ok(())
     }
@@ -742,6 +747,7 @@ mod tests {
             readers: vec!["laptop".into()],
             emojis: Vec::new(),
             own_emojis: Vec::new(),
+            colours: String::new(),
         }
     }
 

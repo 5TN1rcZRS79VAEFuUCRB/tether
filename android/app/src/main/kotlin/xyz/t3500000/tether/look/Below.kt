@@ -39,8 +39,12 @@ internal class Below(
     /** The message is so many pixels further down than its place, and goes there. */
     var push: ((Float) -> Unit)? = null
 
-    /** What the line beside it is like, so many pixels over its lower end. */
-    var line: ((Float) -> LineAt)? = null
+    /** What the line is like beside the message, and beside a mark over it. */
+    var line: Told? = null
+    var mark: Told? = null
+
+    /** The same beside all of it, so many pixels over its lower end. None where it's still the piece above. */
+    fun lineAt(up: Float): LineAt? = line?.let { line -> line.at(up) ?: mark?.at?.invoke(up - line.high) }
 
     /** How far the message is from where it was a moment ago, laid out anew this wide. */
     fun leap(wide: Int): Int {

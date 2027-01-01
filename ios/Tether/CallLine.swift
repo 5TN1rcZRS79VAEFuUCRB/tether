@@ -402,12 +402,12 @@ private struct NameTag: View {
         AtMost(width: most) {
             VStack(spacing: 1) {
                 HStack(spacing: 6) {
-                    Text(mate.name).lineLimit(1)
+                    Text(mate.name).foregroundStyle(mate.hue.pale).lineLimit(1)
                     if mate.sharing { Image(sign: .monitorUp).across(15) }
                     if mate.deafened { Image(sign: .headphoneOff).across(15) } else if mate.muted, !mate.away { Image(sign: .micOff).across(15) }
                 }
                 .font(.look(small ? 13.5 : 15, .semibold, like: .subheadline))
-                .foregroundStyle(mate.hue.name)
+                .foregroundStyle(mate.hue.after)
                 if let said = mate.said {
                     Text(said)
                         .font(.look(13, like: .footnote))

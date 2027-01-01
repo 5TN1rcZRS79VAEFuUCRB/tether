@@ -117,11 +117,13 @@ import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Strand
+import xyz.t3500000.tether.look.Turns
 import xyz.t3500000.tether.look.below
 import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.hook
 import xyz.t3500000.tether.look.landing
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.of
 import xyz.t3500000.tether.look.over
 import xyz.t3500000.tether.look.rememberAroundWords
 import xyz.t3500000.tether.look.signOf
@@ -158,7 +160,11 @@ internal data class RowsNow(
     val canAnswer: Boolean,
     /** The call you're on, if any. */
     val inCall: String?,
-)
+) {
+    /** The colours of somebody else in the chat than whoever this is from. */
+    fun other(message: Message, mine: Hue): Hue =
+        if (!message.outgoing) mine else ids.keys.firstNotNullOfOrNull { name -> Hues.of(name).takeIf { it !== mine } } ?: mine
+}
 
 private val nameWords = look(15.0, FontWeight.Bold)
 private val smallWords = look(12.0)
@@ -203,11 +209,12 @@ internal fun MessageRow(
     val mine = LocalMine.current
     val message = shown.message
     val hue = if (message.outgoing) mine else Hues.of(message.senderUsername)
-    val line = Modifier.strand(
-        // Behind what fades in on it there's no hole.
-        shown.tie, hue, shown.tie.next?.let(Hues::of) ?: mine, shown.beadAt, if (fresh) 0f else shown.beadHalf,
-        (shown.beadAt - shown.beadHalf).takeIf { oldest && !shown.marked }, below,
-    )
+    val next = shown.tie.next?.let(Hues::of) ?: mine
+    val other = now.other(message, mine)
+    val turns = remember(shown.tie, message.happened, hue, next, other) { shown.turns(hue, next, other) }
+    val over = if (oldest && !shown.marked) remember(hue, other) { Turns.between(other, hue) } else null
+    // Behind what fades in on it there's no hole.
+    val line = Modifier.strand(shown.tie, turns, shown.beadAt, shown.beadHalf, bare = fresh, over = over) { below.line = it }
     when (val body = message.body) {
         is MessageBody.Notice -> Happened(line, fresh, { Box(Modifier.size(9.dp).background(hue.line, CircleShape)) }) {
             Text(body.text, color = Shade.dim, style = happenedWords)
@@ -245,7 +252,7 @@ private fun Called(message: Message, call: MessageBody.Call, hue: Hue, now: Rows
     val whole = Modifier.semantics(mergeDescendants = true) {}
     FlowRow(whole.padding(vertical = 3.dp), Arrangement.spacedBy(7.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         if (now.group && !message.outgoing) {
-            Text(message.senderUsername.ifEmpty { "Someone" }, Modifier.alignByBaseline(), hue.line, style = happenedName)
+            Text(message.senderUsername.ifEmpty { "Someone" }, Modifier.alignByBaseline(), style = happenedName.of(hue))
         }
         Text(call.text, Modifier.alignByBaseline(), if (call.missed) Shade.bad else Shade.dim, style = happenedWords)
         Text(clockTime(message.sentAt), Modifier.alignByBaseline(), Shade.faint, style = smallWords)
@@ -396,7 +403,7 @@ private fun Said(
         menu = true
     }
     Box(
-        line.then(if (message.reply != null && !heading) Modifier.hook(hue, shown.tie.right) else Modifier)
+        line.then(if (message.reply != null && !heading) Modifier.hook(hue, shown.tie) else Modifier)
             .fillMaxWidth().padding(top = if (heading) (Strand.FACE_AT - 23).dp else 0.dp),
     ) {
         Row(
@@ -430,7 +437,7 @@ private fun Said(
                 if (heading) {
                     Row(Modifier.over(below, more = (Strand.FACE_AT - 21).dp), Arrangement.spacedBy(8.dp)) {
                         Text(
-                            name, Modifier.alignByBaseline().weight(1f, fill = false), hue.line, style = nameWords,
+                            name, Modifier.alignByBaseline().weight(1f, fill = false), style = nameWords.of(hue),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(clockTime(message.sentAt), Modifier.alignByBaseline(), Shade.faint, style = smallWords, maxLines = 1)
@@ -598,8 +605,8 @@ private fun Quoted(tether: Tether, client: TetherClient, quote: Quote, now: Rows
         if (name.isNotEmpty()) {
             Avatar(name, 17.dp, rememberPicture(tether, now.ids[name]))
             Text(
-                quote.senderUsername, color = if (you) LocalMine.current.line else Hues.of(name).line, style = quoteName,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                quote.senderUsername, style = quoteName.of(if (you) LocalMine.current else Hues.of(name)), maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         quote.picture?.let { QuotedPicture(client, it, 22.dp) }

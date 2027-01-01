@@ -63,6 +63,7 @@ import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Slide
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.of
 
 // How loud everybody in a call is.
 
@@ -163,10 +164,9 @@ private fun VolumeRow(calls: Calls, tile: Tile) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             // What there is to slide says these two.
-            Text(
-                tile.name, Modifier.weight(1f).clearAndSetSemantics {}, hue.line, style = words, maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis,
-            )
+            Box(Modifier.weight(1f).clearAndSetSemantics {}) {
+                Text(tile.name, style = words.of(hue), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            }
             if (level != Volumes.NORMAL) {
                 Text(
                     "Reset", Modifier.clickable(null, null, role = Role.Button) { calls.setVolume(tile, Volumes.NORMAL) },

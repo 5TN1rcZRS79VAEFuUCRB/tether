@@ -79,24 +79,45 @@ impl From<core::Face> for Face {
     }
 }
 
-/// What somebody's colour looks like, as eyes see it (OKLCH): how light, from 0
-/// to 1, how strong, from grey at 0 to about 0.3, and which kind, as an angle.
+/// A colour as eyes see it (OKLCH): how light, how strong, and of which kind, as
+/// an angle.
 #[derive(uniffi::Record)]
 pub struct HueTone {
-    /// Lines and names.
     pub light: f64,
     pub strong: f64,
     pub angle: f64,
-    /// Dark grounds with a touch of it: their angle, and how much of a touch,
-    /// 1 being usual.
-    pub ground: f64,
-    pub touch: f64,
 }
 
 impl From<core::Tone> for HueTone {
     fn from(tone: core::Tone) -> Self {
-        let core::Tone { light, strong, angle, ground, touch } = tone;
-        Self { light, strong, angle, ground, touch }
+        let core::Tone { light, strong, angle } = tone;
+        Self { light, strong, angle }
+    }
+}
+
+impl From<HueTone> for core::Tone {
+    fn from(tone: HueTone) -> Self {
+        let HueTone { light, strong, angle } = tone;
+        Self { light, strong, angle }
+    }
+}
+
+/// What somebody's colours look like.
+#[derive(uniffi::Record)]
+pub struct HueColours {
+    /// Lines and names go from the one to the other.
+    pub first: HueTone,
+    pub second: HueTone,
+    /// Under the letters that stand for a picture it goes from the upper one to
+    /// the lower one.
+    pub upper: HueTone,
+    pub lower: HueTone,
+}
+
+impl From<core::Colours> for HueColours {
+    fn from(colours: core::Colours) -> Self {
+        let core::Colours { first, second, upper, lower } = colours;
+        Self { first: first.into(), second: second.into(), upper: upper.into(), lower: lower.into() }
     }
 }
 

@@ -105,7 +105,7 @@ struct PeopleLine: View {
             Avatar(name: mate.name, size: Seats.across - 2 * line.thick - 4, picture: mate.picture).tag(Drawn.picture(mate.id))
             Text(mate.name)
                 .font(.look(13, .medium, like: .footnote))
-                .foregroundStyle(mate.hue.name)
+                .foregroundStyle(mate.hue.pale)
                 .lineLimit(1)
                 .frame(maxWidth: Seats.apart - 6)
                 .tag(Drawn.name(mate.id))

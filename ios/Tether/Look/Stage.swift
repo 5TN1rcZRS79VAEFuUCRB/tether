@@ -84,7 +84,7 @@ final class Stage {
         let by: Pane
     }
 
-    /// Between two pictures. Its colour is `of` somebody, or goes from one's to the other's.
+    /// Between two pictures. Its colours are `of` somebody, or go from one's to the other's.
     private struct Piece {
         let from: Spot
         let to: Spot
@@ -98,8 +98,8 @@ final class Stage {
         let to: Spot
         /// How far its middle hangs beside the straight way.
         var sag = Spot.zero
-        let first: Tone
-        let second: Tone
+        /// What it goes through, evenly.
+        let colours: [Tone]
         /// How much of it there's to see, from 0 to 1.
         let there: Double
         /// Who shakes it: from where it begins, from its end, or all of it from beside.
@@ -111,10 +111,10 @@ final class Stage {
         let shakes: Bool
 
         fileprivate init(
-            _ from: Spot, _ to: Spot, sag: Spot = .zero, _ first: Tone, _ second: Tone, there: Double, begins: Pane? = nil, ends: Pane? = nil,
+            _ from: Spot, _ to: Spot, sag: Spot = .zero, _ colours: [Tone], there: Double, begins: Pane? = nil, ends: Pane? = nil,
             beside: Pane? = nil, time: Double, still: Bool
         ) {
-            (self.from, self.to, self.sag, self.first, self.second) = (from, to, sag, first, second)
+            (self.from, self.to, self.sag, self.colours) = (from, to, sag, colours)
             (self.there, self.begins, self.ends, self.beside, self.time) = (there, begins, ends, beside, time)
             shakes = !still && [begins, ends, beside].contains { $0.map { $0.loud > 0.02 } == true }
         }
@@ -238,16 +238,18 @@ final class Stage {
     /// How much there's to see of what runs between the pictures.
     var come: Double { min(max((since - Self.waits) / Self.comes, 0), 1) }
 
-    /// What runs between the pictures that fill the display. It's in the colour of whoever talks beside it.
+    /// What runs between the pictures that fill the display. It's in the colours of whoever talks beside it.
     func between() -> [Wire] {
         pieces.compactMap { piece in
             guard var talks = piece.beside.first, let last = piece.beside.last else { return nil }
             for pane in piece.beside where loud(pane) > loud(talks) { talks = pane }
-            func shade(_ pane: Pane) -> Tone { pane.hue.itself.towards(talks.hue.itself, loud(talks) * 1.6) }
-            return Wire(
-                piece.from, piece.to, shade(piece.of ?? piece.beside[0]), shade(piece.of ?? last), there: come, beside: talks, time: time,
-                still: still
-            )
+            let theirs = loud(talks) * 1.6
+            var colours = Way.from((piece.of ?? piece.beside[0]).hue, 0, to: (piece.of ?? last).hue, 1).tones
+            if theirs > 0 {
+                let most = Double(colours.count - 1)
+                colours = colours.enumerated().map { $1.towards(talks.hue.at(Double($0) / most), theirs) }
+            }
+            return Wire(piece.from, piece.to, colours, there: come, beside: talks, time: time, still: still)
         }
     }
 
@@ -261,19 +263,19 @@ final class Stage {
                 let right = middle.x > size.x / 2
                 let from = Spot(right ? place.maxX : place.minX, middle.y)
                 let to = Spot(right ? size.x + 3 : -3, pane.home.midY)
+                let leaves = Hue.spot(from - middle)
+                let way = Way.from(pane.hue, leaves, to: (beyond ?? pane).hue, beyond == nil ? leaves : 1 - leaves)
                 // While you hold it, it hangs.
                 let sag = Spot(0, min((to - from).long * 0.12, 26))
-                return Wire(
-                    from, to, sag: sag, pane.hue.itself, (beyond ?? pane).hue.itself, there: pane.there, begins: pane, ends: beyond, time: time,
-                    still: still
-                )
+                return Wire(from, to, sag: sag, way.tones, there: pane.there, begins: pane, ends: beyond, time: time, still: still)
             }
             let next = strung[at + 1]
             let other = next.place
             let right = other.midX > middle.x
+            let (from, to) = (Spot(right ? place.maxX : place.minX, middle.y), Spot(right ? other.minX : other.maxX, other.midY))
+            let way = Way.from(pane.hue, Hue.spot(from - middle), to: next.hue, Hue.spot(to - Spot(other.midX, other.midY)))
             return Wire(
-                Spot(right ? place.maxX : place.minX, middle.y), Spot(right ? other.minX : other.maxX, other.midY), sag: Spot(0, 4),
-                pane.hue.itself, next.hue.itself, there: min(pane.there, next.there), begins: pane, ends: next, time: time, still: still
+                from, to, sag: Spot(0, 4), way.tones, there: min(pane.there, next.there), begins: pane, ends: next, time: time, still: still
             )
         }
     }

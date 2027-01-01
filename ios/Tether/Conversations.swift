@@ -627,6 +627,7 @@ private struct ChatPeek: View {
     /// Nil until they've been read.
     @State private var rows: [ShownMessage]?
     private let actions = RowActions()
+    private var people: [String] { chat.members.map(\.username) + [client.account().username] }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -643,7 +644,9 @@ private struct ChatPeek: View {
                 .overlay(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(rows ?? []) { shown in
-                            if shown.day != nil { ChatDivider(day: shown.day, new: false, hue: shown.hue(mine), below: shown.beadUnderMark) }
+                            if shown.day != nil {
+                                ChatDivider(day: shown.day, new: false, hue: shown.hue(mine), other: shown.another(mine, people.other(mine)), tie: shown.marks)
+                            }
                             MessageRow(
                                 client: client, shown: shown, group: chat.kind == .group, showSeen: false, canAnswer: false,
                                 highlighted: false, editing: false, actions: actions
@@ -658,7 +661,7 @@ private struct ChatPeek: View {
         }
         .frame(width: 340, height: 420)
         .background(.ground)
-        .environment(\.people, chat.members.map(\.username) + [client.account().username])
+        .environment(\.people, people)
         .task {
             let (client, id) = (client, chat.id)
             let newest = (try? await offMain { try client.messages(conversationId: id, before: nil, limit: 20) }) ?? []

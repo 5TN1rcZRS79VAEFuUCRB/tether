@@ -110,6 +110,7 @@ import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.Written
 import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.of
 import xyz.t3500000.tether.look.saysButton
 import xyz.t3500000.tether.look.signOf
 import xyz.t3500000.tether.look.strandEnd
@@ -193,7 +194,7 @@ internal fun Composer(
         }
     }
     Column(
-        Modifier.fillMaxWidth().besideTheEdges().then(if (begun) Modifier.strandEnd(mine, 13f + YOU / 2) { climb.cut } else Modifier)
+        Modifier.fillMaxWidth().besideTheEdges().then(if (begun) Modifier.strandEnd(mine, 13f + YOU / 2, YOU / 2f) { climb.cut } else Modifier)
             .padding(end = 10.dp, top = 4.dp, bottom = 8.dp),
     ) {
         val beside = Modifier.padding(start = Strand.WORDS.dp, bottom = 6.dp)
@@ -314,7 +315,7 @@ private fun Answering(client: TetherClient, message: Message, written: Written, 
         ) {
             Icon(Sign.Reply, null, Modifier.padding(end = 2.dp), hue.line, 16.dp)
             Text(
-                if (message.outgoing) "You" else message.senderUsername, color = hue.line, style = answeringName,
+                if (message.outgoing) "You" else message.senderUsername, style = answeringName.of(hue),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             (message.body as? MessageBody.Attachment)?.attachment?.takeIf { it.mime.startsWith("image/") }
@@ -348,7 +349,7 @@ private fun Mentions(tether: Tether, field: TextFieldState, people: List<Person>
             ) {
                 Avatar(person.username, 28.dp, rememberPicture(tether, person.userId))
                 Text(
-                    person.username, color = Hues.of(person.username).line, style = mentionWords, maxLines = 1,
+                    person.username, style = mentionWords.of(Hues.of(person.username)), maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

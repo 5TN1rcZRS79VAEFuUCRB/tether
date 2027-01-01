@@ -175,7 +175,7 @@ private struct MissingFace: View {
                     .saturation(who.rings ? 1 : 0.15)
                     .opacity(who.rings ? 1 : 0.5)
                     .frame(width: 2 * Dots.far, height: 2 * Dots.far)
-                    .background { if who.rings { Waves(colour: hue.line) } else { Dots() } }
+                    .background { if who.rings { Waves(hue: hue) } else { Dots() } }
                     // It lies over the ring, with room around it.
                     .overlay {
                         Image(sign: who.bell).across(15)
@@ -215,7 +215,7 @@ private struct Dots: View {
 
 /// It rings where they are.
 private struct Waves: View {
-    let colour: Color
+    let hue: Hue
     @State private var since = Date.now
     @Environment(\.still) private var still
 
@@ -224,10 +224,10 @@ private struct Waves: View {
             // Nothing waves with movement switched off, but it can be seen all the same.
             let wave = still ? nil : timeline.date.timeIntervalSince(since) / 1.8
             ZStack {
-                Circle().stroke(colour, lineWidth: 3)
+                Circle().stroke(hue.ring, lineWidth: 3)
                 ForEach(0 ..< 2) { one in
                     let far = wave.map { ($0 + Double(one) / 2).truncatingRemainder(dividingBy: 1) } ?? Double(one + 1) / 2.4
-                    Circle().inset(by: -12 * far).stroke(colour.opacity(0.55 * (1 - far)), lineWidth: 3)
+                    Circle().inset(by: -12 * far).stroke(hue.ring.opacity(0.55 * (1 - far)), lineWidth: 3)
                 }
             }
         }
@@ -271,7 +271,7 @@ private struct MissingLine: View {
         let hue = Hues.of(who.name)
         HStack(spacing: 13) {
             Avatar(name: who.name, size: 44, picture: model.picture(who.id))
-            Text(who.name).font(.look(16.5, .semibold)).foregroundStyle(hue.line).lineLimit(1)
+            Text(who.name).font(.look(16.5, .semibold)).foregroundStyle(hue.across).lineLimit(1)
             Spacer(minLength: 0)
             Button(action: onRing) {
                 HStack(spacing: 9) {

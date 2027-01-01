@@ -1,8 +1,10 @@
 package xyz.t3500000.tether.ui
 
+import androidx.compose.ui.graphics.Color
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -19,7 +21,11 @@ import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
 import xyz.t3500000.tether.core.Person
+import xyz.t3500000.tether.look.Reach
 import xyz.t3500000.tether.look.Strand
+import xyz.t3500000.tether.look.Turns
+import xyz.t3500000.tether.look.hueAt
+import xyz.t3500000.tether.look.straight
 
 /** Which rows a chat has, and how the line goes through them. */
 class ShownMessagesTest {
@@ -152,8 +158,74 @@ class ShownMessagesTest {
         )
         // To the next one's edge, its picture, its sign, or the mark over it.
         assertEquals(listOf(0f, Strand.FACE_AT, Strand.SIGN_AT, Strand.DAY_AT, Strand.END), rows.map { it.tie.below })
+        assertEquals(listOf(0f, Strand.FACE / 2, Strand.SIGN / 2, Strand.DAY_HALF, 0f), rows.map { it.tie.half })
         assertEquals(listOf("mia", null, "ben", "ben", null), rows.map { it.tie.next })
         assertEquals("only the newest one ends where you write", listOf(false, false, false, false, true), rows.map { it.tie.ends })
+    }
+
+    /** At whatever height the chat is cut off, where one writes the line can go on from what it was like just above. */
+    @Test
+    fun theLineIsWholeAllTheWayDown() {
+        val (mine, mia) = hueAt(300) to hueAt(100)
+        val tomorrow = today.plusDays(1)
+        val rows = rows(
+            said("1", "mia"), said("2", "mia"), said("3", "mia"), said("4", "me"), said("5", "me", body = call), said("6", "me", body = call),
+            said("7", "mia", body = notice), said("8", "mia", body = call), said("9", "mia", at(12, 0, tomorrow)), said("10", "me", at(12, 0, tomorrow)),
+            newFrom = "9",
+        )
+        assertEquals(listOf("1", "9"), rows.filter { it.marked }.map { it.id })
+        // The pieces that begin there, with how far down that is.
+        val pieces = mutableListOf<Triple<Float, Reach, Turns>>()
+        var down = 0f
+        for (row in rows) {
+            val hue = if (row.message.outgoing) mine else mia
+            val other = if (row.message.outgoing) mia else mine
+            if (row.marked) {
+                pieces += Triple(down, Strand.reach(row.marks, Strand.DAY_AT, Strand.DAY_HALF, 38f), Turns.between(other, hue, ways = ::straight))
+                down += 38
+            }
+            val next = if (row.tie.next == null) mine else mia
+            pieces += Triple(down, Strand.reach(row.tie, row.beadAt, row.beadHalf, 70f), row.turns(hue, next, other, ::straight))
+            down += 70
+        }
+        var before: Color? = null
+        val seen = mutableSetOf<Color>()
+        for (step in (Strand.DAY_AT * 4).toInt()..(down * 4).toInt()) {
+            val y = step / 4f
+            val (top, reach, turns) = pieces.last { (top, reach) -> top + reach.from <= y }
+            val now = turns.at(reach.along(y - top))
+            before?.let { was -> assertTrue("$y: $was $now", abs(was.red - now.red) + abs(was.green - now.green) + abs(was.blue - now.blue) < 0.08f) }
+            before = now
+            seen += now
+        }
+        for (one in listOf(mine.line, mine.second, mia.line, mia.second)) {
+            assertTrue(seen.any { abs(it.red - one.red) + abs(it.green - one.green) + abs(it.blue - one.blue) < 0.03f })
+        }
+        assertEquals("your second colour goes on to the first beside where you write", mine.second, pieces.last().third.at(1f))
+    }
+
+    /** From one colour to the other beside the first of a few in a row, back beside the next, and so on. */
+    @Test
+    fun theLineGoesThereAndBackBesideAFewInARow() {
+        val rows = rows(said("1", "mia"), said("2", "mia"), said("3", "mia"), said("4", "me"), said("5", "mia", body = notice), said("6", "mia"), said("7", "mia"))
+        assertEquals(listOf(false, true, false, false, false, false, true), rows.map { it.tie.back })
+    }
+
+    /** That stays as it is, too, when it turns out that they aren't the first ones in a row, or when more of them come. */
+    @Test
+    fun olderOnesDontTurnItsColoursRound() {
+        val shown = arrayOf(said("3", "mia"), said("4", "mia"), said("5", "me"), said("6", "me"), said("7", "me"))
+        var before = shownMessages(shown.reversed(), null, all = false)
+        for (older in 1..3) {
+            val more = (older downTo 1).map { said("0$it", "mia") } + shown + said("8", "me")
+            val after = shownMessages(more.reversed(), null, all = true).bendingLike(before)
+            fun List<ShownMessage>.known() = filter { it.id in shown.map { it.id } }.map { it.tie.back }
+            assertEquals("$older", before.known(), after.known())
+            // And it's still whole.
+            assertFalse(after.reversed().zipWithNext().any { (one, other) -> !one.tie.last && one.tie.back == other.tie.back })
+            assertEquals(after, shownMessages(more.reversed(), null, all = true).bendingLike(after))
+            before = after
+        }
     }
 
     /** Whatever comes above, loaded while scrolling up, nothing on the screen may jump to the other side. */

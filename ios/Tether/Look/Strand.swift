@@ -5,7 +5,7 @@ import Foundation
 enum Strand {
     /// How far from the left it is: the middle of the pictures on it.
     static let x = 28.0
-    static let thick = 2.6
+    static let thick = 3.5
     /// From where on there are words.
     static let words = 56.0
     /// The line, and whatever is on it, is left of that.
@@ -17,10 +17,15 @@ enum Strand {
     static let faceAt = 37.0
     static let signAt = 30.0
     static let dayAt = 28.0
+    /// Half of how high that mark is.
+    static let dayHalf = 9.5
     /// How much room there is under the newest message.
     static let end = 26.0
     /// How far it's aside, beside a few messages in a row from the same person.
     static let aside = 5.0
+    /// Above a chat's first message it goes once through its colours within so much, and on until beyond any screen.
+    static let above = 190.0
+    static let beyond = 16 * above
 
     /// The piece from what a row has on the line, `from` under its upper edge, to what's next, which may be under
     /// its lower one. It's seen from `start` on: before that it's behind a picture.
@@ -28,17 +33,41 @@ enum Strand {
         Bend(tie).piece(from: from, start: start, high: high)
     }
 
-    /// For so much of a piece, at either end, its colour stays as it is.
-    static let even = 0.15
+    /// From where to where the piece of a row goes that's so high, and has something on the line that's twice as high as `half`.
+    static func reach(_ tie: Tie, from: Double, half: Double, high: Double) -> Reach {
+        Reach(from: from, behind: half, to: high + tie.below, beneath: tie.half)
+    }
 
-    /// So far under that row's upper edge: how far aside the line is, and how much of its colour is that of what's next
-    /// already, from 0 to 1.
-    static func at(_ y: Double, _ tie: Tie, from: Double, high: Double) -> (aside: Double, turned: Double) {
-        let part = (y - from) / (high + tie.below - from)
-        return (
-            piece(tie, from: from, start: y, high: high).a.x - x,
-            tie.last ? min(max((part - even) / (1 - 2 * even), 0), 1) : 0
-        )
+    /// How far aside the line is beside that row, so far under its upper edge.
+    static func aside(_ y: Double, _ tie: Tie, from: Double, high: Double) -> Double {
+        piece(tie, from: from, start: y, high: high).a.x - x
+    }
+}
+
+/// From where to where a piece of the line goes, and how much of it, at either end, is behind something. What's between is
+/// seen.
+struct Reach: Equatable {
+    let from, to: Double
+    private let start, end: Double
+
+    init(from: Double, behind: Double = 0, to: Double, beneath: Double = 0) {
+        self.from = from
+        start = from + behind
+        end = max(to - beneath, start + 1)
+        self.to = max(to, end)
+    }
+
+    /// How far along it that height is: what's seen goes from 0 to 1, and the middles of what it's behind are at -1 and 2.
+    func along(_ y: Double) -> Double {
+        if y < start { return start > from ? max((y - start) / (start - from), -1) : 0 }
+        if y > end { return to > end ? min(1 + (y - end) / (to - end), 2) : 1 }
+        return (y - start) / (end - start)
+    }
+
+    /// And where that is, as a part of all of it.
+    func part(_ along: Double) -> Double {
+        let y = along < 0 ? start + (start - from) * along : along > 1 ? end + (to - end) * (along - 1) : start + (end - start) * along
+        return (y - from) / (to - from)
     }
 }
 
@@ -104,11 +133,14 @@ struct Tie: Equatable {
     var last = true
     /// Which way it bends.
     var right = true
-    /// How far what's next is under this row, and whose it is.
+    /// How far the middle of what's next is under this row, half of how high that is, and whose.
     var below = 0.0
+    var half = 0.0
     var next = Whose.you
     /// Nothing is: this is the newest message, and the line goes on to where you write.
     var ends = false
+    /// It goes back from the second of their colours to the first, as beside every other one of a few in a row.
+    var back = false
 
     enum Whose: Equatable {
         case you

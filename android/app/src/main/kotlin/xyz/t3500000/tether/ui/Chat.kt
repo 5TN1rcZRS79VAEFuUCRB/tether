@@ -845,9 +845,11 @@ internal fun Chat(
                         }
                         ChatDivider(
                             if (marked.day) dayName(context, message.sentAt) else null, marked.new,
-                            if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername), row.beadAt, oldest, there,
+                            if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername), now.other(message, LocalMine.current),
+                            row.marks, oldest, { below.mark = it }, there,
                         )
                     }
+                    if (!row.marked) below.mark = null
                     MessageRow(
                         tether, client, row, now,
                         showSeen = row.all.any { it.id == newestMine },

@@ -3,7 +3,6 @@ package xyz.t3500000.tether.look
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,9 +18,16 @@ import xyz.t3500000.tether.core.PaneKind
 /** Where everybody's picture is in a video call, how they get there, and the line between them. */
 class StageTest {
     private val display = Size(400f, 800f)
-    private val colours = mapOf("bob" to Color(0xFF40C060), "robin" to Color(0xFF6080F0), "sam" to Color(0xFFE0B040), "you" to Color(0xFF40C0D0))
+    private val hues = listOf("bob", "robin", "sam", "you").withIndex().associate { (at, id) -> id to hueAt(at * 90) }
 
-    private fun who(vararg ids: String) = ids.map { it to colours.getValue(it) }
+    private fun who(vararg ids: String) = ids.map { it to hues.getValue(it) }
+
+    /** Where a piece is on somebody's right side, it has nearly reached the second of their colours. */
+    private val right = spot(Offset(1f, 0f))
+    private val left = spot(Offset(-1f, 0f))
+    private val Stage.Wire.ends get() = colours.first() to colours.last()
+    private fun ends(one: String, leaves: Float, other: String, comes: Float) =
+        hues.getValue(one).at(leaves) to hues.getValue(other).at(comes)
 
     private fun pane(kind: PaneKind, x: Int, y: Int, width: Int, height: Int) =
         CallPane(kind, x.toDouble(), y.toDouble(), width.toDouble(), height.toDouble())
@@ -47,7 +53,7 @@ class StageTest {
         pane(PaneKind.WHOLE, 0, 0, 400, 800), pane(PaneKind.SMALL, 200, 690, 58, 87), corner, strung = listOf(1u, 2u), beyond = 0u,
     )
 
-    private fun stage(places: CallPanes, vararg ids: String, still: Boolean = false) = Stage().apply { set(display, who(*ids), places, still) }
+    private fun stage(places: CallPanes, vararg ids: String, still: Boolean = false) = Stage(::straight).apply { set(display, who(*ids), places, still) }
 
     private fun Stage.run(seconds: Double): Boolean {
         var busy = true
@@ -133,8 +139,7 @@ class StageTest {
         val stage = stage(three, "bob", "robin", "you")
         val calm = stage.between().single()
         assertFalse(calm.shakes)
-        assertEquals(colours["bob"], calm.first)
-        assertEquals(colours["robin"], calm.second)
+        assertEquals(ends("bob", 0f, "robin", 1f), calm.ends)
 
         stage.setLoud("robin", 1f)
         assertTrue(stage.run(0.3))
@@ -144,14 +149,14 @@ class StageTest {
         for ((part, end) in listOf(0f to Offset(0f, 400f), 1f to Offset(400f, 400f))) {
             assertTrue("it's torn off at $part", (wire.point(part) - end).getDistance() < 0.1f)
         }
-        assertEquals("all of it has the talker's colour", colours["robin"], wire.first)
+        assertEquals("all of it has the talker's colours", ends("robin", 0f, "robin", 1f), wire.ends)
         stage.step(1 / 60f)
         assertTrue("it stands still", (stage.between().single().point(0.5f) - wire.point(0.5f)).getDistance() > 0.2f)
 
         stage.setLoud("robin", 0f)
         assertFalse("it never stops", stage.run(1.0))
         assertFalse(stage.between().single().shakes)
-        assertEquals(colours["bob"], stage.between().single().first)
+        assertEquals(calm.ends, stage.between().single().ends)
     }
 
     /** With several of them, each piece belongs to those beside it. */
@@ -169,8 +174,8 @@ class StageTest {
         stage.setLoud("robin", 0.8f)
         stage.run(0.3)
         assertEquals(listOf(true, false, true), stage.between().map { it.shakes })
-        // It has one colour where the core says whose it is.
-        assertEquals(colours["you"], stage(halves, "bob", "robin", "you").between()[2].first)
+        // It's in one person's colours where the core says whose it is.
+        assertEquals(ends("you", 0f, "you", 1f), stage(halves, "bob", "robin", "you").between()[2].ends)
         val knot = stage.knots.single()
         assertEquals("bob", knot.by.id)
         assertEquals(Offset(200f, 400f), knot.at)
@@ -180,20 +185,20 @@ class StageTest {
     @Test
     fun theLineGoesFromYouToTheNearerEdge() {
         val stage = stage(two, "bob", "you")
-        val right = stage.small().single()
-        assertEquals(Offset(386f, 724.5f), right.from)
-        assertEquals(Offset(403f, 724.5f), right.to)
+        val edge = stage.small().single()
+        assertEquals(Offset(386f, 724.5f), edge.from)
+        assertEquals(Offset(403f, 724.5f), edge.to)
         // At its other end is whoever has the display.
-        assertEquals(colours["you"], right.first)
-        assertEquals(colours["bob"], right.second)
+        assertEquals(ends("you", right, "bob", left), edge.ends)
 
         stage.set(display, who("bob", "you"), two.copy(people = two.people.dropLast(1) + pane(PaneKind.SMALL, 14, 660, 86, 129)), false)
         stage.run(3.0)
-        val left = stage.small().single()
-        assertEquals(14f, left.from.x, 0.1f)
-        assertEquals(-3f, left.to.x)
+        val other = stage.small().single()
+        assertEquals(14f, other.from.x, 0.1f)
+        assertEquals(-3f, other.to.x)
+        assertEquals(ends("you", left, "bob", right), other.ends)
         // Between the others there's nobody at its other end.
-        assertEquals(colours["you"], stage(three, "bob", "robin", "you").small().single().second)
+        assertEquals(ends("you", right, "you", right), stage(three, "bob", "robin", "you").small().single().ends)
     }
 
     @Test
@@ -202,8 +207,7 @@ class StageTest {
         val (first, last) = stage.small()
         assertEquals(258f, first.from.x)
         assertEquals(300f, first.to.x)
-        assertEquals(colours["robin"], first.first)
-        assertEquals(colours["you"], first.second)
+        assertEquals(ends("robin", right, "you", left), first.ends)
         assertEquals(386f, last.from.x)
         // From right to left as well.
         val other = large.copy(
@@ -295,7 +299,7 @@ class StageTest {
         val wire = stage.between().single()
         assertFalse(wire.shakes)
         assertEquals(0f, wire.swing(), 0.01f)
-        assertEquals(colours["robin"], wire.first)
+        assertEquals(ends("robin", 0f, "robin", 1f), wire.ends)
         assertEquals(1f, stage.loud(stage.pane("robin")!!))
         // Also when that's chosen in the middle of a word.
         val talks = stage(three, "bob", "robin", "you")

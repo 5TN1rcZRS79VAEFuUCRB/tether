@@ -167,7 +167,7 @@ extension ButtonStyle where Self == Filled {
 
 // MARK: Pictures
 
-/// Their picture, or their initials in the colour that goes with the name.
+/// Their picture, or their initials on the colours that go with the name.
 struct Avatar: View {
     let name: String
     let size: CGFloat
@@ -175,15 +175,17 @@ struct Avatar: View {
 
     var body: some View {
         let hue = Hues.of(name)
-        // Under a picture too: it may be see-through, and there's a line behind it.
-        hue.high.overlay {
+        Group {
             if let picture {
-                Image(uiImage: picture).resizable().scaledToFill()
+                // It may be see-through, and there's a line behind it.
+                hue.high.overlay { Image(uiImage: picture).resizable().scaledToFill() }
             } else {
-                Text(faceOf(name: name).initials)
-                    .font(.fixed(size * 0.42, .semibold))
-                    .foregroundStyle(hue.line)
-                    .fixedSize()
+                hue.face.overlay {
+                    Text(faceOf(name: name).initials)
+                        .font(.fixed(size * 0.42, .semibold))
+                        .foregroundStyle(hue.letters)
+                        .fixedSize()
+                }
             }
         }
         .frame(width: size, height: size)
@@ -192,7 +194,7 @@ struct Avatar: View {
     }
 }
 
-/// With a ring in their colour around it. `size` is the whole.
+/// With a ring in their colours around it. `size` is the whole.
 struct Ringed: View {
     let name: String
     let size: CGFloat
@@ -203,7 +205,7 @@ struct Ringed: View {
     var body: some View {
         Avatar(name: name, size: size - 2 * (thick + gap), picture: picture)
             .frame(width: size, height: size)
-            .overlay { Circle().strokeBorder(Hues.of(name).line, lineWidth: thick) }
+            .overlay { Circle().strokeBorder(Hues.of(name).ring, lineWidth: thick) }
     }
 }
 

@@ -1,6 +1,7 @@
 package xyz.t3500000.tether.look
 
 import androidx.compose.ui.geometry.Offset
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -11,7 +12,7 @@ import kotlin.math.min
 object Strand {
     /** How far from the left it is: the middle of the pictures on it. */
     const val X = 28f
-    const val THICK = 2.6f
+    const val THICK = 3.5f
 
     /** From where on there are words. */
     const val WORDS = 56f
@@ -24,6 +25,9 @@ object Strand {
     const val FACE_AT = 37f
     const val SIGN_AT = 30f
     const val DAY_AT = 28f
+
+    /** Half of how high that mark is. */
+    const val DAY_HALF = 9.5f
 
     /** How much room there is under the newest message. */
     const val END = 26f
@@ -69,12 +73,38 @@ object Strand {
     /** How far aside it is beside that row, so far over its lower end. */
     fun lean(tie: Tie, from: Float, high: Float, up: Float) = piece(tie, from, from, high).under(high - up).a.x - X
 
-    /** How much of its colour there is that of what's next: 0 to 1. */
-    fun turned(tie: Tie, from: Float, high: Float, up: Float) =
-        if (!tie.last) 0f else (((high - up - from) / (high + tie.below - from) - EVEN) / (1 - 2 * EVEN)).coerceIn(0f, 1f)
+    /** From where to where the piece of a row goes that's so high, and has something on the line that's twice as high as `half`. */
+    fun reach(tie: Tie, from: Float, half: Float, high: Float) = Reach(from, half, high + tie.below, tie.half)
+}
 
-    /** For so much of a piece, at either end, its colour stays as it is. */
-    const val EVEN = 0.15f
+/**
+ * From where to where a piece of the line goes, and how much of it, at either
+ * end, is behind something. What's between is seen. In dp.
+ */
+class Reach(val from: Float, behind: Float, to: Float, beneath: Float = 0f) {
+    private val start = from + behind
+    private val end = max(to - beneath, start + 1)
+    val to = max(to, end)
+
+    /**
+     * How far along it that height is: what's seen goes from 0 to 1, and the
+     * middles of what it's behind are at -1 and 2.
+     */
+    fun along(y: Float): Float = when {
+        y < start -> if (start > from) max((y - start) / (start - from), -1f) else 0f
+        y > end -> if (to > end) min(1 + (y - end) / (to - end), 2f) else 1f
+        else -> (y - start) / (end - start)
+    }
+
+    /** And where that is, as a part of all of it. */
+    fun part(along: Float): Float {
+        val y = when {
+            along < 0 -> start + (start - from) * along
+            along > 1 -> end + (to - end) * (along - 1)
+            else -> start + (end - start) * along
+        }
+        return (y - from) / (to - from)
+    }
 }
 
 /** How the line goes on from one row of a chat to the next. */
@@ -84,12 +114,15 @@ data class Tie(
     val last: Boolean = true,
     /** Which way it bends. */
     val right: Boolean = true,
-    /** How far what's next is under this row. */
+    /** How far the middle of what's next is under this row, and half of how high that is. */
     val below: Float = 0f,
+    val half: Float = 0f,
     /** Whose that is: their name, or none for you. */
     val next: String? = null,
     /** Nothing is: this is the newest message, and the line goes on to where you write. */
     val ends: Boolean = false,
+    /** It goes back from the second of their colours to the first, as beside every other one of a few in a row. */
+    val back: Boolean = false,
 )
 
 /** A curve downwards. */

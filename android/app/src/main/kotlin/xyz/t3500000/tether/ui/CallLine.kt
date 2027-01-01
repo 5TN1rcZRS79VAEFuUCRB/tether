@@ -78,6 +78,7 @@ import xyz.t3500000.tether.look.Moves
 import xyz.t3500000.tether.look.Seats
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.beside
 import xyz.t3500000.tether.look.corner
 import xyz.t3500000.tether.look.goesWith
 import xyz.t3500000.tether.look.inDp
@@ -402,11 +403,11 @@ private fun NameTag(mate: CallMate, small: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(1.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                mate.name, Modifier.weight(1f, fill = false), mate.hue.name, style = if (small) smallName else name, maxLines = 1,
+                mate.name, Modifier.weight(1f, fill = false), style = (if (small) smallName else name).beside(mate.hue), maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (mate.sharing) Icon(Sign.MonitorUp, null, tint = mate.hue.name, across = 15.dp)
-            if (mate.deafened || mate.muted) Icon(if (mate.deafened) Sign.HeadphoneOff else Sign.MicOff, null, tint = mate.hue.name, across = 15.dp)
+            if (mate.sharing) Icon(Sign.MonitorUp, null, tint = mate.hue.after, across = 15.dp)
+            if (mate.deafened || mate.muted) Icon(if (mate.deafened) Sign.HeadphoneOff else Sign.MicOff, null, tint = mate.hue.after, across = 15.dp)
         }
         if (mate.said != null) {
             val colour = if (mate.away) Shade.dim else if (mate.tile?.undecryptable == true) Shade.bad else Shade.warned

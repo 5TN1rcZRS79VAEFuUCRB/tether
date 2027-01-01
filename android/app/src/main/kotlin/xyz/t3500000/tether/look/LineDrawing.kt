@@ -32,6 +32,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.channels.Channel
 
+/** Two colours that are closer than this, in degrees, look like one that hardly changes. */
+private const val ALIKE = 50
+
 /** How round the corners of a moving picture are, by how high it is. */
 fun corner(high: Float) = min(high * 0.17f, 16f)
 
@@ -75,6 +78,12 @@ class LineBrush(private val line: Line) {
     private var known: Cord? = null
     private val cord get() = known?.takeIf { it.thick == line.thick } ?: Cord(line.thick).also { known = it }
     private val path = Path()
+    private val rings = HashMap<Hue, Ring>()
+
+    /** Both of somebody's colours round something this large, the same wherever that is. */
+    private class Ring(val size: Size, hue: Hue) {
+        val brush = tilt(size).let { Brush.linearGradient(hue.both, -it, it) }
+    }
 
     /** The pieces of the line, and the knots round what they're tied to, on that ground. */
     fun draw(scope: DrawScope, ground: Color) {
@@ -91,26 +100,44 @@ class LineBrush(private val line: Line) {
         val half = Offset(knot.seat.width, knot.seat.high) / 2f * scale
         val loud = line.loud(knot)
         val shine = loud * most
-        if (loud > 0.01f) scope.edge(knot, half, shine / 2, hue.line.copy(alpha = 0.28f), Stroke(shine))
+        val size = Size(knot.seat.width, knot.seat.high)
+        val colours = (rings[hue]?.takeIf { it.size == size } ?: Ring(size, hue).also { rings[hue] = it }).brush
+        if (loud > 0.01f) scope.edge(knot, half, shine / 2, colours, Stroke(shine), 0.28f)
         val thick = (if (knot.seat.height == null) line.thick else min(line.thick, 4f)) * scale
         if (min(half.x, half.y) * 2 <= thick) return
         if (knot.who.away) {
             val dots = PathEffect.dashPathEffect(floatArrayOf(0.1f, thick * 2.2f))
-            scope.edge(knot, half, -thick / 2, hue.line.copy(alpha = 0.6f), Stroke(thick * 0.8f, cap = StrokeCap.Round, pathEffect = dots))
+            scope.edge(knot, half, -thick / 2, colours, Stroke(thick * 0.8f, cap = StrokeCap.Round, pathEffect = dots), 0.6f)
         } else {
-            scope.edge(knot, half, -thick / 2, hue.line, Stroke(thick))
+            scope.edge(knot, half, -thick / 2, colours, Stroke(thick))
         }
     }
 
     /** Round somebody, that far outside their edge. */
-    private fun DrawScope.edge(knot: Line.Knot, half: Offset, out: Float, colour: Color, stroke: Stroke) {
-        val from = knot.at - half - Offset(out, out)
-        val size = Size(2 * (half.x + out), 2 * (half.y + out))
-        val height = knot.seat.height ?: return drawOval(colour, from, size, style = stroke)
-        drawRoundRect(colour, from, size, CornerRadius(max(corner(height) + out, 0f)), stroke)
-    }
+    private fun DrawScope.edge(knot: Line.Knot, half: Offset, out: Float, colours: Brush, stroke: Stroke, alpha: Float = 1f) =
+        translate(knot.at.x, knot.at.y) {
+            val from = -half - Offset(out, out)
+            val size = Size(2 * (half.x + out), 2 * (half.y + out))
+            val height = knot.seat.height
+            if (height == null) drawOval(colours, from, size, alpha, stroke)
+            else drawRoundRect(colours, from, size, CornerRadius(max(corner(height) + out, 0f)), alpha, stroke)
+        }
 
-    private fun colour(at: Int, other: Int) = (line.knots[at].who.hue ?: line.knots[other].who.hue)?.line ?: Shade.ink
+    /** From the colour of the ring that a piece is tied to where it begins to that where it ends. */
+    private fun colours(at: Int): List<Color> {
+        val a = line.knots[at]
+        val b = line.knots[at + 1]
+        val (one, other) = a.who.hue to b.who.hue
+        // Where they belong, so that nothing flickers while they sway.
+        val leaves = spot(line.from(at, home = true) - a.seat.at)
+        val comes = spot(line.to(at, home = true) - b.seat.at)
+        if (one != null && other != null) {
+            // Between two that are alike it'd look like a single colour: it goes through the other one of whoever it comes to.
+            if (apart(one.tone(leaves), other.tone(comes)) >= ALIKE) return way(one, leaves, other, comes)
+            return way(one, leaves, other, 1 - comes) + way(other, 1 - comes, other, comes).drop(1)
+        }
+        return listOf(one?.at(leaves) ?: other?.at(comes) ?: Shade.ink)
+    }
 
     private fun DrawScope.piece(at: Int) {
         val a = line.knots[at]
@@ -136,9 +163,8 @@ class LineBrush(private val line: Line) {
             path.cubicTo(one.x, one.y, two.x, two.y, to.x, to.y)
         }
         val away = a.who.away || b.who.away
-        val first = colour(at, at + 1)
-        val second = colour(at + 1, at)
-        val brush = if (first == second) SolidColor(first) else Brush.linearGradient(0.12f to first, 0.88f to second, start = from, end = to)
+        val colours = colours(at)
+        val brush = colours.singleOrNull()?.let(::SolidColor) ?: Brush.linearGradient(colours, from, to)
         drawPath(path, brush, if (away) 0.5f else 1f, if (away) cord.dots else cord.whole)
     }
 
@@ -150,7 +176,7 @@ class LineBrush(private val line: Line) {
         val at = if (link == who) line.from(link) else line.to(link)
         val off = if (knot.seat.height == null) at - knot.at else if (link == who) knot.seat.out else knot.seat.into
         val way = off / max(off.getDistance(), 0.001f)
-        cord.tie(this, at - way * (cord.thick / 2), atan2(off.y, off.x), hue.line, ground, grown = min((knot.grown - 0.75f) * 4, 1f))
+        cord.tie(this, at - way * (cord.thick / 2), atan2(off.y, off.x), hue.at(spot(off)), ground, grown = min((knot.grown - 0.75f) * 4, 1f))
     }
 }
 

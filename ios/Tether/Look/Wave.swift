@@ -24,7 +24,8 @@ struct Wave: View {
             for (from, to, strong) in [(-Self.thick, gone, 1.0), (gone, size.width, 0.42)] where to > from {
                 var part = context
                 part.clip(to: Path(CGRect(x: from, y: -size.height / 2, width: to - from, height: size.height)))
-                part.stroke(line, with: .color(hue.line.opacity(strong)), style: style)
+                part.opacity = strong
+                part.stroke(line, with: .linearGradient(hue.both, startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)), style: style)
             }
         }
         .frame(height: 26)
@@ -161,7 +162,10 @@ struct Levels: View {
                 before = to
             }
             line.addLine(to: CGPoint(x: 0, y: middle))
-            context.stroke(line, with: .color(mine.line), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+            context.stroke(
+                line, with: .linearGradient(mine.both, startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)),
+                style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+            )
         }
         .frame(maxWidth: .infinity)
         .frame(height: 28)

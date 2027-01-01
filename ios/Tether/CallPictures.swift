@@ -517,32 +517,32 @@ private struct MatesPicture: View {
                 Avatar(name: mate.called, size: max(now.width - 9, 1), picture: mate.picture)
                     .frame(width: now.width, height: now.height)
                     .background(.ground, in: .circle)
-                    .overlay { Circle().strokeBorder(mate.hue.line, lineWidth: 2.5) }
+                    .overlay { Circle().strokeBorder(mate.hue.ring, lineWidth: 2.5) }
                     .background { Circle().fill(.black).shadow(color: .black.opacity(0.4), radius: 8, y: 3) }
             } else {
                 Filmed(mate: mate, shape: shape ?? Eyes.upright, now: now, home: home, zooming: zooming)
                     // Another camera, or the same one after it was off: from the beginning.
                     .id(mate.tile?.video.map { ObjectIdentifier($0) })
-                    .modifier(Framed(small: kind == .small, corner: mate.you ? 16 : 13, ground: mate.hue.low, line: mate.hue.line))
+                    .modifier(Framed(small: kind == .small, corner: mate.you ? 16 : 13, ground: mate.hue.low, ring: mate.hue.ring))
             }
         }
     }
 }
 
-/// As large as its picture, or small, with an edge in somebody's colour and round corners. (Those of a large one the line
+/// As large as its picture, or small, with an edge in somebody's colours and round corners. (Those of a large one the line
 /// draws, where they aren't at the edge of the display.)
 private struct Framed: ViewModifier {
     let small: Bool
     let corner: CGFloat
     let ground: Color
-    let line: Color
+    let ring: LinearGradient
 
     func body(content: Content) -> some View {
         let edge = RoundedRectangle(cornerRadius: small ? corner : 0)
         content
             .background(ground)
             .clipShape(edge)
-            .overlay { if small { edge.strokeBorder(line, lineWidth: 2.5) } }
+            .overlay { if small { edge.strokeBorder(ring, lineWidth: 2.5) } }
             .background { if small { edge.fill(.black).shadow(color: .black.opacity(0.4), radius: 8, y: 3) } }
     }
 }
@@ -603,7 +603,7 @@ private struct SharedPicture: View {
             Covering(shape: tile.shape ?? 9 / 16, now: now, home: home) { size in
                 if tile.shows { Moving(tile: tile, size: size, enlarged: 1, begun: nil).equatable() }
             }
-            .modifier(Framed(small: small, corner: 13, ground: .black, line: hue.line))
+            .modifier(Framed(small: small, corner: 13, ground: .black, ring: hue.ring))
         }
     }
 }
@@ -865,7 +865,7 @@ private struct MatesName: View {
         let across = tiny ? 12.0 : 15
         let broken = mate.tile?.undecryptable == true
         return HStack(spacing: tiny ? 4 : 6) {
-            if names { Text(mate.name) }
+            if names { Text(mate.name).foregroundStyle(mate.hue.pale) }
             if names, mate.sharing, !tiny { Image(sign: .monitorUp).across(across) }
             if let sign { Image(sign: sign).across(across) }
             if let said = mate.said {
@@ -881,7 +881,7 @@ private struct MatesName: View {
         }
         .lineLimit(1)
         .font(.look(tiny ? 12 : 13.5, .semibold, like: tiny ? .caption : .subheadline))
-        .foregroundStyle(mate.hue.name)
+        .foregroundStyle(mate.hue.after)
         // Any larger, and it covers who it's about.
         .dynamicTypeSize(...CallView.fits)
     }
@@ -917,7 +917,7 @@ private struct Waiting: View {
             Avatar(name: mate.called, size: 86, picture: mate.picture)
                 .padding(6.5)
                 .background(.ground, in: .circle)
-                .overlay { Circle().strokeBorder(mate.hue.line, lineWidth: 3.5) }
+                .overlay { Circle().strokeBorder(mate.hue.ring, lineWidth: 3.5) }
                 .keyframeAnimator(initialValue: 0.0, trigger: pulled) { $0.offset(y: $1) } keyframes: { _ in
                     CubicKeyframe(5, duration: 0.12)
                     CubicKeyframe(-4, duration: 0.12)

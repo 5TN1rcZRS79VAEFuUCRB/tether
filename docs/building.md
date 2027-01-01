@@ -140,10 +140,11 @@ Windows is kept from slowing the app down while its window is out of sight.
 One line ties everybody together: on the first page, through a chat, round the
 people in a call. `desktop/src/look/line.rs` moves it, `knot.rs` ties it round
 the pictures, and `ios/Tether/Look` has the same for the iPhone, the folder
-`look` of the Android app for Android. Everybody has the main colour of their
-picture, or without one a colour that goes with their name
-(`core/src/hue.rs`); the rest is dark and the same for everyone, in
-`desktop/data/style.css`.
+`look` of the Android app for Android. Everybody has two colours, one going over
+into the other, with the main colour of their picture among them, or without one
+those that go with their name (`core/src/hue.rs`). The line goes through the
+colours of everybody it passes. Computers only show the first of the two so far.
+The rest is dark and the same for everyone, in `desktop/data/style.css`.
 
 In a video call on a phone the line runs between the pictures. Where each of
 them belongs, on any display and with whoever is there, the core says

@@ -125,8 +125,14 @@ pub fn hue_of(name: String) -> u8 {
 
 /// What all the colours look like, by number.
 #[uniffi::export]
-pub fn hue_tones() -> Vec<HueTone> {
-    (0..tether_core::HUES).map(|hue| tether_core::tone(hue).into()).collect()
+pub fn hue_colours() -> Vec<HueColours> {
+    (0..tether_core::HUES).map(|hue| tether_core::colours(hue).into()).collect()
+}
+
+/// From one colour to another, both included, and not through grey.
+#[uniffi::export]
+pub fn hue_way(from: HueTone, to: HueTone) -> Vec<HueTone> {
+    tether_core::way(from.into(), to.into()).into_iter().map(Into::into).collect()
 }
 
 /// How far the line of a voice message is from its middle at each turn, up to 1
