@@ -9,6 +9,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xyz.t3500000.tether.core.CallDisplay
 import xyz.t3500000.tether.core.CallPane
 import xyz.t3500000.tether.core.CallPanes
 import xyz.t3500000.tether.core.PaneKind
@@ -246,6 +247,80 @@ class CallPicturesTest {
         later.over(Way.STRIP)
         later.screen.belongs(Rect(8f, 300f, 392f, 516f), 14f, 400f, seen = true, still = false)
         assertEquals(300f, later.screen.place.top)
+    }
+
+    private val whole = Rect(0f, 294f, 400f, 506f)
+
+    /** There it's alone: nobody else has a place they could go on from. */
+    @Test
+    fun aSharedScreenGoesOntoTheWholeDisplayAndBack() {
+        val page = CallPage()
+        page.over(Way.PICTURES)
+        page.pictures()
+        val among = Rect(0f, 40f, 400f, 252f)
+        assertEquals(among, page.over(Way.FULL)[SCREEN]?.place)
+        page.screen.belongs(whole, 0f, 400f, seen = true, still = false)
+        assertEquals("it isn't there yet", among, page.screen.place)
+        page.screen.belongs(whole, 0f, 400f, seen = true, still = true)
+        page.over(Way.PICTURES).let {
+            assertEquals(setOf(SCREEN), it.keys)
+            assertEquals(whole, it.getValue(SCREEN).place)
+        }
+        assertTrue("everybody begins there", page.stage.panes.isEmpty())
+    }
+
+    /** By itself in both, it only goes somewhere else from now on, as fast as it just was. */
+    @Test
+    fun fromTheLineToTheWholeDisplayItJustGoesOn() {
+        val page = CallPage()
+        val below = Rect(8f, 300f, 392f, 516f)
+        page.over(Way.STRIP)
+        page.line()
+        page.screen.belongs(below, 14f, 400f, seen = true, still = false)
+        page.over(Way.FULL)
+        page.screen.belongs(whole.translate(0f, -200f), 0f, 400f, seen = true, still = false)
+        assertEquals(below, page.screen.place)
+        repeat(6) { page.screen.step(1 / 60f) }
+        val there = page.screen.place.top
+        assertTrue("$there", there < 290)
+        // Back again at once: it turns round, and doesn't stop first.
+        assertEquals(there, page.over(Way.STRIP).getValue(SCREEN).place.top)
+        page.screen.belongs(below, 14f, 400f, seen = true, still = false)
+        assertEquals(there, page.screen.place.top)
+        page.screen.step(1 / 60f)
+        assertTrue("${page.screen.place.top}", page.screen.place.top < there - 1)
+    }
+
+    /** It goes back from where it was to be seen, in whichever way. */
+    @Test
+    fun zoomedIntoItGoesBackFromThere() {
+        val seen = whole.translate(-60f, 30f).inflate(100f)
+        for (next in listOf(Way.PICTURES, Way.STRIP)) {
+            val page = CallPage()
+            page.over(Way.STRIP)
+            page.over(Way.FULL)
+            page.screen.belongs(whole, 0f, 400f, seen = true, still = true)
+            page.zoomed = { it.translate(-60f, 30f).inflate(100f) }
+            assertEquals(seen, page.over(next)[SCREEN]?.place)
+            if (next == Way.PICTURES) continue
+            page.screen.belongs(Rect(8f, 300f, 392f, 516f), 14f, 400f, seen = true, still = false)
+            assertEquals(seen, page.screen.place)
+            // That's over then.
+            assertEquals(seen, page.over(Way.PICTURES)[SCREEN]?.place)
+        }
+    }
+
+    /** As long as the buttons are there, a name or another button would lie under them. */
+    @Test
+    fun nothingIsUnderTheButtons() {
+        val size = Size(400f, 860f)
+        val display = CallDisplay(400.0, 860.0, 30.0, 0.0, 0.0, head = 108.0, foot = 130.0)
+        fun pane(kind: PaneKind, top: Double) = CallPane(kind, 0.0, top, 400.0, 860 - top)
+        assertFalse(pane(PaneKind.FILLING, 430.0).buried(size, display))
+        assertFalse("there's just room for a name", pane(PaneKind.FILLING, 692.0).buried(size, display))
+        assertTrue(pane(PaneKind.FILLING, 693.0).buried(size, display))
+        assertFalse("those have a place of their own", pane(PaneKind.SMALL, 740.0).buried(size, display))
+        assertFalse(pane(PaneKind.ROUND, 740.0).buried(size, display))
     }
 
     @Test

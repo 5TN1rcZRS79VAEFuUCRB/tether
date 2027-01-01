@@ -223,8 +223,8 @@ internal class Corner {
     var low by mutableStateOf(true)
 }
 
-/** How everybody in a call is shown: their pictures all over the display, all of them on one line, or on one under a shared screen. */
-internal enum class Way { PICTURES, LINE, STRIP }
+/** How everybody in a call is shown: their pictures all over the display, all of them on one line, on one under a shared screen, or not at all beside that. */
+internal enum class Way { PICTURES, LINE, STRIP, FULL }
 
 /** What a call's page keeps while something else is there: the chat, or only the small window. */
 internal class CallPage {
@@ -236,8 +236,11 @@ internal class CallPage {
     val line = callLine()
     val strip = callLine(thick = 3.2f, room = 2f)
 
-    /** The shared screen over that one. */
+    /** The shared screen over that one, or by itself. */
     val screen = Solo()
+
+    /** Where that is to be seen on the whole display, when somebody has zoomed into it. */
+    var zoomed: ((Rect) -> Rect)? = null
 
     /** What they're shown on. */
     var all: LayoutCoordinates? = null
@@ -256,19 +259,23 @@ internal class CallPage {
         val asked = listOfNotNull(called).toMap()
         // Somebody you've called may have a place of their own from now on.
         if (before == way) return if (way == Way.PICTURES) asked else emptyMap()
+        if (before == Way.FULL) zoomed?.let { screen.lies(it(screen.place)) }
+        val shared = listOfNotNull(screen.spot?.let { SCREEN to it })
         val spots = when (before) {
             Way.PICTURES -> stage.spots() + asked
             Way.LINE -> line.line.spots()
-            Way.STRIP -> strip.line.spots() + listOfNotNull(screen.spot?.let { SCREEN to it })
+            Way.STRIP -> strip.line.spots() + shared
+            Way.FULL -> shared.toMap()
         }
         when (way) {
             Way.PICTURES -> stage.clear()
             Way.LINE -> line.line.clear()
-            Way.STRIP -> {
-                strip.line.clear()
-                screen.comes(spots[SCREEN])
-            }
+            Way.STRIP -> strip.line.clear()
+            Way.FULL -> {}
         }
+        // Between the two in which it's by itself it just goes on.
+        val itself = setOf(Way.STRIP, Way.FULL)
+        if (way in itself && before !in itself) screen.comes(spots[SCREEN])
         return spots
     }
 
@@ -488,7 +495,7 @@ private fun depth(kind: PaneKind, yours: Boolean) = when (kind) {
 }
 
 /** All of it is under the buttons: as long as those are there, there's no room on it for anything else. */
-private fun CallPane.buried(size: Size, display: CallDisplay) = kind == PaneKind.FILLING && y + 38 > size.height - display.foot
+internal fun CallPane.buried(size: Size, display: CallDisplay) = kind == PaneKind.FILLING && y + 38 > size.height - display.foot
 
 /** Who's small, and mustn't be covered; whoever is round has their name under them. */
 private fun Stage.whoIsSmall() = panes.mapNotNull {

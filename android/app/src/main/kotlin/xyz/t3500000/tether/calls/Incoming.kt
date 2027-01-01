@@ -96,9 +96,10 @@ object Shown {
     /** The last pictures of what was to be seen, for when it's shown again, there or somewhere else. */
     private var kept = emptyMap<VideoTrack, Bitmap>()
 
-    /** What's to be seen now is about to go. */
-    fun keep() {
+    /** What's to be seen now is about to go. Returns how to be done with it. */
+    fun keep(): () -> Unit {
         kept = kept + places.keys.mapNotNull { track -> shown(track)?.let(::pictureOf)?.let { track to it } }
+        return ::forget
     }
 
     fun forget() {
@@ -193,6 +194,8 @@ class Incoming(
             lookUntilItsOver()
         } finally {
             network.unregisterNetworkCallback(inUse)
+            // None of it is shown again.
+            Shown.forget()
         }
     }
 

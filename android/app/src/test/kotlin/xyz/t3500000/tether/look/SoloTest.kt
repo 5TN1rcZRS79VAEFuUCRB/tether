@@ -1,5 +1,6 @@
 package xyz.t3500000.tether.look
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,6 +116,69 @@ class SoloTest {
         assertEquals(home, solo.place)
         assertEquals(14f, solo.corner)
         assertFalse(solo.run(0.1))
+    }
+
+    /** It stays under the finger, and is a little smaller further down. Nothing else moves it meanwhile. */
+    @Test
+    fun aFingerTakesItAlong() {
+        val solo = Solo()
+        val whole = Rect(0f, 300f, 400f, 525f)
+        solo.belongs(whole, 0f, 400f, seen = true, still = false)
+        assertTrue(solo.there)
+        solo.pull(Offset(10f, 60f))
+        solo.pull(Offset(10f, 40f))
+        assertEquals(Offset(20f, 100f), solo.pulled)
+        assertFalse(solo.there)
+        assertAt(whole.center + Offset(20f, 100f), 360f, solo.place)
+        assertFalse("it's held", solo.run(0.2))
+        assertAt(whole.center + Offset(20f, 100f), 360f, solo.place)
+        // Never much smaller, and not at all further up.
+        solo.pull(Offset(0f, 700f))
+        assertEquals(280f, solo.place.width, 0.01f)
+        solo.pull(Offset(0f, -900f))
+        assertAt(whole.center + Offset(20f, -100f), 400f, solo.place)
+    }
+
+    /** With the finger's speed: first it still goes on, then it turns round. */
+    @Test
+    fun letGoItGoesBack() {
+        val solo = Solo()
+        val whole = Rect(0f, 300f, 400f, 525f)
+        solo.belongs(whole, 0f, 400f, seen = true, still = false)
+        solo.pull(Offset(0f, 50f))
+        solo.letGo(Offset(0f, 900f))
+        assertEquals(Offset.Zero, solo.pulled)
+        val ways = mutableListOf(solo.place.top)
+        solo.run(0.5) { ways += solo.place.top }
+        assertTrue("$ways", ways[2] > ways[0] + 5 && ways.last() < ways[0])
+        solo.run(3.0)
+        assertEquals(whole, solo.place)
+        assertTrue(solo.there)
+        // Somebody takes it again: that counts from there.
+        solo.pull(Offset(0f, 30f))
+        assertEquals(Offset(0f, 30f), solo.pulled)
+    }
+
+    /** Pulled far enough, it goes from there to where it's shown next. */
+    @Test
+    fun pulledAwayItGoesOnFromThere() {
+        val solo = Solo()
+        solo.belongs(Rect(0f, 300f, 400f, 525f), 0f, 400f, seen = true, still = false)
+        solo.pull(Offset(30f, 200f))
+        val pulled = solo.place
+        solo.letGo(Offset.Zero)
+        solo.at()
+        assertEquals(pulled, solo.place)
+        assertEquals(pulled, solo.spot?.place)
+        solo.run(3.0)
+        assertEquals(home, solo.place)
+    }
+
+    private fun assertAt(middle: Offset, wide: Float, place: Rect) {
+        assertEquals("$place", middle.x, place.center.x, 0.01f)
+        assertEquals("$place", middle.y, place.center.y, 0.01f)
+        assertEquals("$place", wide, place.width, 0.01f)
+        assertEquals("$place", wide * 225 / 400, place.height, 0.01f)
     }
 
     /** The page is closed: the next time it's just there. */

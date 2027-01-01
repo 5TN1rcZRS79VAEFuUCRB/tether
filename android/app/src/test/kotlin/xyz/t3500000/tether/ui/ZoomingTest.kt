@@ -78,6 +78,16 @@ class ZoomingTest {
         assertAt(0f, 1000 - 1300 * 2f, high.offset)
     }
 
+    /** What lies in the middle of the display, on one with 2.5 pixels for each dp. */
+    @Test
+    fun itsPlaceIsWhereItIsToBeSeen() {
+        val place = Rect(0f, 300f, 400f, 500f)
+        val zoom = Zoom()
+        assertEquals(place, zoom.of(place, 2.5f))
+        zoom.to(2f, Offset.Zero, screen, pan = Offset(100f, -250f))
+        assertEquals(Rect(-160f, 100f, 640f, 500f), zoom.of(place, 2.5f))
+    }
+
     @Test
     fun facesStayInSight() {
         assertEquals(Rect(-100f, 0f, 1100f, 2000f), covering(0.6f, Size(1000f, 2000f)))

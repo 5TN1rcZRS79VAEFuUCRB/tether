@@ -78,6 +78,12 @@ class Zoom {
         scale = goal
     }
 
+    /** Where something is to be seen that lies in the middle there. All but the offset is in dp. */
+    fun of(place: Rect, density: Float): Rect {
+        val size = place.size * scale
+        return Rect(place.center + offset / density - Offset(size.width, size.height) / 2f, size)
+    }
+
     /** With two taps, or back again. */
     suspend fun twice(at: Offset, size: IntSize) = animate(scale, if (zoomed) 1f else USUAL) { now, _ -> to(now, at, size) }
 

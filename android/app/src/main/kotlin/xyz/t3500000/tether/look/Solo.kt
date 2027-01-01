@@ -8,11 +8,12 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * One thing by itself on a call's page, the shared screen: it goes to where
- * it's laid out from where it was shown until now. People are on a line or on
- * a stage instead. All of it is in dp.
+ * it's laid out from where it was shown until now, and a finger can take it
+ * along. People are on a line or on a stage instead. All of it is in dp.
  */
 class Solo : Moves() {
     private val moment = Springs(ALL)
@@ -45,18 +46,51 @@ class Solo : Moves() {
             return place.bottom - (home ?: place).bottom
         }
 
-    override val held get() = false
+    /** It's where it belongs. */
+    val there get() = (0 until ALL).all { moment[it] == goals[it] }
+
+    override var held = false
+        private set
+
+    /** How far a finger has pulled it. */
+    var pulled = Offset.Zero
+        private set
 
     /** It's shown here from now on, and goes on [from] where it was. */
     fun comes(from: Spot?) {
         placed = from != null
         wide = 0f
         if (from == null) return
-        moment[X] = from.place.left
-        moment[Y] = from.place.top
-        moment[WIDTH] = from.place.width
-        moment[HEIGHT] = from.place.height
+        lies(from.place)
         moment[CORNER] = from.corner
+        wake()
+    }
+
+    /** That's where it's to be seen now. */
+    fun lies(place: Rect) {
+        moment[X] = place.left
+        moment[Y] = place.top
+        moment[WIDTH] = place.width
+        moment[HEIGHT] = place.height
+    }
+
+    /** A finger takes it along. It gets a little smaller further down. */
+    fun pull(by: Offset) {
+        fun small() = 1 - min(max(pulled.y, 0f) / Flight.SHRINKS, 0.3f)
+        val before = small()
+        held = true
+        pulled += by
+        val size = place.size * (small() / before)
+        lies(Rect(place.center + by - Offset(size.width, size.height) / 2f, size))
+        wake()
+    }
+
+    /** It goes back, or on to somewhere else, at the finger's [speed]. */
+    fun letGo(speed: Offset) {
+        held = false
+        pulled = Offset.Zero
+        moment.push(X, speed.x)
+        moment.push(Y, speed.y)
         wake()
     }
 
@@ -83,7 +117,7 @@ class Solo : Moves() {
 
     public override fun step(passed: Float): Boolean {
         var busy = false
-        for (which in 0 until ALL) busy = moment.step(which, goals[which], passed) || busy
+        if (!held) for (which in 0 until ALL) busy = moment.step(which, goals[which], passed) || busy
         return busy
     }
 
@@ -99,19 +133,22 @@ class Solo : Moves() {
 
 /**
  * Laid out where it belongs on that [page], and drawn where it is just now:
- * as large as covers its place, and nothing of it is seen beside that.
- * Without a page it stays as it is.
+ * as large as covers its place, and nothing of it is seen beside that. What's
+ * so [wide] for its height lies in the middle of the room, as large as it
+ * fits. Without a page it stays as it is.
  */
 internal fun Modifier.drawnAt(
-    solo: Solo, corner: Float, seen: Boolean, still: Boolean, page: () -> LayoutCoordinates?, more: GraphicsLayerScope.() -> Unit,
+    solo: Solo, corner: Float, seen: Boolean, still: Boolean, page: () -> LayoutCoordinates?, wide: Float? = null,
+    more: GraphicsLayerScope.() -> Unit,
 ) = layout { measurable, room ->
     val content = measurable.measure(room)
+    val box = Size(content.width / density, content.height / density)
     layout(content.width, content.height) {
         val all = page()?.takeIf { it.isAttached }
         val here = coordinates
         if (all != null && here != null) {
-            val home = Rect(all.localPositionOf(here, Offset.Zero) / density, Size(content.width / density, content.height / density))
-            solo.belongs(home, corner, all.size.width / density, seen, still)
+            val own = Rect(all.localPositionOf(here, Offset.Zero) / density, box)
+            solo.belongs(if (wide == null) own else whole(wide, own), corner, all.size.width / density, seen, still)
         }
         content.placeWithLayer(0, 0) {
             solo.picture
@@ -123,9 +160,10 @@ internal fun Modifier.drawnAt(
             translationX = (now.center.x - home.center.x) * density
             translationY = (now.center.y - home.center.y) * density
             val window = now.size / larger
-            val beside = Offset(home.width - window.width, home.height - window.height) / 2f
+            val beside = Offset(box.width - window.width, box.height - window.height) / 2f
             shape = Window(Rect(beside * density, window * density), solo.corner / larger * density)
-            clip = true
+            // Once it's there somebody may zoom into it, beyond that.
+            clip = solo.corner > 0 || !solo.there
             more()
         }
     }
