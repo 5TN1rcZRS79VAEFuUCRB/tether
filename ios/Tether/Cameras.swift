@@ -4,7 +4,8 @@ import Foundation
 
 /// Whose camera there's something to see of.
 struct Cameras: Equatable {
-    /// How high somebody's picture is for its width, by their id. Whoever isn't in here has no camera on.
+    /// How high somebody's picture is for its width, by their id. Whoever isn't in here has no camera on. And so for a screen
+    /// that's shared, as soon as there should be room for it.
     var shapes: [String: Double] = [:]
     /// The pictures get the display. Otherwise everybody is on one line.
     var pictures = false
@@ -15,56 +16,61 @@ struct Cameras: Equatable {
 /// Finds that out, and keeps whose camera was on over moments in which there's nothing to see of them. Times are in
 /// seconds. (Android's one is in ui/CallPictures.kt.)
 struct Eyes {
-    /// Somebody's camera, and its shape once the first picture has come.
+    /// Somebody's camera, or a screen, and its shape once the first picture has come.
     struct Eye {
         let id: String
         var shape: Double?
         var on: Bool
+        /// Without a picture for so long, there's room for it all the same, in the usual shape.
+        var waits = 3.0
+        var usual = Eyes.upright
     }
 
     /// Whoever has just come may have a camera on as well: that takes a moment longer.
     static let comes = 2.0
-    /// Without a picture for so long, there's room for it all the same.
-    static let dark = 3.0
     /// Phones are held like that.
     static let upright = 16 / 9.0
 
     private var shapes: [String: Double] = [:]
-    /// Since when a camera has been on without a picture.
+    /// Since when one has been on without a picture.
     private var dark: [String: Double] = [:]
     /// Since when somebody else has been there.
     private var company: Double?
     /// The pictures had the display until now.
     private var had = true
 
-    /// With `lost`, the connection is being got back: their videos are gone with the old one, but not they.
-    mutating func look(_ others: [Eye], you: Eye, lost: Bool, now: Double) -> Cameras {
+    /// With `lost`, the connection is being got back: their videos are gone with the old one, but not they. What somebody
+    /// shares changes nothing about how everybody is shown.
+    mutating func look(_ others: [Eye], you: Eye, screens: [Eye] = [], lost: Bool, now: Double) -> Cameras {
         company = others.isEmpty ? nil : company ?? now
-        let eyes = others + [you]
         let (before, waited) = (shapes, dark)
         dark = [:]
         shapes = [:]
-        for eye in eyes {
-            if eye.on, eye.shape == nil { dark[eye.id] = waited[eye.id] ?? now }
+        // Until when a first picture is waited for.
+        var coming: [String: Double] = [:]
+        for eye in others + [you] + screens {
             let last = before[eye.id]
             if let shape = eye.shape {
                 // The same picture in another size can be off by a pixel.
                 shapes[eye.id] = last.map { abs(shape / $0 - 1) < 0.02 ? $0 : shape } ?? shape
-            } else if let last, lost || eye.on {
+                continue
+            }
+            let since = waited[eye.id] ?? now
+            if eye.on { dark[eye.id] = since }
+            if let last, lost || eye.on {
                 shapes[eye.id] = last
-            } else if let since = dark[eye.id], now - since >= Self.dark {
-                shapes[eye.id] = Self.upright
+            } else if eye.on {
+                if now - since >= eye.waits { shapes[eye.id] = eye.usual } else { coming[eye.id] = since + eye.waits }
             }
         }
         // You go on seeing yourself for that long, if you did. Who's on the line stays there until there's something to see.
         let soon = company.map { $0 + Self.comes }.flatMap { had && now < $0 ? $0 : nil }
-        let coming = dark.filter { shapes[$0.key] == nil }
         let seen = others.contains { shapes[$0.id] != nil }
         let yours = shapes[you.id] != nil
         had = seen || yours && (company == nil || soon != nil || had && others.contains { coming[$0.id] != nil })
         return Cameras(
             shapes: shapes, pictures: had,
-            until: [yours && !seen ? soon : nil, coming.values.min().map { $0 + Self.dark }].compactMap { $0 }.min()
+            until: [yours && !seen ? soon : nil, coming.values.min()].compactMap { $0 }.min()
         )
     }
 }

@@ -15,8 +15,8 @@ final class CallPage {
 
     /// Everybody's pictures; everybody on one line; and that line under a shared screen.
     @ObservationIgnored let pictures = StageMotion()
-    @ObservationIgnored let line = Motion(Line(thick: 5, slack: 1.09, room: 4), sways: 0.7, lasts: 12)
-    @ObservationIgnored let strip = Motion(Line(thick: 3.2, slack: 1.09), sways: 0.7, lasts: 12)
+    @ObservationIgnored let line = Motion(Line(thick: 5, slack: 1.09, room: 4, goodbye: true), sways: 0.7, lasts: 12)
+    @ObservationIgnored let strip = Motion(Line(thick: 3.2, slack: 1.09, goodbye: true), sways: 0.7, lasts: 12)
     /// The shared screen over that one, or by itself.
     @ObservationIgnored let screen = Solo()
     /// What all of them are on.
@@ -60,7 +60,10 @@ final class CallPage {
         }
         let alone: Set<CallWay> = [.strip, .full]
         zoom(nil, still: false)
+        let old = people
         self.way = way
+        // That's drawn once more, without what they take along.
+        old?.wake(still: true)
         let shared = screen.seen.map { [Self.shared: $0] } ?? [:]
         let poses = switch before {
         case .pictures: pictures.stage.poses()
@@ -107,32 +110,39 @@ final class CallPage {
         strip.line.clear()
     }
 
+    /// They've left where they are to be seen now, and go there: it doesn't matter any more where they were before that.
+    func leaves(_ id: String) { last[id] = nil }
+
     /// Where somebody is just now and what they look like there, and where they belong; or the shared screen. Whoever
     /// isn't shown in this way isn't `seen`, and would be where they were the last time.
     func pose(_ id: String) -> (now: Pose, home: Pose, seen: Bool)? {
         let there: (now: Pose, home: Pose)? = switch way {
         case .pictures: pictures.stage.pane(id).map { ($0.pose, $0.goal) }
-        case .line: line.line.knot(id).map { ($0.pose, $0.home) }
-        case .strip: id == Self.shared ? (screen.pose, screen.home) : strip.line.knot(id).map { ($0.pose, $0.home) }
+        case .line: pose(id, on: line.line)
+        case .strip: id == Self.shared ? (screen.pose, screen.home) : pose(id, on: strip.line)
         case .full: id == Self.shared ? (screen.pose, screen.home) : nil
         case nil: nil
         }
         return there.map { ($0.now, $0.home, true) } ?? last[id].map { ($0, $0, false) }
     }
 
-    /// How far they are in front of the others.
-    func depth(_ id: String) -> Double {
-        if way == .pictures, let pane = pictures.stage.pane(id) {
-            // The line runs between the first two and the rest.
-            return switch pane.kind {
-            case .whole: 0
-            case .filling: 1
-            case .small, .round: id == CallMate.yours ? 5 : 4
-            }
-        }
-        if id == Self.shared { return 0.5 }
+    private func pose(_ id: String, on line: Line) -> (now: Pose, home: Pose)? {
+        guard let knot = line.knot(id) else { return nil }
+        var pose = knot.pose
+        // Somebody who has just got another one's place comes into sight over them.
+        pose.there = knot.who.id == id ? line.seen(id) : 1
+        return (pose, knot.home)
+    }
+
+    /// The corners of somebody's picture are drawn with the line, over it.
+    func painted(_ id: String) -> Bool { way == .pictures && pictures.stage.pane(id).map(pictures.stage.painted) == true }
+
+    /// How far they are in front of the others. Over whoever `leaves`, those spread out.
+    func depth(_ id: String, leaves: Bool = false) -> Double {
+        if way == .pictures { return pictures.stage.pane(id).map(pictures.stage.depth) ?? 0 }
+        if id == Self.shared { return leaves ? 0.3 : 0.5 }
         // Whoever was larger until now lies under the others: they're on their way across.
-        return 1 - (last[id].map { $0.place.width * $0.place.height } ?? 0) / 1e7
+        return (leaves ? 0.4 : 1) - (last[id].map { $0.place.width * $0.place.height } ?? 0) / 1e7
     }
 
     // MARK: What moves

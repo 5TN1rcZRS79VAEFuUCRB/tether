@@ -33,7 +33,7 @@ struct CallView: View {
     /// Cameras fill the display, and what's over them comes and goes.
     private var pictures: Bool { call.cameras.pictures }
     /// There's nothing to see of anybody else yet.
-    private var waits: Bool { pictures && !others.contains { call.cameras.shapes[$0.id] != nil } }
+    private var waits: Bool { pictures && !others.contains { !$0.screen && call.cameras.shapes[$0.id] != nil } }
 
     private var calls: Calls { model.calls }
     private var iPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
@@ -191,7 +191,9 @@ struct CallView: View {
                 .accessibilitySortPriority(2)
             Spacer(minLength: 0)
             VStack(spacing: 18) {
-                if row, let others = call.others { MissingRow(others: others, over: pictures, onRing: calls.ring).dynamicTypeSize(...Self.fits) }
+                if row, let others = call.others {
+                    MissingRow(others: others, missing: missing, over: pictures, onRing: calls.ring).dynamicTypeSize(...Self.fits).transition(.fades)
+                }
                 buttons(captions: high != .compact)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.buttons = $0 }
@@ -231,26 +233,29 @@ struct CallView: View {
                             Image(sign: .lockKeyhole, says: "End-to-end encrypted").across(13)
                             let people = call.tiles.filter { !$0.screen }.count
                             if let since = call.since {
-                                Text(since, style: .timer).monospacedDigit().fixedSize()
+                                Text(since, style: .timer).monospacedDigit().fixedSize().transition(.fades)
                             } else {
                                 // The lock says so already.
-                                Text(call.dm ? "Encrypted" : "End-to-end encrypted").accessibilityHidden(true)
+                                Text(call.dm ? "Encrypted" : "End-to-end encrypted").accessibilityHidden(true).transition(.fades)
                             }
-                            if people > 2 { Text("· \(people) people") }
+                            if people > 2 { Text("· \(people) people").transition(.fades) }
                         }
                         .font(.look(13, like: .footnote))
                         .foregroundStyle(pictures ? Self.soft : .dim)
                     }
                     .allowsHitTesting(false)
+                    .transition(.fades)
                 }
             }
             .padding(.leading, 4)
             Spacer(minLength: 8)
             // Under a shared screen there's no room for it on your own picture.
-            if !pictures, call.camera, others.contains(where: \.screen) {
-                headButton("Switch Camera", .switchCamera, calls.switchCamera)
+            if !pictures, call.camera, others.contains(where: { $0.screen && call.cameras.shapes[$0.id] != nil }) {
+                headButton("Switch Camera", .switchCamera, calls.switchCamera).transition(.fades)
             }
-            if bell { headButton("Ring Somebody", .bell, lit: belling ? Hues.of(call.title).middle : nil) { belling = true } }
+            if bell {
+                headButton("Ring Somebody", .bell, lit: belling ? Hues.of(call.title).middle : nil) { belling = true }.transition(.fades)
+            }
             headButton("Message \(call.title)", .messageSquare) {
                 model.openRequest = call.conversationId
                 call.hidden = true

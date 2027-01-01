@@ -55,6 +55,10 @@ final class StageTests: XCTestCase {
         return stage
     }
 
+    private func set(_ stage: Stage, _ places: CallPanes, _ ids: [String]) {
+        stage.set(size: display, who: who(ids), places: places, still: false)
+    }
+
     @discardableResult
     private func run(_ stage: Stage, _ seconds: Double) -> Bool {
         var busy = true
@@ -95,6 +99,8 @@ final class StageTests: XCTestCase {
         XCTAssertEqual(stage.pane("robin")?.there, 0)
         assertAt(CGRect(x: 0, y: 0, width: 400, height: 800), stage.pane("bob"))
         XCTAssertEqual(stage.pane("bob")?.there, 1)
+        XCTAssert(stage.pane("bob")!.shrinks, "they still cover who comes")
+        XCTAssertFalse(stage.pane("robin")!.shrinks)
 
         XCTAssert(run(stage, 0.1))
         XCTAssert(stage.gliding)
@@ -102,11 +108,94 @@ final class StageTests: XCTestCase {
         XCTAssert((420...780).contains(stage.pane("bob")!.place.height), "\(stage.pane("bob")!.place)")
         XCTAssertFalse(run(stage, 2), "it never stops")
         assertAt(CGRect(x: 0, y: 0, width: 400, height: 396), stage.pane("bob"))
+        XCTAssertFalse(stage.pane("bob")!.shrinks)
         XCTAssertEqual(stage.pane("robin")?.there, 1)
+    }
 
-        // And whoever goes is gone.
-        stage.set(size: display, who: who(["bob", "you"]), places: two, still: false)
-        XCTAssertNil(stage.pane("robin"))
+    /// The others spread out meanwhile, over where they were.
+    func testWhoeverLeavesFadesWhereTheyWere() {
+        let stage = stage(three, ["bob", "robin", "you"])
+        stage.setLoud("robin", 1)
+        run(stage, 0.2)
+        set(stage, two, ["bob", "you"])
+        XCTAssertEqual(stage.panes.map(\.id), ["bob", "you"])
+        XCTAssertEqual(stage.left.map(\.id), ["robin"])
+        XCTAssertNil(stage.under(Spot(200, 500)), "nobody finds them any more")
+        let robin = stage.pane("robin")!
+        XCTAssertEqual(robin.there, 1)
+        run(stage, 0.1)
+        XCTAssert((0.3...0.7).contains(robin.there), "\(robin.there)")
+        XCTAssertEqual(stage.poses()["robin"]?.there, robin.there)
+        XCTAssertLessThan(robin.loud, 0.5, "they aren't heard any more")
+        assertAt(CGRect(x: 0, y: 404, width: 400, height: 396), robin)
+        XCTAssert((420...780).contains(stage.pane("bob")!.place.height), "\(stage.pane("bob")!.place)")
+        run(stage, 0.15)
+        XCTAssertNil(stage.pane("robin"), "they're gone")
+        XCTAssertFalse(run(stage, 2), "it never stops")
+        assertAt(CGRect(x: 0, y: 0, width: 400, height: 800), stage.pane("bob"))
+    }
+
+    /// Somebody's camera goes off a moment before they do.
+    func testWhoeverWasAboutToGoSomewhereElseFadesWhereTheyAre() {
+        let stage = stage(three, ["bob", "robin", "you"])
+        var round = three
+        round.people[1] = pane(.round, 240, 700, 44, 44)
+        set(stage, round, ["bob", "robin", "you"])
+        for _ in 0..<2 { stage.step(1 / 60) }
+        let robin = stage.pane("robin")!
+        XCTAssert((300...398).contains(robin.place.width), "they're on their way: \(robin.place)")
+        set(stage, two, ["bob", "you"])
+        let there = robin.place
+        // Somebody else may come or go meanwhile.
+        set(stage, two, ["bob", "you"])
+        for _ in 0..<10 where stage.pane("robin") != nil {
+            stage.step(1 / 60)
+            XCTAssertEqual(robin.place.width, there.width, accuracy: 40, "\(robin.place)")
+            XCTAssertLessThan(robin.pose.round, 0.3, "they don't get round any more")
+        }
+    }
+
+    func testWhoeverIsBackInAMomentGoesOnFromThere() {
+        let stage = stage(three, ["bob", "robin", "you"])
+        set(stage, two, ["bob", "you"])
+        run(stage, 0.1)
+        let robin = stage.pane("robin")!
+        let there = robin.there
+        // On the other side this time.
+        set(stage, three, ["robin", "bob", "you"])
+        XCTAssert(stage.pane("robin") === robin)
+        XCTAssert(stage.left.isEmpty)
+        XCTAssertEqual(robin.there, there)
+        assertAt(CGRect(x: 0, y: 404, width: 400, height: 396), robin)
+        stage.step(1 / 60)
+        XCTAssertGreaterThan(robin.there, there)
+        XCTAssertFalse(run(stage, 3), "it never stops")
+        XCTAssertEqual(robin.there, 1)
+        assertAt(CGRect(x: 0, y: 0, width: 400, height: 396), robin)
+        XCTAssertEqual(stage.panes.count, 3, "once")
+    }
+
+    func testWhereNothingMovesWhoeverLeavesIsGoneAtOnce() {
+        let still = stage(three, ["bob", "robin", "you"], still: true)
+        stageLeft(still, still: true)
+        XCTAssertNil(still.pane("robin"))
+        XCTAssert(still.between().isEmpty)
+        // The display has been turned: where they were is somewhere else now.
+        let turned = stage(three, ["bob", "robin", "you"])
+        stageLeft(turned, atOnce: true)
+        XCTAssertNil(turned.pane("robin"))
+        XCTAssert(turned.between().isEmpty)
+        // And of somebody who's on their way out already, nothing is left either.
+        let leaves = stage(three, ["bob", "robin", "you"])
+        stageLeft(leaves)
+        XCTAssertNotNil(leaves.pane("robin"))
+        leaves.clear()
+        XCTAssertNil(leaves.pane("robin"))
+        XCTAssert((leaves.between() + leaves.small()).isEmpty)
+    }
+
+    private func stageLeft(_ stage: Stage, still: Bool = false, atOnce: Bool = false) {
+        stage.set(size: display, who: who(["bob", "you"]), places: two, still: still, atOnce: atOnce)
     }
 
     /// They'd run right across them otherwise.
@@ -128,6 +217,31 @@ final class StageTests: XCTestCase {
         // At the same place, it's between others from now on, who aren't there yet.
         stage.set(size: display, who: who(["robin", "bob", "you"]), places: three, still: false)
         XCTAssertEqual(stage.come, 0)
+    }
+
+    /// What ran between two pictures isn't cut off when those go apart: it goes as the new one comes.
+    func testTheLineGoesWhereItIsntWantedAnyMore() {
+        let stage = stage(three, ["bob", "robin", "you"])
+        var lower = three
+        lower.pieces = [piece(Spot(0, 500), Spot(400, 500), [0, 1])]
+        lower.knots = [CallKnot(x: 200, y: 500, upright: false, of: 0)]
+        set(stage, lower, ["bob", "robin", "you"])
+        func there() -> [Double: Double] { Dictionary(uniqueKeysWithValues: stage.between().map { ($0.from.y, $0.there) }) }
+        XCTAssertEqual(there(), [400: 1, 500: 0])
+        XCTAssertEqual(stage.knots.map(\.there), [0], "what's tied there comes with it")
+        stage.step(1 / 60)
+        XCTAssert((0.5...0.95).contains(there()[400]!), "\(there())")
+        run(stage, 0.2)
+        XCTAssertEqual(Array(there().keys), [500], "the old one is gone")
+        XCTAssertFalse(run(stage, 1), "it never stops")
+        XCTAssertEqual(there(), [500: 1])
+        // Nobody is beside anybody any more.
+        set(stage, two, ["bob", "you"])
+        XCTAssertEqual(there(), [500: 1])
+        XCTAssertEqual(stage.knots.map(\.there), [1])
+        run(stage, 0.2)
+        XCTAssert(stage.between().isEmpty)
+        XCTAssert(stage.knots.isEmpty)
     }
 
     /// Also when the pictures have hardly anywhere to go.
@@ -323,7 +437,128 @@ final class StageTests: XCTestCase {
                 [large.people[0], pane(.small, 123, 690, 58, 87), pane(.small, 200, 690, 58, 87), corner], strung: [1, 2, 3], beyond: 0
             )
             stage.set(size: display, who: who(ids), places: four, still: false)
-            XCTAssertEqual(stage.small().map(\.there), ids[1] == "sam" ? [0, 1, 1] : [0, 0, 1])
+            // Until robin was tied to you, and now it's sam.
+            let goes = ids[1] == "robin" ? [1.0] : []
+            XCTAssertEqual(stage.small().map(\.there), goes + (ids[1] == "sam" ? [0, 1, 1] : [0, 0, 1]))
+        }
+    }
+
+    /// Where the line leaves each of the small ones, and how much of it there's to see.
+    private func ties(_ stage: Stage) -> [[Double]] { stage.small().map { [$0.from.x.rounded(), $0.there] } }
+
+    /// Between small ones nothing changes that's as it was.
+    func testOnlyWhoHasSomebodyElseBesideThemIsTiedAnew() {
+        let stage = stage(large, ["bob", "robin", "you"])
+        XCTAssertEqual(ties(stage), [[258, 1], [386, 1]])
+        // Somebody comes, to the left of robin.
+        let four = places(
+            [large.people[0], pane(.small, 128, 690, 58, 87), pane(.small, 200, 690, 58, 87), corner], strung: [1, 2, 3], beyond: 0
+        )
+        set(stage, four, ["bob", "sam", "robin", "you"])
+        XCTAssertEqual(ties(stage), [[186, 0], [258, 1], [386, 1]])
+        XCTAssertFalse(run(stage, 2), "it never stops")
+        XCTAssertEqual(ties(stage), [[186, 1], [258, 1], [386, 1]])
+        // Robin leaves from between the two.
+        set(stage, large, ["bob", "sam", "you"])
+        XCTAssertEqual(ties(stage).map { $0[1] }.sorted(), [0, 1, 1, 1], "both of theirs go, one between the others comes")
+        run(stage, 0.1)
+        XCTAssertEqual(ties(stage).count, 4)
+        XCTAssertEqual(ties(stage).filter { $0[1] == 1 }.count, 1, "only the one to the edge stays as it is")
+        XCTAssertFalse(run(stage, 2), "it never stops")
+        XCTAssertEqual(ties(stage), [[258, 1], [386, 1]])
+    }
+
+    /// Somebody is between two of them only for a moment: their line doesn't stay away.
+    func testWhoeverIsBesideThemAgainAtOnceIsTiedAgain() {
+        let stage = stage(large, ["bob", "robin", "you"])
+        set(stage, places([large.people[0], pane(.whole, 0, 0, 400, 800), corner], strung: [2]), ["bob", "robin", "you"])
+        run(stage, 0.05)
+        set(stage, large, ["bob", "robin", "you"])
+        XCTAssertFalse(run(stage, 2), "it never stops")
+        XCTAssertEqual(ties(stage), [[258, 1], [386, 1]])
+    }
+
+    /// While you carry your picture across the display, nothing turns over.
+    func testTheLineLetsGoOfOneEdgeAndTakesTheOther() {
+        let stage = stage(two, ["bob", "you"])
+        stage.hold("you", at: Spot(300, 300))
+        run(stage, 1)
+        func edges() -> [Double: Double] { Dictionary(uniqueKeysWithValues: stage.small().map { ($0.to.x, $0.there) }) }
+        XCTAssertEqual(edges(), [403: 1])
+        var before = edges()
+        for x in stride(from: 300.0, through: 20, by: -4) {
+            stage.hold("you", at: Spot(x, 300))
+            stage.step(1 / 60)
+            let now = edges()
+            for (edge, there) in now { XCTAssertLessThanOrEqual(there, (before[edge] ?? 0) + 0.08, "it's there at once") }
+            for (edge, there) in before { XCTAssertGreaterThanOrEqual(now[edge] ?? 0, there - 0.15, "it's gone at once") }
+            before = now
+        }
+        run(stage, 1)
+        XCTAssertEqual(edges(), [-3: 1])
+        // Whoever has the display is at its other end there, too.
+        assertEnds(stage.small()[0], "you", left, "bob", right)
+    }
+
+    /// When you belong somewhere else, the line's end at the edge goes there as you do.
+    func testTheLineGlidesAlongTheEdge() {
+        let stage = stage(two, ["bob", "you"])
+        var higher = two
+        higher.people[1] = pane(.small, 300, 100, 86, 129)
+        set(stage, higher, ["bob", "you"])
+        var before = stage.small()[0].to.y
+        XCTAssertEqual(before, 724.5)
+        for _ in 0..<60 {
+            stage.step(1 / 60)
+            let rope = stage.small()[0]
+            XCTAssertEqual(rope.to.y, before, accuracy: 60)
+            XCTAssertEqual(rope.from.y, rope.to.y, accuracy: 1, "it's level all the way")
+            before = rope.to.y
+        }
+        XCTAssertFalse(run(stage, 1), "it never stops")
+        XCTAssertEqual(stage.small()[0].to.y, 164.5, accuracy: 0.1)
+    }
+
+    /// Where the line from robin to you is tied to each of them, from their middle.
+    private func tied(_ stage: Stage) -> [Spot] {
+        let rope = stage.small()[0]
+        return zip([rope.from, rope.to], ["robin", "you"]).map { spot, id in
+            let place = stage.pane(id)!.place
+            return spot - Spot(place.midX, place.midY)
+        }
+    }
+
+    /// You carry yours past somebody else's: where the two are tied goes round both, and never over to the other side at once.
+    func testWherePeopleAreTiedGoesRoundThem() {
+        let stage = stage(large, ["bob", "robin", "you"])
+        stage.hold("you", at: Spot(300, 560))
+        run(stage, 1)
+        var before = tied(stage)
+        XCTAssert(before[0].x > 0 && before[1].x < 0, "\(before)")
+        for x in stride(from: 300.0, through: 20, by: -2) {
+            stage.hold("you", at: Spot(x, 560))
+            stage.step(1 / 60)
+            let now = tied(stage)
+            for (a, b) in zip(before, now) { XCTAssertLessThan((a - b).long, 12, "\(a) and then \(b)") }
+            before = now
+        }
+        run(stage, 1)
+        XCTAssert(tied(stage)[0].x < 0 && tied(stage)[1].x > 0, "\(tied(stage))")
+    }
+
+    /// A face with a ring is round, and a picture has corners.
+    func testTheLineIsTiedToTheirEdge() {
+        var round = large
+        round.people[1] = pane(.round, 200, 700, 44, 44)
+        for (places, far) in [(round, { $0.long / 22 }), (large, { max(abs($0.x) / 29, abs($0.y) / 43.5) })] as [(CallPanes, (Spot) -> Double)] {
+            let stage = stage(places, ["bob", "robin", "you"])
+            for left in [150.0, 190, 215] {
+                stage.hold("you", at: Spot(left, 480))
+                run(stage, 1)
+                let off = tied(stage)[0]
+                XCTAssert(off.y < 0 && abs(off.x) > 1, "it goes up from there, and to one side: \(off)")
+                XCTAssertEqual(far(off), 1, accuracy: 0.01)
+            }
         }
     }
 
@@ -649,10 +884,122 @@ final class StageTests: XCTestCase {
         stage.set(size: display, who: who(["bob", "you"]), places: two, still: false)
         assertAt(called.place, stage.pane("bob"))
         assertAt(CGRect(x: 0, y: 0, width: 400, height: 800), stage.pane("you"))
-        XCTAssertEqual(stage.beside, 0, "their name waits")
+        XCTAssertEqual(stage.beside, 1, "whatever else there is stays")
+        XCTAssert(stage.pane("you")!.shrinks, "they come out over you")
         XCTAssertFalse(run(stage, 3))
         assertAt(CGRect(x: 0, y: 0, width: 400, height: 800), stage.pane("bob"))
-        XCTAssertEqual(stage.beside, 1)
+    }
+
+    private func large(_ pane: Stage.Pane) -> Double { pane.place.width * pane.place.height }
+
+    /// You filled the display until somebody comes. Whichever of you is smaller is in front: both are to be seen all the time.
+    func testWhoeverComesOutOverYouIsSeenFromTheStart() {
+        let stage = Stage()
+        let called = Pose(place: CGRect(x: 150, y: 110, width: 99, height: 99), face: 86, ring: 3.5, round: 1)
+        let alone = places([pane(.whole, 0, 0, 400, 800)], beyond: 0)
+        func ring() {
+            stage.set(size: display, who: who(["you"]), places: alone, called: .init(id: "bob", hue: hues["bob"]!, home: called), still: false)
+        }
+        ring()
+        let (bob, you) = (stage.pane("bob")!, stage.pane("you")!)
+        func assertInFront(_ last: String, line: UInt = #line) {
+            var turns: [String] = []
+            for _ in 0..<120 {
+                let front = stage.depth(bob) > stage.depth(you) ? "bob" : "you"
+                XCTAssertEqual(front, large(bob) < large(you) ? "bob" : "you", line: line)
+                if turns.last != front { turns.append(front) }
+                stage.step(1 / 60)
+            }
+            XCTAssertEqual(turns, [last == "bob" ? "you" : "bob", last], line: line)
+        }
+        XCTAssertGreaterThan(stage.depth(bob), stage.depth(you))
+        set(stage, two, ["bob", "you"])
+        assertInFront("you")
+        // And the other way round, when their camera goes off.
+        ring()
+        assertInFront("bob")
+    }
+
+    /// Small ones aren't covered by somebody who's only getting there.
+    func testASmallOneStaysInFrontOfWhoGetsSmall() {
+        let stage = stage(three, ["bob", "robin", "you"])
+        set(stage, large, ["bob", "robin", "you"])
+        for _ in 0..<60 {
+            let depths = ["bob", "robin", "you"].map { stage.depth(stage.pane($0)!) }
+            XCTAssertEqual(depths, depths.sorted())
+            XCTAssertEqual(Set(depths).count, 3, "\(depths)")
+            stage.step(1 / 60)
+        }
+        // Everybody is large again: who was small comes out over who had it all.
+        set(stage, three, ["bob", "robin", "you"])
+        let depths = ["bob", "robin", "you"].map { stage.depth(stage.pane($0)!) }
+        XCTAssertEqual(depths, depths.sorted())
+        XCTAssertLessThan(depths[0], 0)
+        run(stage, 2)
+        XCTAssertEqual(stage.depth(stage.pane("bob")!), stage.depth(stage.pane("robin")!))
+    }
+
+    /// Whoever leaves is behind the others like them: those spread out over them. A small one still lies on a large one.
+    func testWhoeverLeavesIsBehindTheOthers() {
+        let halves = stage(three, ["bob", "robin", "you"])
+        set(halves, two, ["robin", "you"])
+        XCTAssertLessThan(halves.depth(halves.pane("bob")!), halves.depth(halves.pane("robin")!))
+        // Somebody else has the display from now on, and nobody is small any more.
+        let small = stage(large, ["bob", "robin", "you"])
+        set(small, two, ["bob", "you"])
+        func assertOneBehindTheOther(_ ids: [String], line: UInt = #line) {
+            let depths = ids.map { small.depth(small.pane($0)!) }
+            XCTAssertEqual(depths, Set(depths).sorted(), line: line)
+        }
+        assertOneBehindTheOther(["bob", "robin", "you"])
+        // Or another small one gets their place.
+        set(small, large, ["bob", "sam", "you"])
+        assertOneBehindTheOther(["bob", "robin", "sam", "you"])
+    }
+
+    /// It's round a face, not round a picture, and never lies over others.
+    func testAShineComesAsSomebodyGetsRound() {
+        let stage = stage(two, ["bob", "you"])
+        let called = Pose(place: CGRect(x: 150, y: 110, width: 99, height: 99), face: 86, ring: 3.5, round: 1)
+        stage.setLoud("bob", 1)
+        run(stage, 0.5)
+        let (bob, you) = (stage.pane("bob")!, stage.pane("you")!)
+        XCTAssertNil(stage.shine(bob))
+        stage.set(
+            size: display, who: who(["you"]), places: places([pane(.whole, 0, 0, 400, 800)], beyond: 0),
+            called: .init(id: "bob", hue: hues["bob"]!, home: called), still: false
+        )
+        var there: [Double] = []
+        for _ in 0..<90 {
+            let shine = stage.shine(bob)
+            if large(bob) > large(you) { XCTAssertNil(shine) }
+            there.append(shine?.there ?? 0)
+            stage.step(1 / 60)
+        }
+        XCTAssert(there.contains { $0 > 0.05 && $0 < 0.25 }, "\(there)")
+        XCTAssertEqual(there.last!, 0.28, accuracy: 0.001)
+        XCTAssertEqual(stage.shine(bob)!.out, 7, accuracy: 0.01)
+        // They answer: it goes again.
+        set(stage, two, ["bob", "you"])
+        XCTAssertEqual(stage.shine(bob)!.there, 0.28, accuracy: 0.001)
+        run(stage, 0.1)
+        XCTAssert((0.02...0.25).contains(stage.shine(bob)!.there), "\(stage.shine(bob)!.there)")
+        run(stage, 2)
+        XCTAssertNil(stage.shine(bob))
+    }
+
+    /// Whoever isn't heard has none.
+    func testOnlyWhoeverTalksShines() {
+        let stage = stage(places([pane(.whole, 0, 0, 400, 800), pane(.round, 200, 690, 58, 58), corner]), ["bob", "robin", "you"])
+        XCTAssertNil(stage.shine(stage.pane("robin")!))
+        stage.setLoud("robin", 0.5)
+        run(stage, 0.5)
+        XCTAssertEqual(stage.shine(stage.pane("robin")!)!.out, 3.5, accuracy: 0.01)
+        // And it goes with them.
+        set(stage, two, ["bob", "you"])
+        run(stage, 0.1)
+        let robin = stage.pane("robin")!
+        XCTAssertEqual(stage.shine(robin)!.there, 0.28 * robin.there, accuracy: 0.001)
     }
 
     /// Places are counted from somewhere else: everybody goes on from there, as fast as they just went, and so does a name.
@@ -706,6 +1053,31 @@ final class StageTests: XCTestCase {
         XCTAssertEqual(corners("robin"), [0, 0, 0, 20])
         XCTAssertEqual(corners("sam"), [0, 20, 0, 0])
         XCTAssertEqual(corners("you"), [20, 0, 0, 0])
+    }
+
+    /// Cutting them off a picture that's always another one costs a lot, so they're drawn over it with the line, wherever there's
+    /// nothing else to see.
+    func testCornersAreDrawnWhereNothingElseIs() {
+        let stage = stage(two, ["bob", "you"])
+        func painted() -> [String] { stage.panes.filter(stage.painted).map(\.id) }
+        XCTAssertEqual(painted(), [], "it has none, and a small one's are cut off")
+        set(stage, three, ["bob", "robin", "you"])
+        XCTAssertEqual(painted(), ["robin"], "bob still lies under them")
+        XCTAssertFalse(run(stage, 3))
+        XCTAssertEqual(painted(), ["bob", "robin"])
+        // While somebody fades, they're to be seen behind the others.
+        let sides = places([pane(.filling, 0, 0, 196, 396), pane(.filling, 204, 0, 196, 396), corner])
+        set(stage, sides, ["bob", "sam", "you"])
+        XCTAssertEqual(painted(), [])
+        run(stage, 0.1)
+        XCTAssertEqual(painted(), [])
+        XCTAssertFalse(run(stage, 3))
+        XCTAssertEqual(painted(), ["bob", "sam"])
+        // Somebody's ring opens into a picture.
+        stage.clear()
+        let round = Pose(place: CGRect(x: 155, y: 200, width: 90, height: 90), face: 72, ring: 5, round: 1, corners: SIMD4(repeating: 15))
+        stage.set(size: display, who: who(["bob", "robin", "you"]), places: three, still: false, from: ["bob": round])
+        XCTAssertEqual(painted(), ["robin"])
     }
 
     @MainActor

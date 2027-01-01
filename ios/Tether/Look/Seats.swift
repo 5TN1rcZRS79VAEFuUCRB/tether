@@ -16,7 +16,13 @@ enum Seats {
     /// Everybody in a call in which nobody has a camera on, or only you: then `mine` is how high your picture is for its
     /// width. The last one is you. (Where others have theirs on, the core says where everybody is.)
     static func inCall(_ count: Int, mine: Double? = nil, size: Spot) -> [Line.Seat] {
-        guard let mine, count > 0 else { return round(count, size) }
+        var seats = mine.flatMap { count > 0 ? withYou(count, $0, size) : nil } ?? round(count, size)
+        // The line goes on under them.
+        if let first = seats.first, first.out.y > 0 { seats[0].named = .above }
+        return seats
+    }
+
+    private static func withYou(_ count: Int, _ mine: Double, _ size: Spot) -> [Line.Seat] {
         let beside = size.y < 420 && size.x > size.y * 1.4
         // In the corner, and as large as it is there beside others' pictures.
         let shape = within(mine, 2 / 3, 1.5)
@@ -61,10 +67,12 @@ enum Seats {
         let gap = gapInStrip(count, size.x)
         let across = min(66, size.y * 0.4, gap * 0.78)
         // Names are under them, or on both sides.
-        let high = size.y * (crowded(count, size.x) ? 0.5 : 0.4)
+        let crowded = crowded(count, size.x)
+        let high = size.y * (crowded ? 0.5 : 0.4)
         return (0..<count).map { at in
             let off = (Double(at) - Double(count - 1) / 2) * gap
             var seat = Line.Seat(at: Spot(size.x / 2 + off, high + (at % 2 == 0 ? -4 : 5)), width: across)
+            if crowded, at % 2 == 0 { seat.named = .above }
             if at == count - 1, let mine {
                 let shape = within(mine, 0.75, 1.34)
                 seat.width = min(min(size.y * 0.6, 86) / shape, gap * 0.8)

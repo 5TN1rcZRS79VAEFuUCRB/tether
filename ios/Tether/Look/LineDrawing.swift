@@ -53,9 +53,13 @@ extension Line {
         guard come > 0 else { return }
         var context = context
         context.opacity = come
-        for at in links.indices { drawPiece(context, at) }
-        for at in links.indices {
-            for who in [at, at + 1] { drawKnot(context, link: at, who: who, ground) }
+        let ways = links.map(course)
+        for (link, way) in zip(links, ways) { drawPiece(context, link, way) }
+        for (link, way) in zip(links, ways) {
+            // A piece that grows, or goes, takes the knots at both its ends along.
+            let there = min(max(link.grown * 4, 0), 1)
+            drawKnot(context, link.first, way.from, way.leaves, ground, there)
+            drawKnot(context, link.second, way.to, way.comes, ground, there)
         }
     }
 
@@ -87,61 +91,76 @@ extension Line {
         return pose.round == 1 ? Path(ellipseIn: area) : Path(roundedRect: area, cornerRadius: max(pose.cut[0] + out, 0))
     }
 
-    /// From the colour of the ring that a piece is tied to where it begins to that where it ends.
-    private func colours(_ at: Int) -> Gradient {
-        let (a, b) = (knots[at], knots[at + 1])
-        // Where they belong, so that nothing flickers while they sway.
-        let (from, to) = tips(at, home: true)
-        let (leaves, comes) = (Hue.spot(from - a.seat.at), Hue.spot(to - b.seat.at))
-        switch (a.who.hue, b.who.hue) {
-        case (let one?, let other?):
-            // Between two that are alike it'd look like a single colour: it goes through the other one of whoever it comes to.
-            guard one.at(leaves).apart(other.at(comes)) < 50 else { return Way.from(one, leaves, to: other, comes).gradient }
-            let (there, on) = (Way.from(one, leaves, to: other, 1 - comes), Way.from(other, 1 - comes, to: other, comes))
-            return Gradient(colors: (there.gradient.stops + on.gradient.stops.dropFirst()).map(\.color))
-        case (let one?, nil): return Gradient(colors: [one.at(leaves).color])
-        case (nil, let other?): return Gradient(colors: [other.at(comes).color])
-        case (nil, nil): return Gradient(colors: [.ink])
-        }
+    /// What a piece looks like: those colours on the way from there to there, or on dots.
+    private struct Coat {
+        let colours: Gradient
+        let from, to: Spot
+        let dots: Bool
     }
 
-    private func drawPiece(_ context: GraphicsContext, _ at: Int) {
-        let (a, b) = (knots[at], knots[at + 1])
-        // It grows towards whoever has just come.
-        let there = min(max(b.end ? a.grown : b.grown + 0.1, 0), 1)
-        let (from, to) = tips(at)
-        var path = Path()
-        path.move(to: from.point)
-        let loud = max(a.loud, b.loud) > 0.02
-        if loud || there < 1 {
-            let count = loud ? Int(min(max((to - from).long / 3, 48), 170)) : 36
-            let until = Int((Double(count) * there).rounded())
-            guard until > 0 else { return }
-            for spot in points(at, count: count)[1...until] { path.addLine(to: spot.point) }
-        } else {
-            let (one, two) = bends(at, from, to)
-            path.addCurve(to: to.point, control1: one.point, control2: two.point)
+    /// Between those two. They go from the colour of the ring that it's tied to where it begins to that where it ends.
+    private func coat(_ link: Link, _ a: Tied, _ b: Tied, _ from: Spot, _ to: Spot) -> Coat {
+        // Where they belong, so that nothing flickers while they sway.
+        let (leaves, comes) = (Hue.spot(.towards(leaves(link, home: true))), Hue.spot(.towards(comes(link, home: true))))
+        let colours: Gradient = switch (a.hue, b.hue) {
+        case (let one?, let other?) where one.at(leaves).apart(other.at(comes)) >= 50: Way.from(one, leaves, to: other, comes).gradient
+        // Between two that are alike it'd look like a single colour: it goes through the other one of whoever it comes to.
+        case (let one?, let other?): Gradient(colors: [Way.from(one, leaves, to: other, 1 - comes), Way.from(other, 1 - comes, to: other, comes)]
+                .enumerated().flatMap { at, way in way.gradient.stops.dropFirst(at) }.map(\.color))
+        case (let one?, nil): Gradient(colors: [one.at(leaves).color])
+        case (nil, let other?): Gradient(colors: [other.at(comes).color])
+        case (nil, nil): Gradient(colors: [.ink])
         }
-        let away = a.who.away || b.who.away
-        var context = context
-        if away { context.opacity *= 0.5 }
-        context.stroke(
-            path, with: .linearGradient(colours(at), startPoint: from.point, endPoint: to.point),
-            style: StrokeStyle(lineWidth: thick, lineCap: .round, lineJoin: .round, dash: away ? [0.1, thick * 2.6] : [])
-        )
+        return Coat(colours: colours, from: from, to: to, dots: a.away || b.away)
+    }
+
+    private func drawPiece(_ context: GraphicsContext, _ link: Link, _ way: Course) {
+        let (a, b, there) = (link.first, link.second, link.there)
+        let part = there.until - there.from
+        guard part > 0 else { return }
+        var path = Path()
+        let loud = max(a.loud, b.loud) > 0.02
+        if loud || part < 1 {
+            let count = loud ? Int(min(max((way.to - way.from).long * part / 3, 48), 170)) : 36
+            path.addLines((0...count).map { point(link, way, there.from + part * Double($0) / Double(count)).point })
+        } else {
+            path.move(to: way.from.point)
+            path.addCurve(to: way.to.point, control1: way.one.point, control2: way.two.point)
+        }
+        func draw(_ coat: Coat, _ seen: Double) {
+            var context = context
+            context.opacity *= seen * (coat.dots ? 0.5 : 1)
+            context.stroke(
+                path, with: .linearGradient(coat.colours, startPoint: coat.from.point, endPoint: coat.to.point),
+                style: StrokeStyle(lineWidth: thick, lineCap: .round, lineJoin: .round, dash: coat.dots ? [0.1, thick * 2.6] : [])
+            )
+        }
+        // One look over the other, as far as it has come.
+        var coats: [(Coat, seen: Double)] = []
+        let turned = min(a.turned, b.turned)
+        if turned < 1 { coats.append((coat(link, a.was ?? a.who, b.was ?? b.who, way.from, way.to), 1)) }
+        coats.append((coat(link, a.who, b.who, way.from, way.to), coats.isEmpty ? 1 : turned))
+        if let (rope, begin, end) = self.part(link) {
+            let all = (way.to - way.from) / max(end - begin, 0.01)
+            let begins = way.from - all * begin
+            coats.append((coat(rope, rope.first.who, rope.second.who, begins, begins + all), 1 - min(a.grown, b.grown)))
+        }
+        for (at, (coat, seen)) in coats.enumerated() {
+            // Dots don't cover what's under them.
+            let over = at + 1 < coats.count && coats[at + 1].0.dots ? coats[at + 1].seen : 0
+            draw(coat, seen * (1 - over))
+        }
     }
 
     /// Where a piece meets somebody, it's tied to the ring round them.
-    private func drawKnot(_ context: GraphicsContext, link: Int, who: Int, _ ground: Color) {
-        let knot = knots[who]
-        guard !knot.end, !knot.who.away, knot.grown >= 0.75, let hue = knot.who.hue else { return }
-        let (from, to) = tips(link)
-        let (at, side) = link == who ? (from, knot.seat.out) : (to, knot.seat.into)
-        let off = knot.round > 0.5 ? at - knot.at : side
-        let angle = atan2(off.y, off.x)
+    private func drawKnot(_ context: GraphicsContext, _ knot: Knot, _ at: Spot, _ degrees: Double, _ ground: Color, _ there: Double) {
+        guard !knot.end, knot.here > 0, knot.grown >= 0.75, there > 0, let hue = knot.who.hue else { return }
+        let way = Spot.towards(degrees)
+        var context = context
+        context.opacity *= knot.here
         Cord.of(thick).tie(
-            context, at: at - Spot(cos(angle), sin(angle)) * (thick / 2), angle: angle, colour: hue.at(Hue.spot(off)).color, ground: ground,
-            grown: min((knot.grown - 0.75) * 4, 1)
+            context, at: at - way * (thick / 2), angle: degrees * .pi / 180, colour: hue.at(Hue.spot(way)).color, ground: ground,
+            grown: min((knot.grown - 0.75) * 4, 1) * there
         )
     }
 }

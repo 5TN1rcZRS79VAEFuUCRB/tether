@@ -256,6 +256,19 @@ final class LookTests: XCTestCase {
         }
     }
 
+    /// Everybody's name is under them, unless the line goes on there, or there isn't room for all of them side by side.
+    func testNamesAreOutOfTheWay() {
+        func above(_ seats: [Line.Seat]) -> [Bool] { seats.map { $0.named == .above } }
+        XCTAssertEqual(above(Seats.inCall(2, size: Spot(390, 640))), [true, false])
+        XCTAssertEqual(above(Seats.inCall(2, mine: 1.78, size: Spot(390, 640))), [true, false])
+        XCTAssertEqual(above(Seats.inCall(4, size: Spot(390, 640))), [false, false, false, false])
+        XCTAssertEqual(above(Seats.inCall(2, size: Spot(700, 240))), [false, false])
+        XCTAssertEqual(above(Seats.inCall(0, size: Spot(390, 640))), [])
+        XCTAssertEqual(above(Seats.strip(4, size: Spot(390, 122))), [false, false, false, false])
+        let many = Seats.strip(9, mine: 1.78, size: Spot(390, 122))
+        XCTAssertEqual(above(many), (0..<9).map { $0 % 2 == 0 })
+    }
+
     private func check(_ seats: [Line.Seat], _ size: Spot, _ what: String) {
         for (at, seat) in seats.enumerated() {
             XCTAssertGreaterThan(min(seat.width, seat.high), 20, what)

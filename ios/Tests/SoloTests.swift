@@ -90,6 +90,26 @@ final class SoloTests: XCTestCase {
         XCTAssertEqual(later.come, 1)
     }
 
+    /// What isn't wanted any more goes from however much of it there is, and quickly.
+    func testWhatIsntWantedGoesAtOnce() {
+        var later = Later()
+        XCTAssertFalse(later.step(1 / 60))
+        later.end()
+        XCTAssertFalse(later.over)
+        for _ in 0..<4 { XCTAssert(later.step(1 / 60)) }
+        XCTAssert((0.3...0.6).contains(later.come), "\(later.come)")
+        for _ in 0..<4 { _ = later.step(1 / 60) }
+        XCTAssertEqual(later.come, 0)
+        XCTAssertFalse(later.step(1 / 60))
+        XCTAssert(later.over)
+        // It hadn't come yet.
+        var soon = Later()
+        soon.again()
+        XCTAssertFalse(soon.over)
+        soon.end()
+        XCTAssert(soon.over)
+    }
+
     /// Somebody who's drawn a little larger goes on from there, and not from where they'd be without that.
     func testAPoseThatsDrawnLargerIsThatLarge() {
         let pose = Pose(place: CGRect(x: 100, y: 100, width: 100, height: 50), face: 40, ring: 5, scale: 1.1).drawn

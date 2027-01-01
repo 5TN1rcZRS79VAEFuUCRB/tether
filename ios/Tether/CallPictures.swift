@@ -12,7 +12,7 @@ extension Everybody {
         Group {
             line(now) { $0.drawBetween($1, ground: .ground) }.zIndex(2)
             Shades(display: page.display, above: around.head + around.notes, below: around.foot, shown: !quiet).zIndex(3)
-            line(now) { $0.drawShine($1) }.zIndex(3.5)
+            line(now) { if page.way == .pictures { $0.drawShine($1) } }.zIndex(3.5)
             line(now) { $0.drawSmall($1, ground: .ground) }.zIndex(6)
             over(now).modifier(Centred(display: page.display, size: now.size)).zIndex(7)
         }
@@ -27,40 +27,46 @@ extension Everybody {
     /// Words and signs on the pictures. They come after everybody has.
     private func over(_ now: Now) -> some View {
         ZStack(alignment: .topLeading) {
-            if let places = now.places {
-                ForEach(Array(zip(now.seen, places.people)), id: \.0.id) { mate, pane in on(mate, pane, now) }
+            ForEach(now.everybody + left) { one in
+                // Each kind has places of its own for them.
+                if let pane = one.pane { on(one, pane).id(pane.kind).transition(.words) }
             }
-            if let screen = now.screen, now.places?.screen?.kind == .filling { screenButtons(screen, now) }
-            if let mate = now.called { Waiting(mate: mate).padding(.top, now.calledAt.maxY + 12).allowsHitTesting(false) }
+            if let screen = now.screen, now.places?.screen?.kind == .filling { screenButtons(screen, now).transition(.words) }
+            if let mate = now.called {
+                // In a group it's the group first, and then whoever comes.
+                Waiting(mate: mate).padding(.top, now.calledAt.maxY + 12).allowsHitTesting(false).id(mate.id).transition(.fades)
+            }
         }
         .modifier(AfterThem(motion: motion))
     }
 
-    @ViewBuilder
-    private func on(_ mate: CallMate, _ pane: CallPane, _ now: Now) -> some View {
-        if !mate.you || !now.waits {
-            MatesName(
-                motion: motion, mate: mate, place: NamePlace(
-                    kind: pane.kind, place: .zero, wide: pane.width, display: now.size, left: around.clear.leading,
-                    right: around.clear.trailing, head: now.above, low: 0, cornered: page.right && !page.low
-                ), named: !(call.dm && !now.choice), quiet: quiet, page: page, sounds: pane.kind == .whole ? sounds(mate.id) : [],
-                onLarge: now.choice && !mate.you ? { large(mate, pane.kind) } : nil
-            )
-        }
-        if pane.kind == .filling, !mate.you {
-            OnTheirPicture(
-                motion: motion, id: mate.id, page: page, sounds: sounds(mate.id), quiet: quiet, above: now.above, left: around.clear.leading
-            )
-        }
-        if mate.you {
-            AtStage(motion: motion, id: mate.id) { here in
-                OnYourPicture(
-                    mate: mate, place: here.place, kind: pane.kind, turns: !quiet && now.shapes[mate.eye] != nil, above: now.above,
-                    below: now.below, onTurn: onTurn
+    private func on(_ one: One, _ pane: CallPane) -> some View {
+        let (mate, now) = (one.mate, one.now)
+        let sounds = one.leaves ? [mate.tile].compactMap { $0 } : sounds(mate.id)
+        return ZStack(alignment: .topLeading) {
+            if !mate.you || !now.waits {
+                MatesName(
+                    motion: motion, mate: mate, place: NamePlace(
+                        kind: pane.kind, place: .zero, wide: pane.width, display: now.size, left: around.clear.leading,
+                        right: around.clear.trailing, head: now.above, low: 0, cornered: page.right && !page.low
+                    ), named: !(call.dm && !now.choice), quiet: quiet, page: page, sounds: pane.kind == .whole ? sounds : [],
+                    onLarge: now.choice && !mate.you ? { large(mate, pane.kind) } : nil
                 )
-                .opacity(here.there)
+            }
+            if pane.kind == .filling, !mate.you {
+                OnTheirPicture(motion: motion, id: mate.id, page: page, sounds: sounds, quiet: quiet, above: now.above, left: around.clear.leading)
+            }
+            if mate.you {
+                AtStage(motion: motion, id: mate.id) { here in
+                    OnYourPicture(
+                        mate: mate, place: here.place, kind: pane.kind, turns: !quiet && now.shapes[mate.eye] != nil, above: now.above,
+                        below: now.below, onTurn: onTurn
+                    )
+                    .opacity(here.there)
+                }
             }
         }
+        .allowsHitTesting(!one.leaves)
     }
 
     /// Not under the call's buttons, however far down the screen goes.
@@ -74,6 +80,7 @@ extension Everybody {
             .padding(.trailing, now.size.width - pane.place.maxX + 3)
             .padding(.bottom, max(now.size.height - pane.place.maxY, now.below) + 3)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .opacity(pane.there)
         }
         .dynamicTypeSize(...CallView.fits)
         .opacity(quiet ? 0 : 1)
@@ -207,6 +214,7 @@ struct OnYourPicture: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: turns)
+        .animation(.easeInOut(duration: 0.2), value: below)
         .allowsHitTesting(false)
     }
 }
@@ -243,7 +251,12 @@ private extension StageMotion {
 
 private extension AnyTransition {
     /// On its way out it takes no more taps: they're for what's under it, which brings it back.
-    static var fades: AnyTransition { .modifier(active: Fading(gone: true), identity: Fading(gone: false)) }
+    static var lets: AnyTransition { .modifier(active: Fading(gone: true), identity: Fading(gone: false)) }
+
+    /// What's on somebody's picture comes once that's nearly there, and goes quickly.
+    static var words: AnyTransition {
+        .asymmetric(insertion: lets.animation(.easeOut(duration: 0.25).delay(0.16)), removal: lets.animation(.easeOut(duration: 0.15)))
+    }
 
     struct Fading: ViewModifier {
         let gone: Bool
@@ -283,10 +296,10 @@ private struct MatesName: View {
                             if shown { chip(EdgeInsets(top: out, leading: out, bottom: out, trailing: loud ? 3 : out)) }
                             if loud {
                                 let round = EdgeInsets(top: out, leading: shown ? 3 : out, bottom: out, trailing: out)
-                                VolumeButton(page: page, tiles: sounds, side: 32, out: round).transition(.fades)
+                                VolumeButton(page: page, tiles: sounds, side: 32, out: round).transition(.lets)
                             }
                         }
-                        .transition(.fades)
+                        .transition(.lets)
                     }
                 }
                 .opacity(pane.there)
@@ -366,7 +379,7 @@ private struct Waiting: View {
     var body: some View {
         VStack(spacing: 4) {
             Text(mate.name).font(.look(25, .bold, like: .title2)).multilineTextAlignment(.center).lineLimit(2)
-            if let said = mate.said { Text(said).font(.look(16, like: .callout)).multilineTextAlignment(.center) }
+            if let said = mate.said { Text(said).font(.look(16, like: .callout)).multilineTextAlignment(.center).transition(.fades) }
         }
         .foregroundStyle(.ink)
         .padding(.horizontal, 28)

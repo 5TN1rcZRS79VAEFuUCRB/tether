@@ -137,6 +137,44 @@ final class CamerasTests: XCTestCase {
         XCTAssertFalse(look(61, off("bob"), off("kim")).pictures)
     }
 
+    private func screen(_ shape: Double?, _ id: String = "screen", waits: Double = 1.5) -> Eyes.Eye {
+        Eyes.Eye(id: id, shape: shape, on: true, waits: waits, usual: 9 / 16)
+    }
+
+    /// There's room for a shared screen once it's known how much it needs. That doesn't take as long as with a camera.
+    func testAScreenGetsItsRoomWithItsFirstPicture() {
+        func look(_ now: Double, _ screens: Eyes.Eye...) -> Cameras {
+            eyes.look([on("bob", 1.5)], you: off("you"), screens: screens, lost: false, now: now)
+        }
+        let soon = look(0, screen(nil))
+        XCTAssertEqual(soon.shapes, ["bob": 1.5])
+        XCTAssertEqual(soon.until, 1.5)
+        XCTAssertEqual(look(1.25, screen(0.625)).shapes["screen"], 0.625)
+        XCTAssertNil(look(1.5, screen(0.625)).until)
+        // It's taken back, and there's another one of which nothing comes.
+        XCTAssertNil(look(2).shapes["screen"])
+        XCTAssertEqual(look(3, screen(nil)).until, 4.5)
+        XCTAssertNil(look(4.25, screen(nil)).shapes["screen"])
+        let late = look(4.5, screen(nil))
+        XCTAssertEqual(late.shapes["screen"], 9 / 16)
+        XCTAssertNil(late.until)
+        // Nothing will come of this one, so nobody waits for it.
+        XCTAssertEqual(look(5, screen(nil), screen(nil, "other", waits: 0)).shapes["other"], 9 / 16)
+    }
+
+    /// What somebody shares is shown among the pictures if there are any, and otherwise over the line.
+    func testAScreenChangesNothingAboutTheCameras() {
+        func look(_ now: Double, _ others: Eyes.Eye..., screen: Eyes.Eye) -> Cameras {
+            eyes.look(others, you: off("you"), screens: [screen], lost: false, now: now)
+        }
+        XCTAssertFalse(look(0, off("bob"), screen: screen(nil)).pictures)
+        XCTAssertFalse(look(0.5, off("bob"), screen: screen(0.625)).pictures)
+        // Whichever of the two is first.
+        XCTAssertEqual(look(1, dark("bob"), screen: screen(nil, "other")).until, 2.5)
+        XCTAssertEqual(look(2.5, dark("bob"), screen: screen(nil, "other")).until, 4)
+        XCTAssert(look(3, on("bob", 1.5), screen: screen(nil, "other")).pictures)
+    }
+
     /// Nothing moves when a picture comes in a smaller size that's a line too high.
     func testAPixelMoreOrLessChangesNothing() {
         _ = look(0, on("bob", 1280 / 720))

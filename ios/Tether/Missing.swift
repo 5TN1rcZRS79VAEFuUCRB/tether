@@ -133,6 +133,8 @@ private struct Seen: ViewModifier {
 /// All of them in a row, while nobody else is there.
 struct MissingRow: View {
     let others: Others
+    /// As long as it's there. It goes as it was.
+    let missing: [Missing]
     /// Over your own picture, where it needs a ground.
     let over: Bool
     let onRing: (Missing) -> Void
@@ -154,7 +156,7 @@ struct MissingRow: View {
 
     private var faces: some View {
         HStack(alignment: .top, spacing: 0) {
-            ForEach(others.missing) { who in MissingFace(who: who, ground: over ? .side : .ground) { onRing(who) } }
+            ForEach(missing) { who in MissingFace(who: who, ground: over ? .side : .ground) { onRing(who) } }
         }
         .padding(.horizontal, 8)
     }

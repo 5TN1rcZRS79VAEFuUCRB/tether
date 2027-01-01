@@ -208,7 +208,8 @@ final class Call {
                 there.append(Tile(
                     id: id, identity: identity, name: local ? "Your screen" : "\(name)'s screen",
                     local: local, screen: true, video: video, on: true,
-                    size: measuring[id]?.size(of: video) ?? Self.size(video?.dimensions ?? screen.dimensions),
+                    // Computers say of every screen that it's as wide as most displays are, also of a window.
+                    size: local ? Self.size(video?.dimensions ?? screen.dimensions) : measuring[id]?.size(of: video),
                     muted: false, undecryptable: broken, sound: !local && publication(.screenShareAudio)?.track != nil
                 ))
             }
@@ -239,14 +240,18 @@ final class Call {
         }
     }
 
-    /// Whose cameras there's something to see of just now.
+    /// Whose cameras there's something to see of just now, and which screens.
     private func look() {
         let others = tiles.filter { !$0.local && !$0.screen }.map { Eyes.Eye(id: $0.id, shape: $0.shape, on: $0.on && !$0.undecryptable) }
+        let screens = tiles.filter { !$0.local && $0.screen }.map {
+            Eyes.Eye(id: $0.id, shape: $0.shape, on: true, waits: $0.undecryptable ? 0 : 1.5, usual: 9 / 16)
+        }
         // There's room for yours before it has started.
         let yours = tiles.first { $0.local && !$0.screen }?.shape ?? cameras.shapes[CallMate.yours] ?? Self.usual
         let now = ProcessInfo.processInfo.systemUptime
         let found = eyes.look(
-            others, you: Eyes.Eye(id: CallMate.yours, shape: camera ? yours : nil, on: camera), lost: reconnecting || rejoining, now: now
+            others, you: Eyes.Eye(id: CallMate.yours, shape: camera ? yours : nil, on: camera), screens: screens,
+            lost: reconnecting || rejoining, now: now
         )
         if cameras != found { cameras = found }
         again = found.until.map { until in
@@ -1352,11 +1357,11 @@ extension Data {
 #if DEBUG
 extension Call {
     /// Looks like a call with whoever is in the chat, for tests and pictures. "ring": nobody is there yet; "talk" and
-    /// "share": all of them are, and in the second one the first of them shares a screen. After that, whose cameras are
-    /// on, with yours at the end: "talk uw-u" (upright, wide, not at all, upright). At last who of a group isn't there,
-    /// or is even being rung: "talk --- -theo,priya". With a capital letter it's no still picture but a video, in which
-    /// something moves: "Share Uw". "1" is what most tests are about: a shared screen, or if it's a video call, all of
-    /// your cameras.
+    /// "share": all of them are, and in the second one the first of them shares a screen; in "soon" too, but nothing of it
+    /// has come yet. After that, whose cameras are on, with yours at the end: "talk uw-u" (upright, wide, not at all,
+    /// upright). At last who of a group isn't there, or is even being rung: "talk --- -theo,priya". With a capital letter
+    /// it's no still picture but a video, in which something moves: "Share Uw". "1" is what most tests are about: a shared
+    /// screen, or if it's a video call, all of your cameras.
     ///
     /// More of them, with "|" in between, come one after the other, again and again, for three seconds each or for as long
     /// as they say: "talk uu|0.5 share uu".
@@ -1419,12 +1424,12 @@ extension Call {
         var tiles: [Tile] = []
         for (at, person) in there.enumerated() {
             tiles.append(tile(person.userId, person.username, films.dropLast().dropFirst(at).first, loud: at == 0 ? loud : 0, muted: at == 2))
-            guard at == 0, way == "share" else { continue }
-            let (size, moves) = (CGSize(width: 1280, height: 720), words[0] != way)
+            guard at == 0, way == "share" || way == "soon" else { continue }
+            let (size, moves, soon) = (CGSize(width: 1280, height: 720), words[0] != way, way == "soon")
             tiles.append(Tile(
                 id: person.userId + "/screen", identity: person.userId, name: "\(person.username)'s screen", local: false, screen: true,
-                video: moves ? Reel.of("screen", size).track : nil, on: true, size: size, muted: false, undecryptable: false, sound: true,
-                still: moves ? nil : Reel.still("screen", size)
+                video: moves ? Reel.of("screen", size).track : nil, on: true, size: soon ? nil : size, muted: false, undecryptable: false,
+                sound: true, still: moves || soon ? nil : Reel.still("screen", size)
             ))
         }
         return (way == "ring", away, tiles + [tile("you", "you", films.last)])

@@ -141,8 +141,11 @@ final class Voices {
 /// what's beside the pictures on it, over those. Nobody but you has a camera on: with others' pictures a call looks
 /// different (CallPictures.swift).
 struct LineLayer: View {
+    let page: CallPage
     let motion: Motion
     let shown: Everybody.Now
+    /// Those who have left, with the room there was for their names.
+    let left: [Everybody.One]
     let display: Display
     /// Film with the other camera.
     let onTurn: () -> Void
@@ -154,8 +157,8 @@ struct LineLayer: View {
     var body: some View {
         // It's given the number of the picture, as only what's given something new is drawn again.
         Drawing(display: display, size: shown.size) { [picture = motion.pictures] in draw($0, picture) } symbols: {
-            ForEach(Array(zip(shown.mates, shown.seats)), id: \.0.id) { mate, seat in
-                NameTag(mate: mate, small: strip, most: room(seat)).tag(mate.id)
+            ForEach(named) { one in
+                if let seat = one.seat { NameTag(mate: one.mate, small: strip, most: room(seat, one.now)).tag(one.id) }
             }
         }
         .overlay(alignment: .topLeading) {
@@ -170,32 +173,34 @@ struct LineLayer: View {
         return places >= 0 ? line.knot(you.id)?.pose.drawn : nil
     }
 
+    private var everybody: [Everybody.One] { shown.everybody + left.filter { $0.now.way == shown.way } }
+    private var named: [Everybody.One] { everybody.filter { strip || !films($0.mate) } }
+
     /// How wide a name can be there.
-    private func room(_ seat: Line.Seat) -> Double {
-        let count = shown.mates.count
-        return strip ? Seats.nameInStrip(seat.at.x - shown.room.minX, count, shown.room.width) : count == 2 ? 260 : seat.width * 1.45
+    private func room(_ seat: Line.Seat, _ now: Everybody.Now) -> Double {
+        let count = now.mates.count
+        return strip ? Seats.nameInStrip(seat.at.x - now.room.minX, count, now.room.width) : count == 2 ? 260 : seat.width * 1.45
     }
 
     /// Your camera, instead of your picture.
     private func films(_ mate: CallMate) -> Bool { mate.you && shown.shapes[mate.eye] != nil }
 
     private func draw(_ context: GraphicsContext, _: Int) {
-        for mate in shown.mates {
-            if let knot = line.knot(mate.id) { line.drawShine(context, knot, mate.hue, most: strip ? 6 : 9) }
+        // Once they're shown in another way it goes along with them, while the line is still to be seen for a moment.
+        for one in everybody where page.way == shown.way {
+            if let knot = line.knot(one.id) { line.drawShine(context, knot, one.mate.hue, most: strip ? 6 : 9) }
         }
         line.draw(context, ground: .ground)
-        let crowded = strip && Seats.crowded(shown.mates.count, shown.room.width)
-        for (at, mate) in shown.mates.enumerated() where strip || !films(mate) {
-            guard let knot = line.knot(mate.id), let name = context.resolveSymbol(id: mate.id) else { continue }
+        for one in named {
+            guard let knot = line.knot(one.id), let name = context.resolveSymbol(id: one.id) else { continue }
             var here = context
             here.translateBy(x: knot.at.x, y: knot.at.y)
-            here.opacity = min(knot.scale, 1) * line.come
-            let down = knot.pose.drawn.place.height / 2
-            if crowded ? at % 2 == 0 : !strip && knot.seat.out.y > 0 && at == 0 {
-                // The line goes on under it, or the names beside it are there.
-                here.draw(name, at: CGPoint(x: 0, y: -down - (strip ? 5 : 9)), anchor: .bottom)
-            } else {
-                here.draw(name, at: CGPoint(x: 0, y: down + (strip ? 5 : 9)), anchor: .top)
+            let there = min(knot.scale, 1) * line.come * line.seen(one.id)
+            let out = knot.pose.drawn.place.height / 2 + (strip ? 5 : 9)
+            // From one side to the other it doesn't jump.
+            for (side, part) in [(-1.0, knot.above), (1, 1 - knot.above)] where part > 0 {
+                here.opacity = there * part
+                here.draw(name, at: CGPoint(x: 0, y: out * side), anchor: side < 0 ? .bottom : .top)
             }
         }
     }

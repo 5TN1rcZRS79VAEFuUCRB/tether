@@ -35,6 +35,9 @@ struct Everybody: View {
     @State private var kept = Kept()
     /// What's there to see: what should be, since everybody has been told.
     @State private var shown: Now?
+    /// Whoever has just left, and how it was when a screen was still shared: for a moment there's something to see of that.
+    @State private(set) var left: [One] = []
+    @State private var ended: Now?
 
     var page: CallPage { call.page }
 
@@ -72,9 +75,14 @@ struct Everybody: View {
                     Color.black.opacity(full ? 1 : 0).animation(.easeInOut(duration: 0.25), value: full)
                 }
                 .padding([.trailing, .bottom], -1000)
+                .zIndex(-2)
                 if let shown { everything(shown) }
             }
             .onChange(of: now, initial: true) { told($1) }
+        }
+        .task(id: left.map(\.id) + (ended == nil ? [] : [CallPage.shared])) {
+            guard !left.isEmpty || ended != nil, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+            (left, ended) = ([], nil)
         }
         .task(id: Voices.Hearing(call: ObjectIdentifier(call), still: still, hidden: phase == .background)) {
             // While something moves, it asks before each picture.
@@ -100,7 +108,9 @@ struct Everybody: View {
         /// The others, and you at the end.
         let mates: [CallMate]
         let shapes: [String: Double]
-        /// What's shared, and by which of them.
+        /// What somebody shares. There's only room for it once it's known how much it needs: then it's this screen, and that
+        /// one of them shares it.
+        let shared: Tile?
         let screen: Tile?
         let sharer: Int?
         let still: Bool
@@ -126,11 +136,13 @@ struct Everybody: View {
             let (around, quiet, cameras) = (page.around, page.quiet, page.call.cameras)
             (self.size, still, mates, shapes) = (size, page.still, page.mates, cameras.shapes)
             func shape(_ mate: CallMate) -> Double? { cameras.shapes[mate.eye] }
-            way = page.full ? .full : cameras.pictures ? .pictures : page.screen == nil ? .line : .strip
+            shared = page.screen
+            let known = page.screen.flatMap { page.full || cameras.shapes[$0.id] != nil ? $0 : nil }
+            way = page.full ? .full : cameras.pictures ? .pictures : known == nil ? .line : .strip
             let others = mates.dropLast()
             waits = way == .pictures && others.allSatisfy { shape($0) == nil }
-            sharer = waits ? nil : others.firstIndex { $0.tile != nil && $0.tile?.identity == page.screen?.identity }
-            screen = way == .pictures && sharer == nil ? nil : page.screen
+            sharer = waits ? nil : known.flatMap { screen in others.firstIndex { $0.tile?.identity == screen.identity } }
+            screen = way == .pictures && sharer == nil ? nil : known
             above = (quiet ? around.clear.top + 4 : around.head + 6) + around.notes
             below = quiet ? max(around.clear.bottom - 8, 12) : around.foot + 6
             // What's between the head and the buttons, where there are no pictures under them.
@@ -140,7 +152,7 @@ struct Everybody: View {
                 height: max(size.height - around.foot - top, 1)
             )
             let yours = mates.last.flatMap(shape)
-            let wide = screen?.shape ?? 9 / 16
+            let wide = screen.flatMap { cameras.shapes[$0.id] } ?? 9 / 16
             switch way {
             case .pictures:
                 let seen = waits ? [] : others
@@ -197,11 +209,32 @@ struct Everybody: View {
 
         func mate(_ id: String) -> CallMate? { mates.first { $0.id == id } }
 
+        var everybody: [One] { mates.map { One(mate: $0, now: self) } }
+
+        /// Where somebody's picture belongs, and where they belong on the line.
+        func pane(of id: String) -> CallPane? {
+            guard let places, let at = seen.firstIndex(where: { $0.id == id }) else { return nil }
+            return places.people[at]
+        }
+
+        func seat(of id: String) -> Line.Seat? { zip(mates, seats).first { $0.0.id == id }?.1 }
+
         /// What there's to see of what their camera sees, and how high that is for its width.
         @MainActor func film(of id: String) -> (Tile, Double)? {
             guard let mate = mate(id), let tile = mate.tile, tile.shows, let shape = shapes[mate.eye] else { return nil }
             return (tile, shape)
         }
+    }
+
+    /// One of them, as it is now; or as it was when they left.
+    struct One: Identifiable {
+        let mate: CallMate
+        let now: Now
+        var leaves = false
+
+        var id: String { mate.id }
+        var pane: CallPane? { now.pane(of: id) }
+        var seat: Line.Seat? { now.seat(of: id) }
     }
 
     /// While the system begins to turn the display, it would also move the videos by itself, from where they were to where
@@ -222,7 +255,10 @@ struct Everybody: View {
         // How high the head and the buttons are is only known once they've been there.
         let new = Date.now.timeIntervalSince(kept.since) < 0.15
         page.lies(on: now.size, turns: turns && !now.still)
-        for id in page.lasts.keys where now.film(of: id) != nil || now.mate(id) == nil { page.lasts[id] = nil }
+        leave(now, atOnce: now.still || new)
+        for id in page.lasts.keys where now.film(of: id) != nil || now.mate(id) == nil && !left.contains(where: { $0.id == id }) {
+            page.lasts[id] = nil
+        }
         for mate in now.mates where now.film(of: mate.id) == nil && !now.still {
             guard let (tile, shape) = shown?.film(of: mate.id), let home = page.pose(mate.id)?.home.place.size else { continue }
             page.lasts[mate.id] = .init(tile: tile, shape: shape, home: home)
@@ -261,25 +297,36 @@ struct Everybody: View {
         shown = now
     }
 
+    /// Who was there until now and isn't any more; and so for a shared screen.
+    private func leave(_ now: Now, atOnce: Bool) {
+        guard let shown, !atOnce else { return (left, ended) = ([], nil) }
+        let new = shown.mates.filter { now.mate($0.id) == nil }.map { One(mate: $0, now: shown, leaves: true) }
+        left = left.filter { now.mate($0.id) == nil } + new
+        let ends = shown.shared != nil && now.shared == nil
+        ended = now.shared != nil ? nil : ends ? shown : ended
+        if now.way == shown.way { for id in new.map(\.id) + (ends ? [CallPage.shared] : []) { page.leaves(id) } }
+    }
+
     // MARK: What there's to see
 
     @ViewBuilder
     private func everything(_ shown: Now) -> some View {
-        ForEach(shown.mates) { mate in
-            Somebody(page: page, way: shown.way, mate: mate, shape: shown.shapes[mate.eye], last: page.lasts[mate.id], read: read(mate, shown))
-                .modifier(Centred(display: page.display))
-                .allowsHitTesting(false)
-                .zIndex(page.depth(mate.id))
-        }
-        // Over those who are as far in front.
-        if let screen = shown.screen {
-            SharedScreen(
-                page: page, way: shown.way, tile: screen, hue: shown.sharer.map { shown.mates[$0].hue }, display: shown.size,
-                read: read(screen, shown)
+        ForEach(shown.everybody + left) { one in
+            Somebody(
+                page: page, way: shown.way, mate: one.mate, shape: one.now.shapes[one.mate.eye], last: page.lasts[one.id],
+                leaves: one.leaves, read: one.leaves ? nil : read(one.mate, shown)
             )
             .modifier(Centred(display: page.display))
             .allowsHitTesting(false)
-            .zIndex(page.depth(CallPage.shared))
+        }
+        // Over those who are as far in front.
+        if let now = shown.shared == nil ? ended : shown, let screen = now.shared {
+            SharedScreen(
+                page: page, way: shown.way, tile: screen, shape: now.shapes[screen.id], hue: now.sharer.map { now.mates[$0].hue },
+                display: shown.size, leaves: shown.shared == nil, read: shown.screen.map { read($0, shown) }
+            )
+            .modifier(Centred(display: page.display))
+            .allowsHitTesting(false)
             .transition(.leaves)
         }
         switch shown.way {
@@ -287,7 +334,7 @@ struct Everybody: View {
         case .line: lineLayer(page.line, shown)
         case .strip:
             lineLayer(page.strip, shown)
-            if let screen, let home = shown.home {
+            if let screen = shown.screen, let home = shown.home {
                 BesideScreen(call: call, tile: screen, home: home, room: shown.room, alone: shown.seats.isEmpty) { onFull(screen) }
                     .modifier(Centred(display: page.display)).zIndex(7).transition(.leaves)
             }
@@ -302,7 +349,7 @@ struct Everybody: View {
     }
 
     private func lineLayer(_ motion: Motion, _ shown: Now) -> some View {
-        LineLayer(motion: motion, shown: shown, display: page.display, onTurn: onTurn)
+        LineLayer(page: page, motion: motion, shown: shown, left: left, display: page.display, onTurn: onTurn)
             .modifier(Centred(display: page.display, size: shown.size)).zIndex(6).transition(.leaves)
     }
 
@@ -504,6 +551,9 @@ extension Stage.Pane {
 extension AnyTransition {
     /// What belongs to one way of showing everybody is there at once in that way, and fades once there's another one.
     static var leaves: AnyTransition { .asymmetric(insertion: .identity, removal: .opacity.animation(.easeOut(duration: 0.15))) }
+
+    /// It comes softly and goes like that: also where one thing takes another one's place.
+    static var fades: AnyTransition { .opacity.animation(.easeOut(duration: 0.2)) }
 }
 
 /// What a screen reader says about a picture, and what a tap on it does, if it does anything.
@@ -619,7 +669,8 @@ private struct Placed: ViewModifier {
     let edge: Edge
     /// Not there yet: with dots.
     var dots = false
-    let read: Read
+    /// None: there's nothing to do with it any more.
+    let read: Read?
     /// It's to be seen in this way.
     let seen: Bool
 
@@ -641,13 +692,14 @@ private struct Placed: ViewModifier {
             .offset(x: pose.place.minX, y: pose.place.minY)
     }
 
-    @ViewBuilder
     private var ring: some View {
-        if dots {
-            let style = StrokeStyle(lineWidth: pose.ring * 0.8, lineCap: .round, dash: [0.1, pose.ring * 2.2])
-            edge.inset(by: pose.ring / 2).stroke(hue.ring, style: style).opacity(0.6)
-        } else {
-            edge.strokeBorder(hue.ring, lineWidth: pose.ring)
+        ZStack {
+            if dots {
+                let style = StrokeStyle(lineWidth: pose.ring * 0.8, lineCap: .round, dash: [0.1, pose.ring * 2.2])
+                edge.inset(by: pose.ring / 2).stroke(hue.ring, style: style).opacity(0.6).transition(.fades)
+            } else {
+                edge.strokeBorder(hue.ring, lineWidth: pose.ring).transition(.fades)
+            }
         }
     }
 }
@@ -671,7 +723,8 @@ private struct Somebody: View {
     /// How high what their camera sees is for its width. None: there's nothing to see of it.
     let shape: Double?
     let last: CallPage.Last?
-    let read: Read
+    let leaves: Bool
+    let read: Read?
     @State private var begun: Begun
     /// You know who you are, and mostly your camera is there in a moment.
     @State private var soon: Bool
@@ -679,8 +732,9 @@ private struct Somebody: View {
     @State private var gone = false
     @Environment(\.displayScale) private var scale
 
-    init(page: CallPage, way: CallWay, mate: CallMate, shape: Double?, last: CallPage.Last?, read: Read) {
-        (self.page, self.way, self.mate, self.shape, self.last, self.read) = (page, way, mate, shape, last, read)
+    init(page: CallPage, way: CallWay, mate: CallMate, shape: Double?, last: CallPage.Last?, leaves: Bool, read: Read?) {
+        (self.page, self.way, self.mate, self.shape, self.last) = (page, way, mate, shape, last)
+        (self.leaves, self.read) = (leaves, read)
         // There may be a picture from when it was last on the display.
         let begun = mate.tile?.hasPicture == true
         _begun = State(initialValue: Begun(begun ? mate.tile?.film : nil))
@@ -691,8 +745,7 @@ private struct Somebody: View {
         // It's somewhere else with each of these.
         let places = page.places(way)
         if let (now, home, seen) = page.pose(mate.id) {
-            let painted = way == .pictures && now.large
-            let pose = painted ? now.whole(scale) : now
+            let pose = way == .pictures && now.large ? now.whole(scale) : now
             ZStack {
                 mate.hue.low
                 if pose.round > 0 { Color.ground.opacity(pose.round) }
@@ -700,7 +753,8 @@ private struct Somebody: View {
                 face(pose.face, home.face)
             }
             .modifier(Placed(
-                pose: pose, hue: mate.hue, edge: painted ? Edge() : Edge(pose), dots: mate.away && way != .pictures, read: read, seen: seen
+                pose: pose, hue: mate.hue, edge: page.painted(mate.id) ? Edge() : Edge(pose), dots: mate.away && way != .pictures, read: read,
+                seen: seen
             ))
             .animation(nil, value: places)
             .task(id: seen) {
@@ -708,6 +762,7 @@ private struct Somebody: View {
             }
             .task { if soon, (try? await Task.sleep(for: .seconds(1.5))) != nil { soon = false } }
             .task(id: last?.tile.film) { if last != nil, (try? await Task.sleep(for: .seconds(0.3))) != nil { page.lasts[mate.id] = nil } }
+            .zIndex(page.depth(mate.id, leaves: leaves))
         }
     }
 
@@ -740,48 +795,63 @@ private struct Somebody: View {
     }
 }
 
-/// What somebody shares: among everybody's pictures, or small beside somebody large; over the line; or by itself.
+/// What somebody shares: among everybody's pictures, or small beside somebody large; over the line; or by itself. It's there
+/// before there's room for it, so that its first picture isn't missed: a screen on which nothing changes sends one a second.
 private struct SharedScreen: View {
     let page: CallPage
     let way: CallWay
     let tile: Tile
+    /// How high it is for its width.
+    let shape: Double?
     /// Whose it is.
     let hue: Hue?
     let display: CGSize
-    let read: Read
+    let leaves: Bool
+    let read: Read?
+    @State private var begun: Begun
     @Environment(AppModel.self) private var model
     @Environment(\.displayScale) private var scale
 
+    init(page: CallPage, way: CallWay, tile: Tile, shape: Double?, hue: Hue?, display: CGSize, leaves: Bool, read: Read?) {
+        (self.page, self.way, self.tile, self.shape) = (page, way, tile, shape)
+        (self.hue, self.display, self.leaves, self.read) = (hue, display, leaves, read)
+        _begun = State(initialValue: Begun(tile.hasPicture ? tile.film : nil))
+    }
+
     var body: some View {
         let places = page.places(way)
-        if let (now, home, seen) = page.pose(CallPage.shared) {
-            let painted = way == .pictures && now.large
-            let pose = painted ? now.whole(scale) : now
-            let zoom = page.zoom(of: CallPage.shared)
-            ZStack {
-                Color.black
-                if tile.shows {
-                    Covering(shape: tile.shape ?? 9 / 16, now: pose.place.size, home: home.place.size) { size in
-                        Moving(tile: tile, size: size, enlarged: zoom.scale, told: seen, begun: nil).equatable()
-                    }
-                    .scaleEffect(zoom.scale)
-                    .offset(x: zoom.offset.x, y: zoom.offset.y)
-                    .id(tile.film)
-                } else {
-                    missing(pose.place.size)
+        let shape = shape ?? 9 / 16
+        // It's nowhere yet, or not any more: as large as it's probably going to be, and not to be seen.
+        let nowhere = Pose(place: CGRect(x: 0, y: 0, width: display.width, height: display.width * shape), there: 0)
+        let (now, home, there) = page.pose(CallPage.shared) ?? (nowhere, nowhere, false)
+        // Until then it would only be black, and so it is if there should have been a picture by now.
+        let seen = there && (begun.film == tile.film || tile.shape == nil)
+        let pose = way == .pictures && now.large ? now.whole(scale) : now
+        let zoom = page.zoom(of: CallPage.shared)
+        ZStack {
+            Color.black
+            if tile.shows {
+                Covering(shape: shape, now: pose.place.size, home: home.place.size) { size in
+                    Moving(tile: tile, size: size, enlarged: zoom.scale, told: there, begun: begun).equatable()
                 }
+                .scaleEffect(zoom.scale)
+                .offset(x: zoom.offset.x, y: zoom.offset.y)
+                .id(tile.film)
+            } else {
+                missing(pose.place.size)
             }
-            .modifier(Placed(pose: pose, hue: hue ?? Hues.of(tile.owner), edge: edge(pose, painted, zoom), read: read, seen: seen))
-            .animation(nil, value: places)
         }
+        .modifier(Placed(pose: pose, hue: hue ?? Hues.of(tile.owner), edge: edge(pose, zoom), read: read, seen: seen))
+        .animation(nil, value: places)
+        .zIndex(page.depth(CallPage.shared, leaves: leaves))
     }
 
     /// Once it has the display to itself, somebody may look at it from so close that it's larger than its place.
-    private func edge(_ pose: Pose, _ painted: Bool, _ zoom: Zoom) -> Edge {
+    private func edge(_ pose: Pose, _ zoom: Zoom) -> Edge {
         if way == .full, zoom.zoomed || page.screen.rests {
             return Edge(window: CGRect(x: -pose.place.minX, y: -pose.place.minY, width: display.width, height: display.height))
         }
-        return painted ? Edge() : Edge(pose)
+        return page.painted(CallPage.shared) ? Edge() : Edge(pose)
     }
 
     private func missing(_ size: CGSize) -> some View {
@@ -837,7 +907,7 @@ private struct Moving: View, Equatable {
     var body: some View {
         ZStack {
             #if DEBUG
-            if let still = tile.still { Image(uiImage: still).resizable() }
+            if let still = tile.still { Image(uiImage: still).resizable().onAppear { begun?.film = ObjectIdentifier(still) } }
             #endif
             if let video = tile.video {
                 SwiftUIVideoView(

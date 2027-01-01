@@ -25,8 +25,7 @@ struct Pose: Equatable {
     /// As round as its corners are.
     var cut: SIMD4<Double> { corners + (SIMD4(repeating: min(place.width, place.height) / 2) - corners) * round }
 
-    /// It's a large one among the pictures: nothing is left of a small one's ring, shadow or shape. Its corners are drawn
-    /// with the line, over it.
+    /// It's a large one among the pictures: nothing is left of a small one's ring, shadow or shape.
     var large: Bool { round == 0 && ring == 0 && lift == 0 }
 
     /// The same without being drawn larger.
@@ -45,34 +44,61 @@ struct Pose: Equatable {
     }
 }
 
-/// All of that on its way to what it should be, each number as if a spring pulled it there.
+/// Some numbers on their way to what they should be, each as if a spring pulled it there.
+struct Pulled<Numbers: SIMD> where Numbers.Scalar == Double {
+    var at = Numbers.zero
+    var speed = Numbers.zero
+    var goal = Numbers.zero
+
+    /// They're what they should be.
+    var rests: Bool { at == goal }
+
+    /// So they are, at once.
+    mutating func settle() { (at, speed) = (goal, .zero) }
+
+    /// `passed` seconds later. Whether they still move.
+    mutating func step(
+        _ passed: Double, pull: Numbers = Numbers(repeating: Springs.pull),
+        brake: Numbers = Numbers(repeating: 2 * Springs.pull.squareRoot() * Springs.brake)
+    ) -> Bool {
+        let left = goal - at
+        let rests = (left * left) .< 0.0025 .& (speed * speed) .< 1
+        speed += (left * pull - speed * brake) * passed
+        at += speed * passed
+        at.replace(with: goal, where: rests)
+        speed.replace(with: 0, where: rests)
+        return !all(rests)
+    }
+}
+
+/// All of a pose on its way to what it should be.
 struct Springs {
     /// How strongly they pull, and how much of a brake they have: with 1 they'd never go too far.
     static let pull = 190.0
     static let brake = 0.86
 
-    private typealias Numbers = SIMD16<Double>
-    private var at = Numbers.zero
-    private var speed = Numbers.zero
-    private var goal = Numbers.zero
+    private var moment = Pulled<SIMD16<Double>>()
 
-    var now: Pose { Pose(at) }
-    var place: CGRect { Pose.place(at) }
+    var now: Pose { Pose(moment.at) }
+    var place: CGRect { Pose.place(moment.at) }
 
     /// What it should be.
     var home: Pose {
-        get { Pose(goal) }
-        set { goal = newValue.numbers }
+        get { Pose(moment.goal) }
+        set { moment.goal = newValue.numbers }
     }
 
     /// It's where it should be, in every way.
-    var rests: Bool { at == goal }
+    var rests: Bool { moment.rests }
 
     /// So it is, at once.
-    mutating func settle() { (at, speed) = (goal, .zero) }
+    mutating func settle() { moment.settle() }
+
+    /// It stays as it is now.
+    mutating func stays() { moment.goal = moment.at }
 
     /// It goes on from there.
-    mutating func begins(_ pose: Pose) { (at, speed) = (pose.numbers, .zero) }
+    mutating func begins(_ pose: Pose) { (moment.at, moment.speed) = (pose.numbers, .zero) }
 
     /// It's in that place now, and looks as it did.
     mutating func lies(_ place: CGRect) {
@@ -84,31 +110,25 @@ struct Springs {
     /// Places are counted from somewhere else now: it's all so far from there, and goes on as fast.
     mutating func shift(_ way: Spot) {
         for which in 0..<2 {
-            at[which] += way[which]
-            goal[which] += way[which]
+            moment.at[which] += way[which]
+            moment.goal[which] += way[which]
         }
     }
 
     /// Its upper left corner goes that fast now.
-    mutating func push(_ way: Spot) { (speed[0], speed[1]) = (way.x, way.y) }
+    mutating func push(_ way: Spot) { (moment.speed[0], moment.speed[1]) = (way.x, way.y) }
 
     /// `passed` seconds later. A finger has its upper left corner there, if it's `held`, and it doesn't lag behind that.
     /// Whether it still moves.
     mutating func step(_ passed: Double, held: Spot? = nil) -> Bool {
-        var goal = goal
-        var pull = Numbers(repeating: Self.pull)
-        var brake = Numbers(repeating: 2 * Self.pull.squareRoot() * Self.brake)
-        if let held {
-            (goal[0], goal[1]) = (held.x, held.y)
-            for which in 0..<4 { (pull[which], brake[which]) = (700, 2 * 700.0.squareRoot()) }
-        }
-        let left = goal - at
-        let rests = (left * left) .< 0.0025 .& (speed * speed) .< 1
-        speed += (left * pull - speed * brake) * passed
-        at += speed * passed
-        at.replace(with: goal, where: rests)
-        speed.replace(with: 0, where: rests)
-        return !all(rests)
+        guard let held else { return moment.step(passed) }
+        let home = moment.goal
+        (moment.goal[0], moment.goal[1]) = (held.x, held.y)
+        defer { moment.goal = home }
+        var pull = SIMD16(repeating: Self.pull)
+        var brake = SIMD16(repeating: 2 * Self.pull.squareRoot() * Self.brake)
+        for which in 0..<4 { (pull[which], brake[which]) = (700, 2 * 700.0.squareRoot()) }
+        return moment.step(passed, pull: pull, brake: brake)
     }
 }
 
@@ -133,23 +153,38 @@ private extension Pose {
     }
 }
 
-/// What only comes once everybody is nearly where they belong.
+/// What only comes once everybody is nearly where they belong, and goes quickly.
 struct Later {
-    /// Seconds until it comes, and how long that takes.
+    /// Seconds until it comes, and how long that takes; and to go.
     private static let waits = 0.16
     private static let comes = 0.26
+    private static let goes = 0.12
     private var since = waits + comes
 
     /// How much of it there's to see, from 0 to 1.
-    var come: Double { min(max((since - Self.waits) / Self.comes, 0), 1) }
+    private(set) var come = 1.0
+    /// It isn't wanted any more.
+    private(set) var ends = false
+    /// And there's nothing left to see of it.
+    var over: Bool { ends && come == 0 }
 
-    mutating func again() { since = 0 }
-    mutating func atOnce() { since = Self.waits + Self.comes }
+    mutating func again() { go(on: 0) }
+    mutating func atOnce() { go(on: Self.waits + Self.comes) }
+    mutating func end() { ends = true }
 
-    /// `passed` seconds later. Whether there's more to come.
+    /// `passed` seconds later. Whether there's more to come, or to go.
     mutating func step(_ passed: Double) -> Bool {
-        since = min(since + passed, Self.waits + Self.comes)
+        if ends {
+            come = max(come - passed / Self.goes, 0)
+            return come > 0
+        }
+        go(on: min(since + passed, Self.waits + Self.comes))
         return since < Self.waits + Self.comes
+    }
+
+    private mutating func go(on now: Double) {
+        since = now
+        come = min(max((since - Self.waits) / Self.comes, 0), 1)
     }
 }
 
