@@ -417,8 +417,8 @@ impl Line {
             }
             let path: Vec<Point> = pieces.iter().flat_map(|piece| piece.points.iter().copied()).collect();
             let on = |part: f64| part_of(&path, part);
-            for at in a + 1..b {
-                self.knots[at].at = on((at - a) as f64 / count as f64);
+            for (step, knot) in (1..).zip(&mut self.knots[a + 1..b]) {
+                knot.at = on(f64::from(step) / count as f64);
             }
             let turned = if count == 1 { pieces.iter().map(|piece| piece.turned).fold(0.0, f64::max) } else { 0.0 };
             for at in a..b {
