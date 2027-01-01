@@ -202,6 +202,21 @@ wait "$booting"
 # Its push service wants a certificate from the Mac. Where it gets none, as in an account nobody is signed in to, it
 # asks again at once, for ever. Nothing here needs it.
 xcrun simctl spawn "$device" launchctl bootout user/foreground/com.apple.apsd 2> /dev/null || true
+# After its first start it goes on tidying up for a minute or so, with all the Mac has. Whatever looks closely at how
+# something moves would see it stutter.
+settle() {
+    local busy calm=0
+    for _ in $(seq 60); do
+        busy=$(ps -Ao pid=,ppid=,%cpu=,command= | awk -v id="$device" '
+            index($0, "launchd_sim") && index($0, id) { all = $1 }
+            { parent[NR] = $2; takes[NR] = $3 }
+            END { for (one in parent) if (parent[one] == all) sum += takes[one]; print int(sum) }')
+        if [ "$busy" -lt 50 ]; then calm=$((calm + 1)); else calm=0; fi
+        [ "$calm" -lt 2 ] || return 0
+        sleep 3
+    done
+}
+settle
 echo "$(date +%T) testing"
 # Calls turn the microphone back on after Deafen; without the permission the
 # app (rightly) refuses and says to allow it in Settings.

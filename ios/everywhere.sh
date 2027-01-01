@@ -25,7 +25,9 @@ if [ "${1:-}" = --one ]; then
     [ $said = passed ]; exit
 fi
 
-# Which there are. The long test runs beside the others, not before them.
+# Which there are. The long test runs beside the others, and starts last: a
+# simulator that starts takes all the Mac has, and the others look closely at how
+# things move.
 rm -rf "$out"; mkdir -p "$out"
 xcrun simctl list devices available -j | python3 -c '
 import json, os, re, sys
@@ -44,7 +46,7 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
                 places[kind, version[0]] = max(places.get((kind, version[0]), one), one)
 asked = sys.argv[1:] or ["%s %d" % place for place in sorted(places, key=lambda one: (-one[1], one[0]))]
 port = 18195
-for part in ["only"] if os.environ.get("ONLY") else ["chat", "rest"]:
+for part in ["only"] if os.environ.get("ONLY") else ["rest", "chat"]:
     for place in asked:
         kind, ios = place.split()
         if (kind, int(ios)) not in places:
