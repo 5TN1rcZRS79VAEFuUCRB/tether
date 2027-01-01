@@ -54,6 +54,15 @@ final class Hops {
         let frame = UIView()
         /// where these move, too.
         var parts: [UIView] { [] }
+        /// This lies over its place in the end.
+        var whole: UIView? { frame }
+
+        /// It shows where its place does just now, to the pixel. Both may still be on their way with the chat.
+        final var isThere: Bool {
+            guard let now = whole?.layer.presentation(), let there = place?.layer.presentation() else { return true }
+            let away = now.convert(there.bounds.origin, from: there)
+            return max(abs(away.x), abs(away.y)) < 0.3
+        }
 
         /// It's where it comes from. What has no place in the chat is only to fade there.
         func setOut(in air: UIView) {}
@@ -171,6 +180,7 @@ final class Hops {
         private var views: [(image: UIImageView, signs: [UIView])] = []
         private var lands = false
         override var parts: [UIView] { views.flatMap { [$0.image] + $0.signs } }
+        override var whole: UIView? { views.first?.image }
 
         init(_ all: [Picture]) { self.all = all }
 
@@ -241,6 +251,7 @@ final class Hops {
         private var small: UIView?
         private var card: UIView?
         override var parts: [UIView] { [ground, small, card].compactMap { $0 } }
+        override var whole: UIView? { ground }
 
         init(_ spot: Spot, small: @escaping () -> UIView, card: @escaping () -> UIView) { (self.spot, make) = (spot, (small, card)) }
 
@@ -414,11 +425,13 @@ final class Hops {
         }
     }
 
+    /// Then, though not before it's there: from further away it'd jump.
     private func land(_ id: String, after seconds: Double) {
         guard let hop = all[id] else { return }
         let way = hop.way
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-            if self?.all[id] === hop, hop.way == way { self?.land(id) }
+            guard let self, all[id] === hop, hop.way == way else { return }
+            if hop.pieces.allSatisfy({ $0.piece.isThere }) { land(id) } else { land(id, after: 0.03) }
         }
     }
 

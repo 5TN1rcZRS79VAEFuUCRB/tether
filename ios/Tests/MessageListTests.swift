@@ -238,14 +238,17 @@ final class MessageListTests: XCTestCase {
         let chat = try show(Chat(rows(60)))
         await wait(0.4)
         // The next one while the first is still on its way, too.
-        for pause in [0.15, 0.15, 1] {
+        for pause in [0.15, 0.15, nil] {
             let (id, eyes) = (write(in: chat), try XCTUnwrap(eyes))
-            var ways: [CGRect] = [], shown: [Double] = []
+            var ways: [CGRect] = [], shown: [Double] = [], row = CGRect.zero
             eyes.each = { _ in
-                eyes.find("copy of \(id)").map { ways.append($0) }
+                if let copy = eyes.find("copy of \(id)") {
+                    ways.append(copy)
+                    row = eyes.find(id) ?? row
+                }
                 if !ways.isEmpty { shown.append(eyes.shows("copy of \(id)") + eyes.shows("words of \(id)")) }
             }
-            await wait(pause)
+            if let pause { await wait(pause) } else { await landing(in: chat) }
             let first = try XCTUnwrap(ways.first)
             XCTAssertEqual(first.minX, Self.written.x, accuracy: 8)
             XCTAssertEqual(first.minY, Self.written.y, accuracy: 12)
@@ -254,15 +257,32 @@ final class MessageListTests: XCTestCase {
                 XCTAssertLessThan(next.minX, one.minX + 0.6)
             }
             for sum in shown { XCTAssertEqual(sum, 1, accuracy: 0.01, "once, in every picture") }
-            guard pause > 0.5, let last = ways.last, let row = eyes.find(id) else { continue }
-            XCTAssertEqual(last.minX, 56, accuracy: 1)
-            XCTAssertEqual(last.minY, row.minY, accuracy: 1)
+            guard pause == nil, let last = ways.last else { continue }
+            XCTAssertEqual(last.minX, 56, accuracy: Self.pixel)
+            XCTAssertEqual(last.minY, row.minY, accuracy: Self.pixel)
             XCTAssertEqual(last.width, 121, accuracy: 0.6, "as wide as its place, and a bit")
             XCTAssertGreaterThan(shown.count, ways.count)
         }
         XCTAssertFalse(chat.rows.contains { $0.flies })
         XCTAssertFalse(Mark.all.contains { $0.id.hasPrefix("copy") && $0.window != nil })
         XCTAssertLessThan(eyes.hole, 4, eyes.worst)
+    }
+
+    /// On a busy phone they may be on their way for longer. They don't jump there in the end.
+    func testYourWordsTakeTheirTimeOnASlowPhone() async throws {
+        let chat = try show(Chat(rows(60)))
+        await wait(0.4)
+        window.layer.speed = 0.6
+        let (id, eyes) = (write(in: chat), try XCTUnwrap(eyes))
+        var ways: [CGFloat] = []
+        eyes.each = { _ in
+            guard let copy = eyes.find("copy of \(id)"), let row = eyes.find(id) else { return }
+            ways.append(copy.minY - row.minY)
+        }
+        await landing(in: chat)
+        XCTAssertGreaterThan(try XCTUnwrap(ways.first), 10)
+        XCTAssertEqual(try XCTUnwrap(ways.last), 0, accuracy: Self.pixel)
+        XCTAssertFalse(chat.rows.contains { $0.flies })
     }
 
     /// Those in an empty chat as well, where nothing has to make room for them.
@@ -272,13 +292,13 @@ final class MessageListTests: XCTestCase {
         let (id, eyes) = (write(in: chat), try XCTUnwrap(eyes))
         var ways: [CGRect] = []
         eyes.each = { _ in eyes.find("copy of \(id)").map { ways.append($0) } }
-        await wait(1)
+        await landing(in: chat)
         let (first, last, row) = (try XCTUnwrap(ways.first), try XCTUnwrap(ways.last), try XCTUnwrap(eyes.find(id)))
         XCTAssertEqual(first.minX, Self.written.x, accuracy: 8)
         XCTAssertEqual(first.minY, Self.written.y, accuracy: 12)
         XCTAssertGreaterThan(ways.count, 10)
-        XCTAssertEqual(last.minX, 56, accuracy: 1)
-        XCTAssertEqual(last.minY, row.minY, accuracy: 1)
+        XCTAssertEqual(last.minX, 56, accuracy: Self.pixel)
+        XCTAssertEqual(last.minY, row.minY, accuracy: Self.pixel)
         XCTAssertFalse(chat.rows.contains { $0.flies })
     }
 
@@ -293,7 +313,7 @@ final class MessageListTests: XCTestCase {
         let id = send(.pictures, in: chat) { hops, id in
             hops.add((0..<2).map { Hops.Picture(number: $0, image: images[$0], video: false, spot: spots[$0]) }, of: id)
         }
-        var ways: [[CGRect]] = [[], []], cuts: [CGRect] = [], shown: [Double] = [], holder: UIView?
+        var ways: [[CGRect]] = [[], []], cuts: [CGRect] = [], shown: [Double] = [], place = CGRect.zero, holder: UIView?
         eyes.each = { _ in
             let views = images.map(eyes.find)
             guard let first = views[0], let last = views[1] else { return }
@@ -303,8 +323,9 @@ final class MessageListTests: XCTestCase {
             for (number, view) in [first, last].enumerated() { eyes.rect(view).map { ways[number].append($0) } }
             first.superview.flatMap(eyes.rect).map { cuts.append($0) }
             shown.append(eyes.shows(first) + eyes.shows("words of \(id)"))
+            place = eyes.find("words of \(id)") ?? place
         }
-        await wait(1)
+        await landing(in: chat)
         for (way, spot) in zip(ways, spots) {
             let first = try XCTUnwrap(way.first)
             XCTAssertEqual(first.minX, spot.at.minX, accuracy: 24)
@@ -321,7 +342,7 @@ final class MessageListTests: XCTestCase {
         let (first, second) = (try XCTUnwrap(ways[0].last), try XCTUnwrap(ways[1].last))
         for (one, x) in [(first, there.minX), (second, there.maxX)] {
             XCTAssertEqual(one.minX, x, accuracy: 1)
-            XCTAssertEqual(one.minY, there.minY, accuracy: 1)
+            XCTAssertEqual(one.minY, place.minY, accuracy: Self.pixel)
             XCTAssertEqual(one.width, 200, accuracy: 1)
             XCTAssertEqual(one.height, 150, accuracy: 1)
         }
@@ -334,6 +355,36 @@ final class MessageListTests: XCTestCase {
         XCTAssertEqual(eyes.shows("words of \(id)"), 1)
     }
 
+    /// The chat may go on just as they get there. They still lie over what's in it, until they've faded.
+    func testPicturesStayInTheirPlaceWhenTheChatGoesOn() async throws {
+        let chat = try show(Chat(rows(60)))
+        await wait(0.4)
+        let eyes = try XCTUnwrap(eyes)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 40)).image { _ in }
+        let at = CGRect(x: 60, y: Self.high + 4, width: 40, height: 40)
+        let id = send(.pictures, in: chat) { hops, id in
+            hops.add([Hops.Picture(number: 0, image: image, video: false, spot: Hops.Spot(at: at, row: at))], of: id)
+        }
+        func apart() -> CGFloat? {
+            guard let now = eyes.find(image).flatMap(eyes.rect), let there = eyes.find("words of \(id)") else { return nil }
+            return abs(now.minY - there.minY)
+        }
+        for _ in 0..<200 where apart().map({ $0 > 2 }) ?? true { await wait(0.01) }
+        XCTAssertTrue(chat.rows.contains { $0.id == id && $0.flies })
+        _ = write(in: chat)
+        var ways: [CGFloat] = [], holder: UIView?
+        eyes.each = { _ in
+            let now = eyes.find(image)?.superview?.superview
+            // Put elsewhere just now: that isn't on the screen yet.
+            defer { holder = now }
+            if now === holder { apart().map { ways.append($0) } }
+        }
+        await landing(in: chat)
+        XCTAssertGreaterThan(ways.count, 3)
+        XCTAssertLessThan(try XCTUnwrap(ways.max()), 2.5, "\(ways)")
+        XCTAssertNil(eyes.find(image))
+    }
+
     /// Another file turns into its card on the way.
     func testAFileTurnsIntoItsCard() async throws {
         let chat = try show(Chat(rows(60)))
@@ -343,21 +394,22 @@ final class MessageListTests: XCTestCase {
         let id = send(.file("a"), in: chat) { hops, id in
             hops.add(.file("a"), of: id, from: spot, small: Mark(id: "small"), card: Mark(id: "card"))
         }
-        var small: [Double] = [], card: [Double] = [], ways: [CGRect] = []
+        var small: [Double] = [], card: [Double] = [], ways: [CGRect] = [], place = CGRect.zero
         eyes.each = { _ in
             guard let at = eyes.find("card") else { return }
             ways.append(at)
+            place = eyes.find("words of \(id)") ?? place
             small.append(eyes.shows("small"))
             card.append(eyes.shows("card"))
         }
-        await wait(1)
+        await landing(in: chat)
         XCTAssertGreaterThan(try XCTUnwrap(small.first), 0.5)
         XCTAssertLessThan(try XCTUnwrap(card.first), 0.5)
         XCTAssertEqual(try XCTUnwrap(small.last), 0, accuracy: 0.01)
         XCTAssertEqual(try XCTUnwrap(card.last), 1, accuracy: 0.01)
         let (last, there) = (try XCTUnwrap(ways.last), try XCTUnwrap(eyes.find("words of \(id)")))
-        XCTAssertEqual(last.minX, there.minX, accuracy: 1)
-        XCTAssertEqual(last.minY, there.minY, accuracy: 1)
+        XCTAssertEqual(last.minX, place.minX, accuracy: Self.pixel)
+        XCTAssertEqual(last.minY, place.minY, accuracy: Self.pixel)
         XCTAssertEqual(last.size, there.size)
         XCTAssertNil(eyes.find("card"))
         XCTAssertEqual(eyes.shows("words of \(id)"), 1)
@@ -587,6 +639,8 @@ final class MessageListTests: XCTestCase {
 
     /// The list's height, over the bar, without a keyboard.
     private static let high: CGFloat = 640
+    /// Nobody sees less than that.
+    private static let pixel: CGFloat = 0.5
     private static let bar: CGFloat = 50
 
     override func tearDown() async throws {
@@ -609,6 +663,12 @@ final class MessageListTests: XCTestCase {
     }
 
     private func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+
+    /// Until everything sent is in its place and its copies are gone, however slow this machine is.
+    private func landing(in chat: Chat) async {
+        for _ in 0..<60 where chat.rows.contains(where: \.flies) { await wait(0.05) }
+        await wait(0.3)
+    }
 
     /// That many more, each as high as it happens to be. The first of all is "0".
     private func rows(_ count: Int, high: CGFloat? = nil) -> [Chat.Row] {
