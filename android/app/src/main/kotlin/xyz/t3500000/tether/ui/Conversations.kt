@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -93,6 +94,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -275,7 +277,7 @@ fun Conversations(
                         val waits = { page?.rests == false || list.isScrollInProgress }
                         if (mates.isNotEmpty()) PeopleLine(mates, Modifier.padding(bottom = 6.dp), there = looked, waits, ::talk)
                     }
-                    items(found, key = { it.id }) { conversation ->
+                    itemsIndexed(found, key = { _, conversation -> conversation.id }) { at, conversation ->
                         val picture = rememberPicture(tether, pictureId(conversation))
                         val left = conversation.state == ConversationState.LEFT
                         val unread = conversation.news > 0u || conversation.markedUnread
@@ -292,7 +294,9 @@ fun Conversations(
                                 conversation.muted -> Swipe("Unmute", Sign.Bell) { mute(conversation) }
                                 else -> Swipe("Mute", Sign.BellOff) { mute(conversation) }
                             },
-                            if (looking || looked || Looks.jumps) Modifier.animateItem(null, null, null) else Modifier.animateItem(),
+                            // The one that goes up goes over the others.
+                            Modifier.zIndex(-at.toFloat())
+                                .then(if (looking || looked || Looks.jumps) Modifier.animateItem(null, null, null) else Modifier.animateItem()),
                         ) {
                             ConversationRow(
                                 conversation, picture,
@@ -439,7 +443,7 @@ private fun SwipedRow(hue: Hue, right: Swipe?, left: Swipe?, modifier: Modifier,
                 }
             }
         }
-        Box(Modifier.graphicsLayer { translationX = moved.value }.background(if (side == 0) Color.Transparent else Shade.side, rowShape)) { content() }
+        Box(Modifier.graphicsLayer { translationX = moved.value }.background(Shade.side, rowShape)) { content() }
     }
 }
 

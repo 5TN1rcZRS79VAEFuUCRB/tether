@@ -165,8 +165,9 @@ struct ConversationsView: View {
                     .plainRow(.init(top: 0, leading: 0, bottom: 6, trailing: 0))
                     .selectionDisabled()
             }
-            ForEach(found, id: \.id) { conversation in
-                row(conversation).plainRow()
+            ForEach(Array(found.enumerated()), id: \.element.id) { at, conversation in
+                // The one that goes up goes over the others.
+                row(conversation).background(InFront(by: -at).allowsHitTesting(false)).plainRow()
             }
             if let username = searchedUsername { startRow(username).plainRow().selectionDisabled() }
             if !hits.isEmpty {
@@ -612,9 +613,34 @@ private struct ConversationRow: View {
         // With large letters they'd stand right under one another.
         .padding(.vertical, 8)
         .frame(minHeight: 66)
-        .background(lit ? hue.middle : .clear, in: .rect(cornerRadius: 14))
+        .background(lit ? hue.middle : .side, in: .rect(cornerRadius: 14))
         .contentShape(.rect(cornerRadius: 14))
+        // What it says is there at once, also when the row moves.
+        .transaction(value: conversation) { $0.animation = nil }
         .animation(.easeOut(duration: 0.25), value: isOpen)
+    }
+}
+
+/// In a list: when one row passes another, which of them is in front.
+private struct InFront: UIViewRepresentable {
+    let by: Int
+
+    func makeUIView(context: Context) -> Mark { Mark() }
+    func updateUIView(_ mark: Mark, context: Context) { mark.by = by }
+
+    final class Mark: UIView {
+        var by = 0 { didSet { place() } }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            place()
+        }
+
+        private func place() {
+            var around = superview
+            while let view = around, !(view is UICollectionViewCell) { around = view.superview }
+            around?.layer.zPosition = CGFloat(by)
+        }
     }
 }
 
