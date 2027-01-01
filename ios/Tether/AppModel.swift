@@ -435,6 +435,26 @@ extension Error {
     }
 }
 
+/// Reads something again each time it may have changed. Meanwhile it may once more, or many times: that's one more time in the end.
+@MainActor
+final class Again {
+    private var stale = false
+    private var reading = false
+
+    func read(_ reload: @escaping @MainActor () async -> Void) {
+        stale = true
+        guard !reading else { return }
+        reading = true
+        Task {
+            while stale {
+                stale = false
+                await reload()
+            }
+            reading = false
+        }
+    }
+}
+
 /// Run blocking work (the core's database calls) off the main thread.
 func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
     try await Task.detached(priority: .userInitiated) { try work() }.value

@@ -20,9 +20,8 @@ struct ChatView: View {
     @State private var rows: [ShownMessage] = []
     @State private var actions = RowActions()
     @State private var looker = Looker()
-    /// Loading them, and whether something changed since that began.
-    @State private var refreshing = false
-    @State private var stale = false
+    /// Loads them again.
+    @State private var again = Again()
     @State private var typing: [String] = []
     @State private var error: String?
     @State private var replyingTo: Message?
@@ -757,20 +756,8 @@ struct ChatView: View {
         refresh()
     }
 
-    /// Something changed. While that's being loaded more may: that's one
-    /// more time in the end, however much it is.
-    private func refresh() {
-        stale = true
-        guard !refreshing else { return }
-        refreshing = true
-        Task {
-            while stale {
-                stale = false
-                await reload()
-            }
-            refreshing = false
-        }
-    }
+    /// Something changed.
+    private func refresh() { again.read { await reload() } }
 
     private func reload() async {
         let (client, id) = (client, model.partOf[id] ?? id)

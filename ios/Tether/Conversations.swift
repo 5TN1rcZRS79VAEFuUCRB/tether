@@ -25,6 +25,7 @@ struct ConversationsView: View {
     /// What was searched for last, and is done.
     @State private var sought = ""
     @State private var typing: [String: [String]] = [:]
+    @State private var again = Again()
     /// False until the chats were read, so it doesn't say there are none first.
     @State private var loaded = false
     @State private var starting = false
@@ -64,17 +65,11 @@ struct ConversationsView: View {
                 Text("It goes from your list, with all its messages on this \(UIDevice.current.model). The others keep theirs.")
             }
             .alert(problem ?? "", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) { Button("OK") {} }
-            .task { await reload() }
-            .onReceive(model.events) { event in
-                if case .typing(let conversation) = event {
-                    typing[conversation] = client.typing(conversationId: conversation)
-                } else {
-                    Task { await reload() }
-                }
-            }
+            .task { refresh() }
+            .onReceive(model.events) { _ in refresh() }
             // Back from a chat: what was read there isn't unread here. (The list
             // may have counted a message that came in before the chat marked it read.)
-            .onChange(of: open) { Task { await reload() } }
+            .onChange(of: open) { refresh() }
             .onChange(of: open != nil && !beside, initial: true) { _, covered in
                 if covered { return around.covered = true }
                 // Once its page has gone.
@@ -378,17 +373,23 @@ struct ConversationsView: View {
 
     // MARK: Who and what there is
 
+    /// Something changed.
+    private func refresh() { again.read { await reload() } }
+
     private func reload() async {
-        let client = client
-        if let (read, hues) = try? await offMain({
+        let (client, known) = (client, conversations.map(\.id))
+        if let (types, read, hues) = try? await offMain({
+            // First, and shown with them: what somebody has written takes the place of the word that they're typing.
+            let types = Dictionary(uniqueKeysWithValues: known.map { ($0, client.typing(conversationId: $0)) })
             let read = try client.conversations()
-            return (read, Hues.given(read, client))
+            return (types, read, Hues.given(read, client))
         }) {
             await model.look(up: read.compactMap(\.pictureId) + read.flatMap(\.members).prefix(60).map(\.userId))
             Hues.shared.know(hues)
             learn(read)
             // A chat that moved, as when it's pinned, is seen to move.
             if read != conversations { withAnimation(loaded ? .snappy(duration: 0.25) : nil) { conversations = read } }
+            if types != typing { typing = types }
         }
         loaded = true
     }

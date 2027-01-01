@@ -139,6 +139,21 @@ async fn typing_reaches_connected_devices_only_while_it_lasts() {
     sent.unwrap();
     assert!(ana.typing(&dm).is_empty());
 
+    // That's said before what was written is here. Until then it's as if they still were.
+    let typing = wait_for(&ana, |event| matches!(event, Event::Typing { .. }));
+    let (_, sent) = tokio::join!(typing, ben.set_typing(&dm, true));
+    sent.unwrap();
+    let over = async {
+        wait_for(&ana, |event| matches!(event, Event::Typing { .. })).await;
+        ana.messages(&dm, None, 1).unwrap().pop().unwrap().preview()
+    };
+    let sends = async {
+        ben.set_typing(&dm, false).await.unwrap();
+        ben.send_text(&dm, "here now").await.unwrap();
+    };
+    assert_eq!(tokio::join!(over, sends).0, "here now");
+    assert!(ana.typing(&dm).is_empty());
+
     // Without "stopped", it runs out by itself.
     let typing = wait_for(&ana, |event| matches!(event, Event::Typing { .. }));
     let (_, sent) = tokio::join!(typing, ben.set_typing(&dm, true));

@@ -34,6 +34,9 @@ use crate::{
 const TYPING_FOR: Duration = Duration::from_secs(6);
 /// How often a device that keeps typing says so again.
 const TYPING_AGAIN: Duration = Duration::from_secs(3);
+/// How long it lasts once it's said that it's over. That's mostly because
+/// something was sent, which is here in a moment and ends it.
+const STOPPED_FOR: Duration = Duration::from_secs(1);
 const LABEL: &str = "tether signal";
 
 #[derive(Default)]
@@ -114,6 +117,9 @@ impl Client {
                 .map(|((_, user), _)| user.clone())
                 .collect()
         };
+        if users.is_empty() {
+            return Vec::new();
+        }
         let connection = self.db();
         let mut names: Vec<String> = users
             .iter()
@@ -158,36 +164,32 @@ impl Client {
         let SignalKind::Typing { typing } = signal.kind else { return };
         // Shown where a merged conversation's messages show.
         let Ok(conversation_id) = crate::merge::shown_in(&self.db(), conversation_id) else { return };
-        let conversation_id = conversation_id.as_str();
-        let key = (conversation_id.to_owned(), sender_user.to_owned());
-        {
+        let key = (conversation_id.clone(), sender_user.to_owned());
+        let since = {
             let mut state = self.typing_state();
             if typing {
-                state.others.insert(key, Instant::now());
-            } else if state.others.remove(&key).is_none() {
-                return;
+                state.others.insert(key.clone(), Instant::now());
             }
-        }
-        self.emit(Event::Typing { conversation_id: conversation_id.to_owned() });
+            match state.others.get(&key) {
+                Some(since) => *since,
+                None => return,
+            }
+        };
         if typing {
-            // Tell the app again once it has run out, unless it was renewed.
-            let client = self.clone();
-            let conversation_id = conversation_id.to_owned();
-            tokio::spawn(async move {
-                tokio::time::sleep(TYPING_FOR + Duration::from_millis(50)).await;
-                let expired = {
-                    let mut state = client.typing_state();
-                    let key = (conversation_id.clone(), signal.user_id.clone());
-                    match state.others.get(&key) {
-                        Some(at) if at.elapsed() >= TYPING_FOR => state.others.remove(&key).is_some(),
-                        _ => false,
-                    }
-                };
-                if expired {
-                    client.emit(Event::Typing { conversation_id });
-                }
-            });
+            self.emit(Event::Typing { conversation_id: conversation_id.clone() });
         }
+        // It's over in a while, unless it's said again.
+        let client = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(if typing { TYPING_FOR } else { STOPPED_FOR }).await;
+            let over = {
+                let mut state = client.typing_state();
+                state.others.get(&key) == Some(&since) && state.others.remove(&key).is_some()
+            };
+            if over {
+                client.emit(Event::Typing { conversation_id });
+            }
+        });
     }
 
     /// The group's signal key for its current epoch, and that epoch.

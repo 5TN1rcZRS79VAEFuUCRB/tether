@@ -62,7 +62,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,7 +103,6 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.R
@@ -113,7 +111,6 @@ import xyz.t3500000.tether.UpdateBanner
 import xyz.t3500000.tether.core.Conversation
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
-import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.Hit
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.Avatar
@@ -160,7 +157,7 @@ fun Conversations(
 ) {
     val page = LocalPageNow.current
     val chats by tether.chats.whileOpen()
-    var typing by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    val typing by tether.typing.whileOpen()
     val drafts by tether.drafts.whileOpen()
     val call by tether.calls.activeOrJustLeft.collectAsStateWithLifecycle(remember { tether.calls.active.value })
     var search by rememberSaveable { mutableStateOf("") }
@@ -180,14 +177,6 @@ fun Conversations(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
-    LaunchedEffect(client) {
-        // Not under another page, nor while one comes or goes.
-        snapshotFlow { page?.rests != false }.collectLatest { rests ->
-            if (!rests) return@collectLatest
-            typing = withContext(Dispatchers.IO) { tether.chats.value.orEmpty().associate { it.id to client.typing(it.id) } }
-            tether.events.collect { if (it is Event.Typing) typing = typing + (it.conversationId to client.typing(it.conversationId)) }
-        }
-    }
     var muting by remember { mutableStateOf<Conversation?>(null) }
     var deleting by remember { mutableStateOf<Conversation?>(null) }
     fun read(chat: Conversation) {

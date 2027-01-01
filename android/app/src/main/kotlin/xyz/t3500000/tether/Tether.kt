@@ -139,6 +139,9 @@ class Tether(private val app: Application) {
 
     /** and your chats, the one with something new first. Null until they've been read. */
     val chats = MutableStateFlow<List<Conversation>?>(null)
+
+    /** Who's typing in them. */
+    val typing = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     private val somethingNew = Channel<Unit>(Channel.CONFLATED)
 
     /** Who's on the line over the chats, by their ids. */
@@ -150,10 +153,14 @@ class Tether(private val app: Application) {
     /** Read them again, and give whoever is new, or has a new picture, their colour. */
     suspend fun readChats() {
         val client = clientState.value ?: return
+        // First, and shown with them: what somebody has written takes the place of the word that they're typing.
+        val types = withContext(Dispatchers.IO) { chats.value.orEmpty().associate { it.id to client.typing(it.id) } }
         val read = read(client) ?: return
         pictures.look(client, faces(read))
         // Not those of an account that was erased meanwhile.
-        if (clientState.value === client) chats.value = read.keeping(chats.value.orEmpty()) { it.id }
+        if (clientState.value !== client) return
+        chats.value = read.keeping(chats.value.orEmpty()) { it.id }
+        typing.value = types
     }
 
     /** Whose pictures the list shows, and the line over it. */
@@ -285,7 +292,7 @@ class Tether(private val app: Application) {
                     is Event.OwnEmojisChanged -> clientState.value?.let { client -> scope.launch { emojis.readOwn(client) } }
                     else -> Unit
                 }
-                if (it !is Event.Typing) somethingNew.trySend(Unit)
+                somethingNew.trySend(Unit)
             }
         }
         // Once for all that came in meanwhile.
@@ -513,6 +520,7 @@ class Tether(private val app: Application) {
         clientState.value = null
         signedOut.value = false
         chats.value = null
+        typing.value = emptyMap()
         mates = emptyList()
         recoveryOn = null
         me.value = null
