@@ -2,6 +2,7 @@
 //! that ties them all together.
 
 mod colour;
+mod eased;
 mod head;
 mod knot;
 mod line;
@@ -13,12 +14,14 @@ mod settings;
 mod thread;
 mod tips;
 mod wave;
+mod wheel;
 
 use std::cell::{Cell, RefCell};
 
 use gtk::{gdk, glib, gsk, pango, prelude::*};
 
 pub use colour::{Hue, Shade, hue_of, know};
+pub use eased::{Eased, PULL, Way};
 pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};
 pub use moving::{Ink, Moving, around};
@@ -29,6 +32,7 @@ pub use settings::page as settings_page;
 pub use thread::{Bead, LINE, Piece, Reader, Thread};
 pub use tips::{is_covered, tip};
 pub use wave::{Levels, Wave};
+pub use wheel::{Wheel, glide_in};
 
 /// Bricolage Grotesque, by Mathieu Triay and others (SIL Open Font License,
 /// `data/fonts/OFL.txt`), as Google Fonts has it: all weights in one file.

@@ -114,6 +114,8 @@ pub struct ConversationView {
     bottom: gtk::Box,
     mine: adw::Bin,
     input: gtk::TextView,
+    /// It gets higher with every line, up to a point.
+    typed: look::Eased,
     /// "Message Alice", while the box is empty.
     hint: gtk::Label,
     send: gtk::Button,
@@ -142,6 +144,10 @@ pub struct ConversationView {
     /// The adjustment's height and page as last laid out.
     laid_out: Cell<(f64, f64)>,
     gliding: Cell<Glide>,
+    /// Which one that is: one that's over doesn't move anything any more.
+    glides: Cell<u32>,
+    /// How often something was sent from here.
+    sent: Cell<u32>,
     /// What stays put on screen while messages around it change size.
     anchor: RefCell<Option<Anchor>>,
     /// The app is moving the scrollbar, not the person.
@@ -151,7 +157,7 @@ pub struct ConversationView {
     typing: gtk::Label,
     typing_face: adw::Bin,
     typing_shown: gtk::Revealer,
-    reply_bar: gtk::Revealer,
+    reply_bar: look::Eased,
     reply_who: gtk::Label,
     reply_sign: gtk::Image,
     reply_label: gtk::Label,
@@ -183,8 +189,10 @@ pub struct ConversationView {
     /// After going far back: when the newest one that's drawn came. There
     /// are newer ones, which are added on the way down.
     until: Cell<Option<i64>>,
-    /// The anchor is where to go, not where it is.
-    jumping: Cell<bool>,
+    /// The message to go to, and how far below the top it belongs.
+    seeks: RefCell<Option<(String, f64)>>,
+    /// How far from there it begins, when it was all drawn anew.
+    begins: Cell<Option<f64>>,
     /// A touchpad fling GTK is carrying on with (it may have ended since).
     flung: Cell<bool>,
     /// Older messages were just added, and aren't laid out yet.
@@ -195,6 +203,7 @@ pub struct ConversationView {
     motion: Cell<(i64, f64, f64)>,
     /// A fling carried on here: GTK's would undo keeping the place.
     momentum: Cell<bool>,
+    wheel: look::Wheel,
     selection: RefCell<Option<Selection>>,
     /// Where the pointer is (in the scroller) while dragging a selection.
     dragging: Cell<Option<(f64, f64)>>,
@@ -203,11 +212,13 @@ pub struct ConversationView {
     videos: RefCell<HashMap<String, Rc<Video>>>,
     /// The message being edited, where it is in the chat.
     editing: RefCell<Option<Editing>>,
+    /// What's edited is to be in view, once it has its place.
+    follows: Cell<bool>,
     /// Picked or pasted to send: shown above the box until sent, with what's
     /// written there as their caption.
     picked: RefCell<Vec<Pending>>,
     picked_row: gtk::Box,
-    picked_bar: gtk::ScrolledWindow,
+    picked_bar: look::Eased,
 }
 
 #[derive(PartialEq)]
@@ -266,17 +277,20 @@ struct Editing {
     id: String,
     original: String,
     /// The box and what's under it; moved into the message when it's redrawn.
-    frame: gtk::Box,
+    typed: look::Eased,
+    under: look::Eased,
     editor: gtk::TextView,
     /// Kept for as long as it's edited.
     _mentions: Rc<Mentions>,
+    /// Saved: the box is only there until the message says the same.
+    saving: Cell<bool>,
 }
 
-/// Easing down to a message that just came.
+/// Easing down to a message that just came, or to one that's looked for.
 #[derive(Clone, Copy, PartialEq)]
 enum Glide {
     No,
-    /// Once the new message has its place.
+    /// Once that message has its place.
     Wanted,
     Running,
 }
@@ -297,6 +311,7 @@ struct Row {
     label: Option<gtk::Label>,
     /// The line under it (`Shown::notes`), if there's one.
     notes: Option<gtk::Label>,
+    parts: Parts,
     /// What of it is on the line.
     beads: Vec<(gtk::Widget, Hue)>,
     /// When it came: older ones are fetched from before the first.
@@ -339,7 +354,17 @@ struct Drawn {
     widget: gtk::Widget,
     label: Option<gtk::Label>,
     notes: Option<gtk::Label>,
+    parts: Parts,
     beads: Vec<(gtk::Widget, Hue)>,
+}
+
+/// What may get higher or lower when a message changes, come or go.
+#[derive(Default)]
+struct Parts {
+    /// What was sent; and behind its words the box they're edited in.
+    body: Vec<gtk::Widget>,
+    notes: Option<gtk::Widget>,
+    reactions: Option<gtk::Widget>,
 }
 
 /// Pictures, videos and files sent together show as one: the first of them
@@ -566,6 +591,7 @@ impl ConversationView {
             .vexpand(true)
             .build();
         thread.follow(&scroller.vadjustment());
+        let wheel = look::Wheel::new(&scroller);
         // Messages at their natural height: pictures could shrink to nothing.
         if let Some(viewport) = scroller.child().and_downcast::<gtk::Viewport>() {
             viewport.set_vscroll_policy(gtk::ScrollablePolicy::Natural);
@@ -598,8 +624,11 @@ impl ConversationView {
             .can_target(false)
             .build();
         hint.add_css_class("composer-hint");
-        let writing = gtk::Overlay::builder().child(&writing).valign(gtk::Align::Center).build();
+        let writing = gtk::Overlay::builder().child(&writing).build();
         writing.add_overlay(&hint);
+        let typed = look::Eased::new(&writing).of_words();
+        typed.set_hexpand(true);
+        typed.set_valign(gtk::Align::Center);
         let round = |icon: &str, label: &str| {
             let button = gtk::Button::builder().icon_name(icon).tooltip_text(label).valign(gtk::Align::End).build();
             button.add_css_class("circular");
@@ -658,7 +687,7 @@ impl ConversationView {
         let frame = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
         frame.set_hexpand(true);
         frame.append(&attach);
-        frame.append(&writing);
+        frame.append(&typed);
         frame.append(&emoji);
         let composer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -694,15 +723,18 @@ impl ConversationView {
         reply_line.append(&reply_picture);
         reply_line.append(&reply_words);
         reply_line.append(&cancel_reply);
-        let reply_bar = gtk::Revealer::builder().child(&reply_line).build();
+        // They come out from behind what's below them, and go back there.
+        let reply_bar = look::Eased::new(&reply_line);
+        reply_bar.reveal(false);
         let picked_row = gtk::Box::builder().spacing(px(8)).build();
         let picked_bar = gtk::ScrolledWindow::builder()
             .child(&picked_row)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .margin_end(px(18))
             .margin_top(px(6))
-            .visible(false)
             .build();
+        let picked_bar = look::Eased::new(&picked_bar);
+        picked_bar.reveal(false);
         let writing = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
         writing.append(&reply_bar);
         writing.append(&picked_bar);
@@ -829,6 +861,7 @@ impl ConversationView {
             bottom,
             mine,
             input,
+            typed,
             hint,
             send: send.clone(),
             down,
@@ -848,6 +881,8 @@ impl ConversationView {
             stick_to_bottom: Cell::new(true),
             laid_out: Cell::new((0.0, 0.0)),
             gliding: Cell::new(Glide::No),
+            glides: Cell::new(0),
+            sent: Cell::new(0),
             anchor: RefCell::default(),
             placing: Cell::new(false),
             rows: RefCell::default(),
@@ -876,16 +911,19 @@ impl ConversationView {
             more: Cell::new(false),
             began_on: Cell::default(),
             until: Cell::new(None),
-            jumping: Cell::new(false),
+            seeks: RefCell::default(),
+            begins: Cell::default(),
             flung: Cell::new(false),
             loading: Cell::new(false),
             older: Cell::new(false),
             motion: Cell::new((0, 0.0, 0.0)),
             momentum: Cell::new(false),
+            wheel,
             selection: RefCell::default(),
             dragging: Cell::default(),
             videos: RefCell::default(),
             editing: RefCell::default(),
+            follows: Cell::default(),
             picked: RefCell::default(),
             picked_row,
             picked_bar,
@@ -1007,6 +1045,7 @@ impl ConversationView {
             move |_, _, _, _| {
                 view.flung.set(false);
                 view.momentum.set(false);
+                view.wheel.stop();
             }
         ));
         view.scroller.add_controller(stop);
@@ -1028,6 +1067,7 @@ impl ConversationView {
                     anchor.value = adjustment.value();
                 }
                 if person {
+                    view.seeks.take();
                     view.note_motion(adjustment.value());
                     let bottom = adjustment.upper() - adjustment.page_size();
                     view.stick_to_bottom.set(view.until.get().is_none() && adjustment.value() >= bottom - 24.0);
@@ -1244,6 +1284,7 @@ impl ConversationView {
         if recorder.elapsed() < voice::SHORTEST {
             return ui.toast("Too short to send.");
         }
+        self.expect();
         self.down_to_what_goes();
         let reply_to = self.answered();
         self.keep_draft();
@@ -1646,12 +1687,12 @@ impl ConversationView {
                 self.reply_picture.set_visible(picture.is_some());
                 self.reply_picture.set_child(picture.as_ref());
                 *self.replying_to.borrow_mut() = Some(message.clone());
-                self.reply_bar.set_reveal_child(true);
+                self.reply_bar.reveal(true);
                 self.input.grab_focus();
             }
             None => {
                 self.replying_to.borrow_mut().take();
-                self.reply_bar.set_reveal_child(false);
+                self.reply_bar.reveal(false);
             }
         }
     }
@@ -1826,6 +1867,8 @@ impl ConversationView {
         }
         // Laid out now, older ones and all.
         self.loading.set(false);
+        self.typed.settle();
+        self.follow_box();
         let adjustment = self.scroller.vadjustment();
         let bottom = (adjustment.upper() - adjustment.page_size()).max(0.0);
         // Once what's on screen is drawn, a few screens more above it, so
@@ -1839,32 +1882,28 @@ impl ConversationView {
                 }
             });
         }
-        if self.stick_to_bottom.get() {
-            self.anchor.take();
-            let left = bottom - adjustment.value();
-            if self.gliding.get() == Glide::Wanted {
-                let glide =
-                    left > 2.0 && left <= adjustment.page_size() && self.scroller.settings().is_gtk_enable_animations();
-                self.gliding.set(if glide { Glide::Running } else { Glide::No });
-                if glide {
-                    self.glide();
-                }
-            }
-            if self.gliding.get() == Glide::No && left.abs() >= 0.5 {
-                self.place(bottom);
-            }
-            return;
+        let begins = self.begins.take();
+        if self.gliding.get() == Glide::Wanted {
+            self.set_out(begins);
         }
-        self.gliding.set(Glide::No);
-        let moved = self.anchor.borrow().as_ref().and_then(|anchor| {
-            let rows = self.rows.borrow();
-            let row = rows.iter().find(|row| row.shown.message.id == anchor.id)?;
-            Some(self.top_of(&row.widget)? - anchor.y)
-        });
-        let jumped = self.jumping.take();
-        if let Some(moved) = moved {
-            let value = (adjustment.value() + moved).clamp(0.0, bottom);
-            if jumped && self.until.get().is_none() && value >= bottom - 1.0 {
+        let seeks = self.seeks.borrow().is_some();
+        if self.stick_to_bottom.get() || seeks {
+            self.anchor.take();
+            // The first bit of a way up is still close to the end.
+            if self.gliding.get() == Glide::Running || self.wheel.turns() {
+                return;
+            }
+            let there = if seeks { self.goal() } else { bottom };
+            if (there - adjustment.value()).abs() >= 0.5 {
+                // Looked at again after the layout this causes.
+                return self.place(there);
+            }
+            if !seeks {
+                return;
+            }
+            // It's there, and stays there.
+            self.seeks.take();
+            if self.until.get().is_none() && there >= bottom - 1.0 {
                 self.stick_to_bottom.set(true);
                 // Not from inside a layout.
                 let view = Rc::downgrade(self);
@@ -1874,6 +1913,14 @@ impl ConversationView {
                     }
                 });
             }
+        }
+        let moved = self.anchor.borrow().as_ref().and_then(|anchor| {
+            let rows = self.rows.borrow();
+            let row = rows.iter().find(|row| row.shown.message.id == anchor.id)?;
+            Some(self.top_of(&row.widget)? - anchor.y)
+        });
+        if let Some(moved) = moved {
+            let value = (adjustment.value() + moved).clamp(0.0, bottom);
             if (value - adjustment.value()).abs() >= 1.0 {
                 // Looked at again after the layout this causes.
                 return self.place(value);
@@ -1899,17 +1946,22 @@ impl ConversationView {
             self.take_out(row);
             return;
         }
+        self.without_scrolling(|| {
+            if !replacement.is_some_and(|widget| widget.child_focus(gtk::DirectionType::TabForward)) {
+                self.input.grab_focus();
+            }
+            self.take_out(row);
+        });
+    }
+
+    /// GTK brings whatever gets the focus into view, from one frame to the
+    /// next. Not if it gets it in here.
+    fn without_scrolling(&self, focuses: impl FnOnce()) {
         let viewport = self.scroller.child().and_downcast::<gtk::Viewport>();
-        if let Some(viewport) = &viewport {
-            viewport.set_scroll_to_focus(false);
-        }
-        if !replacement.is_some_and(|widget| widget.child_focus(gtk::DirectionType::TabForward)) {
-            self.input.grab_focus();
-        }
-        self.take_out(row);
-        if let Some(viewport) = &viewport {
-            viewport.set_scroll_to_focus(true);
-        }
+        let scrolls = |scrolls| viewport.iter().for_each(|viewport| viewport.set_scroll_to_focus(scrolls));
+        scrolls(false);
+        focuses();
+        scrolls(true);
     }
 
     /// Out of its block; a block left empty goes too.
@@ -2018,17 +2070,12 @@ impl ConversationView {
                 } else {
                     // What comes after it moves to a block of its own.
                     let rest = self.new_block(at);
-                    let viewport = self.scroller.child().and_downcast::<gtk::Viewport>();
-                    if let Some(viewport) = &viewport {
-                        viewport.set_scroll_to_focus(false);
-                    }
-                    while let Some(next) = above.next_sibling() {
-                        block.remove(&next);
-                        rest.append(&next);
-                    }
-                    if let Some(viewport) = &viewport {
-                        viewport.set_scroll_to_focus(true);
-                    }
+                    self.without_scrolling(|| {
+                        while let Some(next) = above.next_sibling() {
+                            block.remove(&next);
+                            rest.append(&next);
+                        }
+                    });
                     (block, Some(above.clone()))
                 }
             }
@@ -2122,26 +2169,116 @@ impl ConversationView {
         });
     }
 
-    /// Ease down to the newest message, unless the person scrolls up.
+    /// One that's running already gets there, too.
+    fn want_glide(&self) {
+        if self.gliding.get() != Glide::Running {
+            self.gliding.set(Glide::Wanted);
+        }
+    }
+
+    /// How much room the messages are still going to get from what's below.
+    fn sinks(&self) -> f64 {
+        [&self.typed, &self.reply_bar, &self.picked_bar].into_iter().map(look::Eased::sinks).sum()
+    }
+
+    /// Where the newest message is in view, once what's below has its height.
+    fn end(&self) -> f64 {
+        let adjustment = self.scroller.vadjustment();
+        (adjustment.upper() - adjustment.page_size() - self.sinks()).max(0.0)
+    }
+
+    /// Where the messages are going: down to the newest one, or to the one
+    /// that's looked for.
+    fn goal(&self) -> f64 {
+        let seeks = self.seeks.borrow();
+        let Some((id, below)) = seeks.as_ref() else { return self.end() };
+        let adjustment = self.scroller.vadjustment();
+        let rows = self.rows.borrow();
+        let row = rows.iter().find(|row| row.shown.message.id == *id);
+        let away = row.and_then(|row| self.top_of(&row.widget)).map_or(0.0, |top| top - below);
+        (adjustment.value() + away).clamp(0.0, (adjustment.upper() - adjustment.page_size()).max(0.0))
+    }
+
+    /// Everything has its place now: glide to where the messages are to be,
+    /// from where they are, or from that far away.
+    fn set_out(self: &Rc<Self>, begins: Option<f64>) {
+        self.gliding.set(Glide::No);
+        let wanted = self.stick_to_bottom.get() || self.seeks.borrow().is_some();
+        if !wanted || !self.scroller.settings().is_gtk_enable_animations() {
+            return;
+        }
+        let adjustment = self.scroller.vadjustment();
+        let (value, goal, page) = (adjustment.value(), self.goal(), adjustment.page_size());
+        // From far away, only the last of the way is gone: all of it would
+        // just be a blur.
+        let left = begins.unwrap_or(value - goal).clamp(-page, page);
+        if left.abs() <= 2.0 && self.sinks().abs() <= 2.0 {
+            return;
+        }
+        if (goal + left - value).abs() >= 0.5 {
+            self.place(goal + left);
+        }
+        self.gliding.set(Glide::Running);
+        self.glide();
+    }
+
+    /// Ease to where they're going, unless the person scrolls. What's written
+    /// in gets lower meanwhile, by the same rule: side by side with that, the
+    /// messages only go the way that's left.
     fn glide(self: &Rc<Self>) {
+        let Some(clock) = self.scroller.frame_clock() else { return self.gliding.set(Glide::No) };
+        let this = self.glides.get().wrapping_add(1);
+        self.glides.set(this);
+        let (way, last) = (Cell::new(look::Way::default()), Cell::new(clock.frame_time()));
         let view = Rc::downgrade(self);
-        self.scroller.add_tick_callback(move |scroller, _| {
+        self.scroller.add_tick_callback(move |scroller, clock| {
             let Some(view) = view.upgrade() else { return glib::ControlFlow::Break };
-            if view.gliding.get() != Glide::Running {
+            if view.gliding.get() != Glide::Running || view.glides.get() != this {
                 return glib::ControlFlow::Break;
             }
-            let adjustment = scroller.vadjustment();
-            let left = adjustment.upper() - adjustment.page_size() - adjustment.value();
-            if !view.stick_to_bottom.get() || left < 2.0 {
+            let seeks = view.seeks.borrow().is_some();
+            if !view.stick_to_bottom.get() && !seeks {
                 view.gliding.set(Glide::No);
-                if view.stick_to_bottom.get() {
-                    view.place(adjustment.value() + left);
-                }
                 return glib::ControlFlow::Break;
             }
-            view.place(adjustment.value() + left * 0.25);
-            glib::ControlFlow::Continue
+            let now = clock.frame_time();
+            let (goal, mut going) = (view.goal(), way.get());
+            going.left = scroller.vadjustment().value() - goal;
+            going.go_on(look::PULL, (now - last.replace(now)) as f64 / 1e6);
+            way.set(going);
+            let there = going.is_done();
+            view.place(if there { goal } else { goal + going.left });
+            if !there || !seeks && view.sinks() != 0.0 {
+                return glib::ControlFlow::Continue;
+            }
+            view.gliding.set(Glide::No);
+            // From now on it's kept there.
+            scroller.queue_allocate();
+            glib::ControlFlow::Break
         });
+    }
+
+    /// Something's being sent, and will be the newest message in a moment.
+    /// Until then what it was written in doesn't get lower: the messages would
+    /// drop into that room, only to be pushed up again right away.
+    fn expect(self: &Rc<Self>) {
+        let this = self.sent.get().wrapping_add(1);
+        self.sent.set(this);
+        self.wait(true);
+        let view = Rc::downgrade(self);
+        glib::timeout_add_local_once(PATIENCE, move || {
+            if let Some(view) = view.upgrade()
+                && view.sent.get() == this
+            {
+                view.wait(false);
+            }
+        });
+    }
+
+    fn wait(&self, waits: bool) {
+        for one in [&self.typed, &self.reply_bar, &self.picked_bar] {
+            one.wait(waits);
+        }
     }
 
     pub fn reload(self: &Rc<Self>) {
@@ -2154,6 +2291,7 @@ impl ConversationView {
         self.more.set(messages.len() as u32 >= self.limit.get());
         let first = self.rows.borrow().is_empty();
         let last = self.rows.borrow().last().map(|row| row.shown.message.id.clone());
+        let typing = self.editing.borrow().as_ref().is_some_and(|editing| editing.editor.has_focus());
         let mut old: HashMap<String, Row> =
             self.rows.take().into_iter().map(|row| (row.shown.message.id.clone(), row)).collect();
         // Ones no longer shown go first: left in place, the one after each
@@ -2181,15 +2319,22 @@ impl ConversationView {
                 // Its menu would close: once that's done.
                 Some(row) if self.has_menu(&message.id) => Row { stale: true, ..row },
                 // How far it is, as it's sent: not a reason to draw it all.
-                Some(Row { notes: Some(notes), stale: false, shown: before, widget, label, beads, received_at })
-                    if before.same_but_for_notes(&shown) && !shown.notes.is_empty() =>
-                {
+                Some(Row {
+                    notes: Some(notes),
+                    stale: false,
+                    shown: before,
+                    widget,
+                    label,
+                    parts,
+                    beads,
+                    received_at,
+                }) if before.same_but_for_notes(&shown) && !shown.notes.is_empty() => {
                     notes.set_label(&shown.notes);
-                    Row { notes: Some(notes), stale: false, shown, widget, label, beads, received_at }
+                    Row { notes: Some(notes), stale: false, shown, widget, label, parts, beads, received_at }
                 }
                 before => {
-                    let noted = before.as_ref().is_some_and(|row| row.shown.notes.is_empty());
-                    let Drawn { widget, label, notes, beads } = self.message_widget(&ui, &shown, noted);
+                    let seen = before.as_ref().filter(|row| !self.older.get() && row.widget.is_mapped());
+                    let Drawn { widget, label, notes, parts, beads } = self.message_widget(&ui, &shown, seen);
                     if before.is_none() && !first && !self.older.get() {
                         once(&widget, "arriving");
                         self.thread.arrives();
@@ -2198,7 +2343,8 @@ impl ConversationView {
                     if let Some(before) = before {
                         self.remove_row(&before.widget, Some(&widget));
                     }
-                    Row { shown, widget, label, notes, beads, received_at: message.received_at, stale: false }
+                    let received_at = message.received_at;
+                    Row { shown, widget, label, notes, parts, beads, received_at, stale: false }
                 }
             };
             if !self.follows(&row.widget, above.as_ref()) {
@@ -2222,23 +2368,28 @@ impl ConversationView {
             self.missed.set(self.missed.get() + came.count() as u32);
             self.show_down();
         }
-        if !first
-            && !self.older.get()
-            && self.gliding.get() == Glide::No
-            && rows.last().map(|row| &row.shown.message.id) != last.as_ref()
-        {
+        let newest = rows.last().filter(|row| !first && Some(&row.shown.message.id) != last.as_ref());
+        let mine = newest.is_some_and(|row| row.shown.message.outgoing);
+        if mine {
+            self.wait(false);
+        }
+        if newest.is_some() && !self.older.get() && self.gliding.get() == Glide::No {
             self.gliding.set(Glide::Wanted);
-            let mine = rows.last().is_some_and(|row| row.shown.message.outgoing);
             self.thread.shake(if mine { 8.0 } else { 6.0 });
         }
         *self.rows.borrow_mut() = rows;
+        if let Some(editing) = self.editing.borrow().as_ref().filter(|editing| typing && !editing.editor.has_focus()) {
+            self.without_scrolling(|| {
+                editing.editor.grab_focus();
+            });
+        }
         self.note_readers(&messages);
         self.show_line();
         let gone = self.editing.borrow().as_ref().is_some_and(|editing| {
             !self.rows.borrow().iter().any(|row| row.shown.message.id == editing.id && editable(&row.shown.message))
         });
-        if gone {
-            self.end_edit(false);
+        if gone && self.editing.take().is_some_and(|editing| editing.editor.has_focus()) {
+            self.focus_composer();
         }
         if self.selection.borrow().is_some() {
             self.show_selection();
@@ -2288,9 +2439,10 @@ impl ConversationView {
         for (index, message) in older.iter().enumerate() {
             let new = parts[index].has(message, self.new_from.borrow().as_deref());
             let shown = shown(&ui, message, previous, parts[index].clone(), new);
-            let Drawn { widget, label, notes, beads } = self.message_widget(&ui, &shown, false);
+            let Drawn { widget, label, notes, parts, beads } = self.message_widget(&ui, &shown, None);
             block.append(&widget);
-            rows.push(Row { shown, widget, label, notes, beads, received_at: message.received_at, stale: false });
+            let received_at = message.received_at;
+            rows.push(Row { shown, widget, label, notes, parts, beads, received_at, stale: false });
             previous = Some(message);
         }
         // What was first may now carry on from the one before it.
@@ -2311,7 +2463,7 @@ impl ConversationView {
             })
         });
         if let Some(shown) = joined {
-            let Drawn { widget, label, notes, beads } = self.message_widget(&ui, &shown, false);
+            let Drawn { widget, label, notes, parts, beads } = self.message_widget(&ui, &shown, None);
             let old = {
                 let mut current = self.rows.borrow_mut();
                 let first = &mut current[0];
@@ -2320,6 +2472,7 @@ impl ConversationView {
                 first.shown = shown;
                 first.label = label;
                 first.notes = notes;
+                first.parts = parts;
                 first.beads = beads;
                 old
             };
@@ -2366,21 +2519,29 @@ impl ConversationView {
     /// Draw the newest messages again after going far back, by a jump or by
     /// scrolling.
     fn back_to_newest(self: &Rc<Self>) {
+        self.seeks.take();
+        // From further up, or as far from the end as it was.
+        let away = self.scroller.vadjustment().value() - self.end();
+        let away = if self.until.get().is_some() { f64::MIN } else { away };
         let many = self.limit.get() > MANY && self.selection.borrow().is_none();
         if self.until.take().is_some() || many {
             self.limit.set(PAGE);
             self.redraw();
+            self.begins.set(Some(away));
         }
     }
 
     /// Draw only what's around a message far back.
     fn draw_around(self: &Rc<Self>, ui: &Rc<Ui>, id: &str) {
         let Ok(Some(message)) = ui.client.message(&self.id, id) else { return };
+        let newer = self.rows.borrow().last().is_some_and(|last| last.shown.message.received_at < message.received_at);
         let after = ui.client.messages_after(&self.id, message.received_at, PAGE).unwrap_or_default();
         self.until.set(after.last().filter(|_| after.len() == PAGE as usize).map(|last| last.received_at));
         self.limit.set(PAGE + after.len() as u32);
         self.redraw();
         self.loading.set(true);
+        // It comes from the side it was on.
+        self.begins.set(Some(if newer { f64::MIN } else { f64::MAX }));
     }
 
     /// The row a message is shown in (another's, for the rest of an album),
@@ -2758,16 +2919,18 @@ impl ConversationView {
     }
 
     /// One message, in a flat list: a heading with the sender and time
-    /// when a new run of messages starts, then the message itself.
-    fn message_widget(
-        self: &Rc<Self>,
-        ui: &Rc<Ui>,
-        shown: &Shown,
-        // The line under it is new, so it fades in.
-        noted: bool,
-    ) -> Drawn {
+    /// when a new run of messages starts, then the message itself. Where it's
+    /// on the screen already, it goes on from how that is.
+    fn message_widget(self: &Rc<Self>, ui: &Rc<Ui>, shown: &Shown, before: Option<&Row>) -> Drawn {
         let Shown { message, part, time, day, new, heading, notes, picture, in_call } = shown;
-        let nothing = |widget: gtk::Box| Drawn { widget: widget.upcast(), label: None, notes: None, beads: Vec::new() };
+        let mut parts = Parts::default();
+        let nothing = |widget: gtk::Box| Drawn {
+            widget: widget.upcast(),
+            label: None,
+            notes: None,
+            parts: Parts::default(),
+            beads: Vec::new(),
+        };
         if *part == Part::Follows {
             // Shown with the first of its album.
             return nothing(gtk::Box::new(gtk::Orientation::Vertical, 0));
@@ -2835,10 +2998,16 @@ impl ConversationView {
             gtk::Box::builder().width_request(px(AVATAR)).build().upcast()
         };
         bubble.append(&beside);
-        let content = gtk::Box::new(gtk::Orientation::Vertical, px(2));
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.set_hexpand(true);
         content.add_css_class("content");
         bubble.append(&content);
+        // What comes under something else keeps a little away from it.
+        let apart = |widget: &gtk::Widget| {
+            if content.first_child().is_some() {
+                widget.set_margin_top(widget.margin_top() + px(2));
+            }
+        };
         if *heading {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
             line.add_css_class("message-heading");
@@ -2895,6 +3064,7 @@ impl ConversationView {
                 self,
                 move |_| view.show_message(&original)
             ));
+            apart(jump.upcast_ref());
             content.append(&jump);
         }
         let text_label = |text: &str| {
@@ -2907,36 +3077,17 @@ impl ConversationView {
                 .build()
         };
         let mut words = None;
-        match &message.body {
-            MessageBody::Text { text, link, emojis, .. } => {
+        let body: gtk::Widget = match &message.body {
+            MessageBody::Text { text, emojis, .. } => {
                 let label = text_label(text);
                 label.add_css_class("message-text");
                 label.set_cursor_from_name(Some("text"));
-                let shown = self.format(ui, &label, text, emojis);
-                content.append(&shown);
-                if let Some(editing) = self.editing.borrow().as_ref().filter(|editing| editing.id == message.id) {
-                    let focused = editing.editor.has_focus();
-                    editing.frame.unparent();
-                    content.append(&editing.frame);
-                    shown.set_visible(false);
-                    if focused {
-                        editing.editor.grab_focus();
-                    }
-                }
-                words = Some(label);
-                if let Some(link) = link {
-                    content.append(&self.link_card(ui, &message.id, link));
-                }
+                words = Some(label.clone());
+                self.format(ui, &label, text, emojis)
             }
-            MessageBody::Attachment(attachment) if attachment.voice => {
-                content.append(&self.voice_widget(ui, attachment))
-            }
-            MessageBody::Attachment(_) if let Part::Leads(members) = part => {
-                content.append(&self.album_widget(ui, members));
-            }
-            MessageBody::Attachment(attachment) => {
-                content.append(&self.attachment_widget(ui, message, attachment));
-            }
+            MessageBody::Attachment(attachment) if attachment.voice => self.voice_widget(ui, attachment),
+            MessageBody::Attachment(_) if let Part::Leads(members) = part => self.album_widget(ui, members),
+            MessageBody::Attachment(attachment) => self.attachment_widget(ui, message, attachment),
             MessageBody::Call { call_id, video, ended, record } => {
                 let summary = record.summary(*video, *ended, message.outgoing);
                 let line = gtk::Box::new(gtk::Orientation::Horizontal, px(8));
@@ -2975,7 +3126,7 @@ impl ConversationView {
                         move |_| view.start_call(video)
                     ));
                 }
-                content.append(&line);
+                line.upcast()
             }
             MessageBody::Deleted => {
                 let label = text_label(&match part {
@@ -2983,17 +3134,63 @@ impl ConversationView {
                     _ => "Message deleted".to_owned(),
                 });
                 label.add_css_class("dim-label");
-                content.append(&label);
+                label.upcast()
             }
             MessageBody::Notice { .. } => unreachable!(),
+        };
+        apart(&body);
+        // What was saved is what it says now: the box has done its job.
+        let edits = |editing: &Editing| editing.id == message.id && words.is_some();
+        let saved = |editing: &Editing| editing.saving.get() && text_of(message) != editing.original;
+        if self.editing.borrow().as_ref().is_some_and(|editing| edits(editing) && saved(editing)) {
+            self.editing.take();
+        }
+        let editing = self.editing.borrow();
+        let editing = editing.as_ref().filter(|editing| edits(editing));
+        let body = match before {
+            Some(before) if editing.is_none() => {
+                let eased = look::Eased::new(&body).instead_of(high(&before.parts.body));
+                eased.add_css_class("around");
+                if words.is_some() && before.parts.body.len() > 1 {
+                    once(&body, "unboxed");
+                }
+                eased.upcast()
+            }
+            _ => body,
+        };
+        content.append(&body);
+        body.set_visible(editing.is_none());
+        parts.body.push(body);
+        for part in editing.iter().flat_map(|editing| [&editing.typed, &editing.under]) {
+            part.unparent();
+            content.append(part);
+            parts.body.push(part.clone().upcast());
+        }
+        if let MessageBody::Text { link: Some(link), .. } = &message.body {
+            let card = self.link_card(ui, &message.id, link);
+            apart(&card);
+            content.append(&card);
         }
         let mut under = None;
+        // What's new under it comes out from there, and what's gone leaves
+        // the room it took smoothly.
+        let below = |part: Option<gtk::Widget>, was: Option<i32>| {
+            let part =
+                part.inspect(apart).or_else(|| was.filter(|was| *was > 0).map(|_| gtk::Box::default().upcast()))?;
+            let part = match was {
+                Some(was) => look::Eased::new(&part).instead_of(was).upcast(),
+                None => part,
+            };
+            content.append(&part);
+            Some(part)
+        };
+        let mut line = None;
         if !notes.is_empty() {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
+            let line = line.insert(gtk::Box::new(gtk::Orientation::Horizontal, px(6)));
             {
                 let meta = gtk::Label::builder().label(notes).xalign(0.0).build();
                 meta.add_css_class("meta");
-                if noted {
+                if before.is_some_and(|before| before.shown.notes.is_empty()) {
                     once(&meta, "appearing");
                 }
                 if message.status == MessageStatus::Failed {
@@ -3012,10 +3209,11 @@ impl ConversationView {
                     line.append(&again);
                 }
             }
-            content.append(&line);
         }
+        parts.notes = below(line.map(Cast::upcast), before.map(|before| high(&before.parts.notes)));
+        let mut line = None;
         if !message.reactions.is_empty() {
-            let pills = adw::WrapBox::builder().child_spacing(px(5)).line_spacing(px(5)).build();
+            let pills = line.insert(adw::WrapBox::builder().child_spacing(px(5)).line_spacing(px(5)).build());
             pills.set_margin_top(px(3));
             pills.set_margin_bottom(px(3));
             for reaction in &message.reactions {
@@ -3044,6 +3242,10 @@ impl ConversationView {
                 if reaction.mine {
                     pill.add_css_class("mine");
                 }
+                let was = |before: &Row| before.shown.message.reactions.iter().any(|was| Sign::from(was) == sign);
+                if before.is_some_and(|before| !was(before)) {
+                    once(&pill, "appearing");
+                }
                 let (id, mine) = (message.id.clone(), reaction.mine);
                 pill.connect_clicked(clone!(
                     #[weak(rename_to = view)]
@@ -3052,12 +3254,12 @@ impl ConversationView {
                 ));
                 pills.append(&pill);
             }
-            content.append(&pills);
         }
+        parts.reactions = below(line.map(Cast::upcast), before.map(|before| high(&before.parts.reactions)));
         self.add_message_menu(&bubble, message, part);
         row.append(&bubble);
         self.bubbles.borrow_mut().insert(message.id.clone(), bubble);
-        Drawn { widget: row.upcast(), label: words, notes: under, beads }
+        Drawn { widget: row.upcast(), label: words, notes: under, parts, beads }
     }
 
     /// Who can be mentioned here: nobody in a chat with one person.
@@ -3552,11 +3754,8 @@ impl ConversationView {
     }
 
     fn go_to_newest(self: &Rc<Self>) {
-        self.back_to_newest();
         self.momentum.set(false);
-        self.stick_to_bottom.set(true);
-        self.gliding.set(Glide::Wanted);
-        self.scroller.queue_allocate();
+        self.head_for_newest();
         self.show_down();
         self.input.grab_focus();
     }
@@ -3660,6 +3859,11 @@ impl ConversationView {
         if self.dragging.get().is_some() {
             return self.hide_tools();
         }
+        // The round arrow isn't covered while somebody is about to press it.
+        let arrow = self.down.compute_bounds(&self.scroller).filter(|_| self.down.reveals_child());
+        if arrow.as_ref().is_some_and(|arrow| arrow.contains_point(&gtk::graphene::Point::new(x as f32, y as f32))) {
+            return self.hide_tools();
+        }
         // On the buttons themselves, which reach over the message above.
         if self.tools.is_visible() {
             let top = f64::from(self.tools.margin_top());
@@ -3700,8 +3904,15 @@ impl ConversationView {
         self.tool_time.set_label(time.as_deref().unwrap_or_default());
         self.tool_time.set_visible(time.is_some());
         let right = f64::from(self.scroller.width()) - f64::from(bounds.x() + bounds.width());
-        self.tools.set_margin_end(right.max(0.0) as i32 + px(16));
-        self.tools.set_margin_top((top as i32 - px(16)).max(px(4)));
+        let above = (top as i32 - px(16)).max(px(4));
+        let high = self.tools.measure(gtk::Orientation::Vertical, -1).1;
+        // Beside the arrow, not over it.
+        let beside = arrow.filter(|arrow| {
+            (above - px(4)) as f32 <= arrow.y() + arrow.height() && (above + high + px(4)) as f32 >= arrow.y()
+        });
+        let beside = beside.map_or(0, |arrow| self.scroller.width() - arrow.x() as i32 + px(8));
+        self.tools.set_margin_end((right.max(0.0) as i32 + px(16)).max(beside));
+        self.tools.set_margin_top(above);
         *self.hovered.borrow_mut() = Some(id);
         self.tools.set_visible(true);
     }
@@ -3797,6 +4008,7 @@ impl ConversationView {
                 while self.more.get() && self.row_of(id).is_none() {
                     self.more.set(false);
                     self.load_older();
+                    self.begins.set(Some(f64::MAX));
                 }
             }
             if self.row_of(id).is_none() {
@@ -3806,14 +4018,15 @@ impl ConversationView {
         let (row, id) = self.row_of(id)?;
         let bubble = self.bubbles.borrow().get(&id).cloned()?;
         self.momentum.set(false);
+        self.wheel.stop();
         let page = self.scroller.vadjustment().page_size();
         let height = f64::from(row.height());
         let in_view = height > 0.0 && self.top_of(&row).is_some_and(|top| top >= 0.0 && top + height <= page);
         if !in_view {
             self.stick_to_bottom.set(false);
-            let value = self.scroller.vadjustment().value();
-            *self.anchor.borrow_mut() = Some(Anchor { id, y, value });
-            self.jumping.set(true);
+            self.seeks.replace(Some((id, y)));
+            // In a chat that's only just opening, it's there from the start.
+            self.gliding.set(if page > 0.0 { Glide::Wanted } else { Glide::No });
             self.scroller.queue_allocate();
         }
         Some(bubble)
@@ -4229,20 +4442,18 @@ impl ConversationView {
     /// Change a message of yours where it is: its text turns into a box.
     /// Enter saves, Shift+Enter starts a new line, Escape puts it back.
     fn start_edit(self: &Rc<Self>, id: &str) {
-        if self.editing.borrow().as_ref().is_some_and(|editing| editing.id == id) {
-            if let Some(editing) = self.editing.borrow().as_ref() {
-                editing.editor.grab_focus();
-            }
+        if let Some(editing) = self.editing.borrow().as_ref().filter(|editing| editing.id == id) {
+            editing.editor.grab_focus();
             return;
         }
-        self.end_edit(false);
-        let rows = self.rows.borrow();
-        let Some(row) = rows.iter().find(|row| row.shown.message.id == id && editable(&row.shown.message)) else {
+        self.close_box();
+        let mut rows = self.rows.borrow_mut();
+        let Some(row) = rows.iter_mut().find(|row| row.shown.message.id == id && editable(&row.shown.message)) else {
             return;
         };
-        let Some(label) = row.label.clone() else { return };
+        let (Some(label), Some(body)) = (row.label.clone(), row.parts.body.first().cloned()) else { return };
+        let Some(content) = body.parent().and_downcast::<gtk::Box>() else { return };
         let original = text_of(&row.shown.message);
-        drop(rows);
         let editor = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
@@ -4251,9 +4462,18 @@ impl ConversationView {
             .bottom_margin(2)
             .build();
         editor.update_property(&[gtk::accessible::Property::Label("Edit Message")]);
-        editor.buffer().set_text(&original);
+        // Its lines are as far apart as they were (`line-height` of
+        // `.message-text`): they stay where they are.
+        let line = f64::from(label.pango_context().metrics(None, None).height()) / f64::from(gtk::pango::SCALE);
+        let apart = (line * 0.38).round() as i32;
+        editor.set_pixels_inside_wrap(apart);
+        editor.set_pixels_above_lines(apart / 2);
+        editor.set_pixels_below_lines(apart - apart / 2);
+        let buffer = editor.buffer();
+        buffer.set_text(&original);
         let field = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         field.add_css_class("composer-frame");
+        field.set_margin_top(body.margin_top() + 2);
         field.append(&editor);
         let mentions = Mentions::new(self, &editor, &field);
         let hint = gtk::Label::builder().label("Escape to cancel · Enter to save").xalign(0.0).build();
@@ -4265,19 +4485,22 @@ impl ConversationView {
         save.add_css_class("suggested-action");
         save.add_css_class("small");
         let line = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
+        line.set_margin_top(px(4));
+        line.set_margin_bottom(px(4));
         hint.set_hexpand(true);
         line.append(&hint);
         line.append(&cancel);
         line.append(&save);
-        let frame = gtk::Box::new(gtk::Orientation::Vertical, px(4));
-        frame.add_css_class("editing");
-        frame.append(&field);
-        frame.append(&line);
-        let shown = emojis::around(&label);
-        if let Some(content) = shown.parent().and_downcast::<gtk::Box>() {
-            content.insert_child_after(&frame, Some(&shown));
-        }
-        shown.set_visible(false);
+        let typed = look::Eased::new(&field).of_words().instead_of(high([&body]));
+        typed.add_css_class("around");
+        let under = look::Eased::new(&line).instead_of(0);
+        content.insert_child_after(&typed, Some(&body));
+        content.insert_child_after(&under, Some(&typed));
+        body.set_visible(false);
+        once(&typed, "boxed");
+        once(&line, "appearing");
+        row.parts.body.extend([typed.clone().upcast(), under.clone().upcast()]);
+        drop(rows);
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         keys.connect_key_pressed(clone!(
             #[weak(rename_to = view)]
@@ -4292,11 +4515,11 @@ impl ConversationView {
                 }
                 let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
                 if enter && !state.contains(gdk::ModifierType::SHIFT_MASK) {
-                    view.end_edit(true);
+                    view.save_box();
                     return glib::Propagation::Stop;
                 }
                 if key == gdk::Key::Escape {
-                    view.end_edit(false);
+                    view.close_box();
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
@@ -4306,57 +4529,122 @@ impl ConversationView {
         cancel.connect_clicked(clone!(
             #[weak(rename_to = view)]
             self,
-            move |_| view.end_edit(false)
+            move |_| view.close_box()
         ));
         save.connect_clicked(clone!(
             #[weak(rename_to = view)]
             self,
-            move |_| view.end_edit(true)
+            move |_| view.save_box()
         ));
-        let id = id.to_owned();
-        *self.editing.borrow_mut() = Some(Editing { id, original, frame, editor: editor.clone(), _mentions: mentions });
-        editor.grab_focus();
-        let buffer = editor.buffer();
         buffer.place_cursor(&buffer.end_iter());
+        buffer.connect_changed(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.follows.set(true)
+        ));
+        self.follows.set(true);
+        self.without_scrolling(|| {
+            editor.grab_focus();
+        });
+        let id = id.to_owned();
+        let saving = Cell::new(false);
+        self.editing.replace(Some(Editing { id, original, typed, under, editor, _mentions: mentions, saving }));
     }
 
-    /// Stop editing, saving what's in the box if `save`.
-    fn end_edit(self: &Rc<Self>, save: bool) {
-        let length = self.editing.borrow().as_ref().map_or(0, |editing| {
-            let buffer = editing.editor.buffer();
-            buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().len()
-        });
-        if save && length > MAX_TEXT_SIZE {
-            if let Some(ui) = self.ui.upgrade() {
-                ui.toast("That's too long for one message.");
-            }
+    /// The box a message is edited in stays in view, or where the cursor is,
+    /// if there's more of it than that.
+    fn follow_box(&self) {
+        let editing = self.editing.borrow();
+        let Some(editing) = editing.as_ref() else { return };
+        if editing.typed.settle() || !self.follows.take() {
             return;
         }
-        let Some(editing) = self.editing.borrow_mut().take() else { return };
-        let buffer = editing.editor.buffer();
-        let (start, end) = buffer.bounds();
-        let text = buffer.text(&start, &end, false).trim().to_owned();
-        let had_focus = editing.editor.has_focus();
-        if let Some(content) = editing.frame.parent().and_downcast::<gtk::Box>() {
-            // The text it stood in for.
-            if let Some(shown) = editing.frame.prev_sibling() {
-                shown.set_visible(true);
+        let Some((row, id)) = self.row_of(&editing.id) else { return };
+        let Some(top) = self.top_of(&row) else { return };
+        let adjustment = self.scroller.vadjustment();
+        let (page, near) = (adjustment.page_size(), f64::from(px(8)));
+        // Once it's as high as it's going to be.
+        let grows = -editing.typed.sinks() - editing.under.sinks();
+        let high = f64::from(row.height()) + grows;
+        let top = if self.stick_to_bottom.get() { top - grows } else { top };
+        let (from, to) = if high + near <= page {
+            (0.0, high)
+        } else {
+            let (cursor, _) = editing.editor.cursor_locations(None);
+            let (_, y) = editing.editor.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, cursor.y());
+            let at = gtk::graphene::Point::new(0.0, y as f32);
+            let Some(at) = editing.editor.compute_point(&row, &at) else { return };
+            let from = f64::from(at.y());
+            let last = editing.editor.buffer().iter_at_mark(&editing.editor.buffer().get_insert()).is_end();
+            (from, if last { high } else { from + f64::from(cursor.height()) })
+        };
+        let below = if top + from < 0.0 {
+            -from
+        } else if top + to + near > page {
+            page - to - near
+        } else {
+            return;
+        };
+        drop(self.seeks.replace(Some((id, below))));
+        self.stick_to_bottom.set(false);
+        self.want_glide();
+    }
+
+    /// Save what's in the box.
+    fn save_box(self: &Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let (message_id, text) = {
+            let editing = self.editing.borrow();
+            let Some(editing) = editing.as_ref().filter(|editing| !editing.saving.get()) else { return };
+            let buffer = editing.editor.buffer();
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().to_owned();
+            if text.len() > MAX_TEXT_SIZE {
+                return ui.toast("That's too long for one message.");
             }
-            content.remove(&editing.frame);
+            editing.saving.set(!text.is_empty() && text != editing.original);
+            (editing.id.clone(), text)
+        };
+        // What's typed next goes there already.
+        self.focus_composer();
+        if !self.saves(&message_id) {
+            return self.close_box();
         }
-        if had_focus || save {
+        let (client, id, view) = (ui.client.clone(), self.id.clone(), Rc::downgrade(self));
+        glib::spawn_future_local(async move {
+            let saves = message_id.clone();
+            let saved = rt::run(async move { client.edit_message(&id, &message_id, &text).await }).await;
+            if saved.is_ok() {
+                // The message says so any moment, and the box goes.
+                glib::timeout_future(PATIENCE).await;
+            }
+            let Some(view) = view.upgrade().filter(|view| view.saves(&saves)) else { return };
+            let Err(error) = saved else { return view.close_box() };
+            // Nothing that was typed is lost.
+            if let Some(editing) = view.editing.borrow().as_ref() {
+                editing.saving.set(false);
+                if view.input.has_focus() && view.input.buffer().char_count() == 0 {
+                    editing.editor.grab_focus();
+                }
+            }
+            ui.toast(&format!("Not saved: {error}"));
+        });
+    }
+
+    /// Whether that message is just being saved.
+    fn saves(&self, id: &str) -> bool {
+        self.editing.borrow().as_ref().is_some_and(|editing| editing.id == id && editing.saving.get())
+    }
+
+    /// Put the message back in place of the box it was edited in.
+    fn close_box(self: &Rc<Self>) {
+        let Some(editing) = self.editing.take() else { return };
+        if editing.editor.has_focus() {
             self.focus_composer();
         }
-        if !save || text.is_empty() || text == editing.original {
-            return;
+        if let Some(row) = self.rows.borrow_mut().iter_mut().find(|row| row.shown.message.id == editing.id) {
+            row.stale = true;
         }
-        let Some(ui) = self.ui.upgrade() else { return };
-        let (client, id, message_id) = (ui.client.clone(), self.id.clone(), editing.id);
-        glib::spawn_future_local(async move {
-            if let Err(error) = rt::run(async move { client.edit_message(&id, &message_id, &text).await }).await {
-                ui.toast(&format!("Not saved: {error}"));
-            }
-        });
+        self.reload();
     }
 
     /// Try messages that weren't sent again, or delete them.
@@ -4404,6 +4692,7 @@ impl ConversationView {
         let (start, end) = buffer.bounds();
         let text = buffer.text(&start, &end, false).trim().to_owned();
         if !self.picked.borrow().is_empty() {
+            self.expect();
             // What's written goes with them, as their caption.
             buffer.set_text("");
             let picked = self.picked.take();
@@ -4417,6 +4706,7 @@ impl ConversationView {
         if text.is_empty() {
             return;
         }
+        self.expect();
         buffer.set_text("");
         self.down_to_what_goes();
         let reply_to = self.answered();
@@ -4433,9 +4723,18 @@ impl ConversationView {
     /// Down to what's being sent, also from further up.
     fn down_to_what_goes(self: &Rc<Self>) {
         self.new_from.take();
+        self.head_for_newest();
+    }
+
+    /// Glide down to the newest message, from however far up.
+    fn head_for_newest(self: &Rc<Self>) {
+        self.wheel.stop();
         self.back_to_newest();
-        self.stick_to_bottom.set(true);
-        self.gliding.set(Glide::Wanted);
+        if self.stick_to_bottom.replace(true) {
+            self.want_glide();
+        } else {
+            self.gliding.set(Glide::Wanted);
+        }
         self.scroller.queue_allocate();
     }
 
@@ -4475,8 +4774,13 @@ impl ConversationView {
         }
         // Spreadsheets and the like add a picture of what was copied; with
         // a picture from a browser it's the text (its address) that's extra.
-        let picture = clipboard.formats().mime_types().iter().any(|kind| kind.starts_with("image/"));
-        if let Ok(Some(text)) = clipboard.read_text_future().await
+        let formats = clipboard.formats();
+        let offers = |what: &str| formats.mime_types().iter().any(|kind| kind.starts_with(what));
+        let picture = offers("image/");
+        // On X11, xclip hands out a picture as text too when it's asked to.
+        let words = offers("text/plain") || formats.contains_type(glib::Type::STRING);
+        if words
+            && let Ok(Some(text)) = clipboard.read_text_future().await
             && !(picture && (text.is_empty() || is_address(&text)))
         {
             let buffer = self.input.buffer();
@@ -4543,7 +4847,7 @@ impl ConversationView {
             self.picked_row.remove(&child);
         }
         let picked = self.picked.borrow();
-        self.picked_bar.set_visible(!picked.is_empty());
+        self.picked_bar.reveal(!picked.is_empty());
         self.send.set_visible(!picked.is_empty() || self.input.buffer().char_count() > 0);
         self.mic.set_visible(!self.send.is_visible());
         for (at, pending) in picked.iter().enumerate() {
@@ -4640,6 +4944,15 @@ impl ConversationView {
     }
 }
 
+/// How much room some of a message takes now.
+fn high<'a>(parts: impl IntoIterator<Item = &'a gtk::Widget>) -> i32 {
+    let high = |part: &gtk::Widget| {
+        let wide = part.parent().filter(|_| part.is_visible())?.width();
+        Some(part.measure(gtk::Orientation::Vertical, wide).1)
+    };
+    parts.into_iter().filter_map(high).sum()
+}
+
 /// Come in with the style sheet's animation of that name, but only this once:
 /// when something is put in before a widget, GTK begins its animations again.
 /// All that had come lately went dark and glided in anew with every message.
@@ -4652,6 +4965,9 @@ fn once(widget: &impl IsA<gtk::Widget>, animation: &'static str) {
         }
     });
 }
+
+/// How long what's written in waits for what was sent from there.
+const PATIENCE: Duration = Duration::from_millis(500);
 
 /// Sending usually takes a moment; only say so when it takes longer.
 const SLOW_SEND: Duration = Duration::from_millis(1500);

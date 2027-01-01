@@ -571,12 +571,6 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-/// What shows this message's text: the label, or what it's in if it has
-/// pictures.
-pub fn around(label: &gtk::Label) -> gtk::Widget {
-    Said::of(label).map_or_else(|| label.clone().upcast(), Said::upcast)
-}
-
 impl Said {
     /// What this label belongs to, if there are pictures in it.
     pub fn of(label: &gtk::Label) -> Option<Self> {

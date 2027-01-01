@@ -915,6 +915,15 @@ button.speed {
 .message.selected > .content {
     background-color: var(--t2);
 }
+@keyframes found {
+    from { background-color: transparent; }
+    10% { background-color: var(--t2); }
+    70% { background-color: var(--t2); }
+    to { background-color: transparent; }
+}
+.message.found > .content {
+    animation: found 1500ms ease-in-out forwards;
+}
 @keyframes arriving {
     from { opacity: 0; transform: translateY(10px); }
 }
@@ -924,7 +933,7 @@ button.speed {
 .arriving {
     animation: arriving 220ms ease-out;
 }
-.meta.appearing {
+.appearing {
     animation: appearing 300ms ease-out;
 }
 .link-card {
@@ -1232,14 +1241,49 @@ button.emoji-choose:hover .emoji-tile {
 .composer-hint {
     color: var(--dim);
 }
-/* Around the box a message is edited in. */
-.composer-frame {
-    padding: 8px 12px;
+/* What a message is edited in is around its words, which stay where they are:
+   it uses the room there is beside them. */
+.around {
+    margin: 0 -12px;
+}
+.around > * {
+    margin: 0 12px;
+}
+.around > .composer-frame {
+    margin: 0;
+    /* A text view keeps a pixel for its cursor. */
+    padding: 8px 11px 8px 12px;
     border-radius: 13px;
     background-color: var(--up2);
 }
-.editing {
-    margin: 2px 0 4px 0;
+.around > .message-text,
+.around > said {
+    margin: 0 10px;
+    padding: 0 2px;
+    border-radius: 3px;
+}
+/* It comes around them and goes again as `look::Eased` moves what's below. */
+@keyframes boxed {
+    from { background-color: transparent; }
+}
+@keyframes sinking {
+    from { transform: translateY(-12px); }
+}
+@keyframes unboxed {
+    from {
+        transform: translateY(12px);
+        background-color: var(--up2);
+        box-shadow: 0 0 0 10px var(--up2);
+    }
+}
+.boxed > .composer-frame {
+    animation: boxed 300ms cubic-bezier(0.15, 0.05, 0.3, 1);
+}
+.boxed textview {
+    animation: sinking 300ms cubic-bezier(0.15, 0.05, 0.3, 1);
+}
+.around > .unboxed {
+    animation: unboxed 300ms cubic-bezier(0.15, 0.05, 0.3, 1);
 }
 .picked {
     border-radius: 11px;

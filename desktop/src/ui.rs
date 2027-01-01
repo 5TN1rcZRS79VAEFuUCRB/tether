@@ -55,6 +55,7 @@ pub fn activate(application: &adw::Application, profile: Option<String>, backgro
     keep_focus_in_dialogs(&window);
     remember_size(&window, profile.as_deref());
     notice_what_is_under_the_pointer(&window);
+    look::glide_in(&window);
     begin(application, &window, profile, background);
     if !background {
         window.present();

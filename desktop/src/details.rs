@@ -16,7 +16,7 @@ use tether_core::{Conversation, ConversationKind, ConversationState, Person, Sha
 use crate::{
     actions::{MUTE_FOR, muted_note},
     conversation::ConversationView,
-    dialogs, people, pictures, rt, shared,
+    dialogs, look, people, pictures, rt, shared,
     ui::Ui,
     zoom::px,
 };
@@ -297,7 +297,7 @@ impl Details {
                 .vscrollbar_policy(gtk::PolicyType::Never)
                 .hscrollbar_policy(gtk::PolicyType::External)
                 .build();
-            sideways(&scroller);
+            look::Wheel::sideways(&scroller);
             let row = adw::PreferencesRow::builder().child(&scroller).activatable(false).focusable(false).build();
             things.add(&row);
         }
@@ -543,32 +543,6 @@ fn action_row(title: &str, icon: &str, action: &str, danger: bool) -> adw::Actio
         row.add_css_class("danger");
     }
     row
-}
-
-/// The mouse wheel moves a strip that only goes sideways.
-fn sideways(scroller: &gtk::ScrolledWindow) {
-    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
-    wheel.connect_scroll(clone!(
-        #[weak]
-        scroller,
-        #[upgrade_or]
-        glib::Propagation::Proceed,
-        move |wheel, _, down| {
-            if wheel.unit() != gdk::ScrollUnit::Wheel {
-                return glib::Propagation::Proceed;
-            }
-            let along = scroller.hadjustment();
-            let end = along.upper() - along.page_size();
-            // At its end the page around it scrolls.
-            if (down > 0.0 && along.value() >= end) || (down < 0.0 && along.value() <= 0.0) {
-                return glib::Propagation::Proceed;
-            }
-            along.set_value((along.value() + down * 80.0).clamp(0.0, end.max(0.0)));
-            glib::Propagation::Stop
-        }
-    ));
-    scroller.add_controller(wheel);
 }
 
 fn safety_numbers(ui: &Rc<Ui>, conversation_id: &str) -> gtk::Widget {

@@ -159,6 +159,9 @@ knots do, is a `Still`: painted once, and then moved by the graphics card. Clipp
 allows GTK's own way only where it's the very same path each time
 (`desktop/clippy.toml`).
 
+Nothing is to jump there. What gets higher or lower is an `Eased` (`eased.rs`),
+and the mouse wheel glides (`wheel.rs`).
+
 The icon is a letter t whose bar is a line tied round it with a clove hitch.
 `design/icons/mark.mjs` draws it, `draw.mjs` writes it for Linux together with
 the name on the first page, `ico.mjs` for Windows in all its sizes, and
