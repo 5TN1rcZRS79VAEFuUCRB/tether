@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
@@ -382,9 +383,17 @@ internal fun CallPictures(
     // Until there's something to see of the others, you see yourself.
     val waits = cameras.shapes.keys.none { it != you.id }
     val others = if (waits) emptyList() else mates.dropLast(1)
-    val sharer = others.indexOfFirst { it.tile != null && it.tile.identity == screen?.identity }.takeIf { it >= 0 }
-    val shared = screen?.takeIf { sharer != null }
-    val sharedShape = 1 / (videoShape(room, shared?.video) ?: (16 / 9f))
+    val shares = others.indexOfFirst { it.tile != null && it.tile.identity == screen?.identity }.takeIf { it >= 0 }
+    val coming = screen?.takeIf { shares != null }
+    // There's room for it once it's known how much it needs: then there's something to see of it as well.
+    val sharedShape = videoShape(room, coming?.video)
+    val late by produceState(false, coming?.key) {
+        value = false
+        delay(1500)
+        value = coming != null
+    }
+    val shared = coming?.takeIf { sharedShape != null || late || it.undecryptable }
+    val sharer = shares.takeIf { shared != null }
     Voices(stage, mates, loudness, stage::setLoud)
     // It's as it is, also where people read from right to left.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -400,7 +409,7 @@ internal fun CallPictures(
             )
             val people = CallPeople(
                 others.map { cameras.shapes[it.id]?.toDouble() }, cameras.shapes[you.id]?.toDouble(),
-                others.indexOfFirst { it.id == large }.takeIf { it >= 0 }?.toUInt(), sharer?.toUInt(), sharedShape.toDouble(), corner.right,
+                others.indexOfFirst { it.id == large }.takeIf { it >= 0 }?.toUInt(), sharer?.toUInt(), 1 / (sharedShape ?: (16 / 9f)).toDouble(), corner.right,
                 corner.low,
             )
             val places = remember(people, display) { callPanes(people, display) }
@@ -428,18 +437,22 @@ internal fun CallPictures(
                 act.onTap()
                 if (second) twice()
             }
+            val itself = places.beyond?.toInt() ?: all.lastIndex.takeIf { waits }
+            val framed = all.mapIndexed { at, mate -> Framed(mate, places.people[at], cameras.shapes[mate.id], at == itself, shows.last(mate.id)) }
+            val left = leaving(framed, { it.mate.id }, stage) { stage.pane(it) != null }
             Box(
                 Modifier.fillMaxSize().pointerInput(taps) {
                     awaitEachGesture { taps.down = awaitFirstDown(requireUnconsumed = false, PointerEventPass.Initial).uptimeMillis }
                 }.pointerInput(Unit) { detectTapGestures { act.onTap() } },
             ) {
-                val alone = places.beyond?.toInt() ?: all.lastIndex.takeIf { waits }
-                all.forEachIndexed { at, mate ->
+                (framed + left).forEachIndexed { at, (mate, place, shape, alone, last) ->
                     key(mate.id) {
-                        val place = places.people[at]
-                        val zoom = remember(at == alone) { Zoom() }
-                        if (at == alone) zoom.LetsGo(shows.goes) { stage.lies(mate.id, it) }
-                        val touch = if (mate.you) {
+                        val leaves = at >= all.size
+                        val zoom = remember(alone) { Zoom() }
+                        if (alone) zoom.LetsGo(shows.goes) { stage.lies(mate.id, it) }
+                        val touch = if (leaves) {
+                            Modifier
+                        } else if (mate.you) {
                             Modifier.yours(stage, mate.id, place.kind, corner, size, actions.onTap)
                         } else {
                             Modifier.theirs(stage, mate, place.kind, choice, aloud, actions) { on, all ->
@@ -449,10 +462,7 @@ internal fun CallPictures(
                                 }
                             }
                         }
-                        Picture(
-                            tether, room, stage, mate, place, cameras.shapes[mate.id], zoom.takeIf { at == alone }, touch, shows.taken(mate.id),
-                            shows.last(mate.id),
-                        ) {
+                        Picture(tether, room, stage, mate, place, shape, zoom.takeIf { alone }, touch, leaves, shows.taken(mate.id), last) {
                             if (mate.you) Box(Modifier.fillMaxSize().beside(stage)) {
                                 val turns = actions.onTurn.takeIf { mate.id in cameras.shapes }
                                 when (place.kind) {
@@ -468,31 +478,38 @@ internal fun CallPictures(
                         }
                     }
                 }
-                if (shared != null) {
-                    val kind = places.screen?.kind ?: PaneKind.FILLING
-                    Shared(room, stage, shared, kind, sharedShape, above, below, quiet, shows.taken(SCREEN), actions) {
-                        tapped(SCREEN) { actions.onLarge(shared) }
+                lasting(coming?.let { Triple(it, places.screen?.kind ?: PaneKind.FILLING, sharedShape) })?.let { (tile, kind, shape) ->
+                    if (coming != null || stage.pane(SCREEN) != null) {
+                        Shared(room, stage, tile, kind, shape, above, below, quiet, shared != null, late, shows.taken(SCREEN), actions) {
+                            tapped(SCREEN) { actions.onLarge(tile) }
+                        }
                     }
                 }
                 val brush = remember(stage) { StageBrush(stage) }
                 Box(Modifier.zIndex(2f).fillMaxSize().drawBehind { stage.picture; inDp { brush.between(this, Shade.ground) } })
                 Shades(!quiet, above, below, Modifier.zIndex(3f).beside(stage))
                 Box(Modifier.zIndex(6f).fillMaxSize().drawBehind { stage.picture; inDp { brush.small(this, Shade.ground) } })
-                others.forEachIndexed { at, mate ->
+                (framed + left).forEachIndexed { at, (mate, place) ->
                     key(mate.id) {
-                        val place = places.people[at]
-                        val enlarge = { actions.onLarge(mate.tile.takeIf { place.kind != PaneKind.WHOLE }) }.takeIf { choice }
-                        val sounds = if (quiet || place.buried(size, display)) emptyList() else mate.tile?.let(actions.sounds).orEmpty()
-                        Name(stage, mate, place, quiet, nameless && !choice, corner, size, display, enlarge, sounds.isNotEmpty())
-                        TheirVolume(stage, mate.id, place.kind, sounds, corner, size, display, actions.onVolume)
+                        // Each kind has a place of its own for names: they fade from one to the other.
+                        for (kind in listOf(PaneKind.WHOLE, PaneKind.FILLING, PaneKind.ROUND)) key(kind) {
+                            val pane = place.takeIf { at < all.size && it.kind == kind && (!mate.you || kind == PaneKind.FILLING && !waits) }
+                            val enlarge = { actions.onLarge(mate.tile.takeIf { kind != PaneKind.WHOLE }) }.takeIf { pane != null && !mate.you && choice }
+                            val sounds = if (pane == null || mate.you || quiet || pane.buried(size, display)) emptyList()
+                            else mate.tile?.let(actions.sounds).orEmpty()
+                            Name(stage, mate, kind, pane, quiet, nameless && !choice && !mate.you, corner, size, display, enlarge, sounds.isNotEmpty())
+                            TheirVolume(stage, mate.id, kind, sounds, corner, size, display, actions.onVolume)
+                        }
                     }
                 }
-                val yours = places.people.last()
-                if (!waits && yours.kind == PaneKind.FILLING) Name(stage, you, yours, quiet, nameless = false, corner, size, display, null)
-                if (waits) {
-                    val called = mates.first()
-                    Waiting(tether, called, rings, shows.taken(called.id), Modifier.align(Alignment.TopCenter).padding(top = above).beside(stage)) { face ->
-                        val at = shows.takeIf { !it.goes }?.onPage(face) ?: return@Waiting
+                val called = lasting(mates.first().takeIf { waits })
+                AnimatedVisibility(
+                    waits, Modifier.zIndex(7f).align(Alignment.TopCenter).padding(top = above).beside(stage), enter = fadeIn(tween(250)),
+                    exit = fadeOut(tween(150)),
+                ) {
+                    // Once there's a picture of them, that has gone on from their face.
+                    if (called != null) Waiting(tether, called, rings, !waits || shows.taken(called.id)) { face ->
+                        val at = shows.takeIf { waits && !it.goes }?.onPage(face) ?: return@Waiting
                         val across = face.size.width / density.density
                         page.called = called.id to Spot(Rect(at / density.density, Size(across, across)), 86f, 3.5f, 1f, corner(across))
                     }
@@ -502,16 +519,29 @@ internal fun CallPictures(
     }
 }
 
+/** Somebody among the pictures. */
+private data class Framed(
+    val mate: CallMate,
+    val place: CallPane,
+    /** How high what their camera sees is for its width. None: there's only their face. */
+    val shape: Float?,
+    /** There's nobody else to see: it can be zoomed into. */
+    val alone: Boolean,
+    val last: Last?,
+)
+
 /** The shared screen's id among everybody's. */
 internal const val SCREEN = "/shared"
 
-/** Something on the pictures or beside them: when those have just come from elsewhere, it comes after them. */
-private fun Modifier.beside(stage: Stage) = graphicsLayer { alpha = stage.beside }
+/** Something on the pictures or beside them: when those have just come from elsewhere, it comes after them. With [id], it comes and goes with that one. */
+private fun Modifier.beside(stage: Stage, id: String? = null) = graphicsLayer {
+    alpha = stage.beside * if (id == null) 1f else stage.pane(id)?.there ?: 0f
+}
 
-/** How far each is in front of the others. The line runs between the first two and the rest. */
-private fun depth(kind: PaneKind, yours: Boolean) = when (kind) {
-    PaneKind.WHOLE -> 0f
-    PaneKind.FILLING -> 1f
+/** How far each is in front of the others. The line runs between the first two and the rest. Over whoever [leaves], the others spread out. */
+private fun depth(kind: PaneKind, yours: Boolean = false, leaves: Boolean = false) = when (kind) {
+    PaneKind.WHOLE -> if (leaves) -1f else 0f
+    PaneKind.FILLING -> if (leaves) -1f else 1f
     else -> if (yours) 5f else 4f
 }
 
@@ -527,16 +557,21 @@ private fun Stage.whoIsSmall() = panes.mapNotNull {
     }
 }
 
-/** Where it is on the stage just now. */
-private fun Modifier.follows(stage: Stage, id: String) = layout { measurable, room ->
-    val place = stage.pane(id)?.place ?: Rect.Zero
-    // From one edge to the other, so that nothing is missing at the side of the display.
-    val left = (place.left * density).roundToInt()
-    val top = (place.top * density).roundToInt()
-    val wide = (place.right * density).roundToInt() - left
-    val high = (place.bottom * density).roundToInt() - top
-    val picture = measurable.measure(Constraints.fixed(max(wide, 1), max(high, 1)))
-    layout(room.maxWidth, room.maxHeight) { picture.place(left, top) }
+/** Where it is on the stage just now; and as much of it to be [seen] as there is, unless it's [taken]. */
+private fun Modifier.follows(stage: Stage, id: String, kind: PaneKind, taken: Boolean, seen: () -> Float = { 1f }): Modifier {
+    // What fades is cut off at its edges: there has to be room for the shadow of a small one.
+    val out = if (kind == PaneKind.SMALL || kind == PaneKind.ROUND) 16.dp else 0.dp
+    return layout { measurable, room ->
+        val place = stage.pane(id)?.place ?: Rect.Zero
+        val more = out.roundToPx()
+        // From one edge to the other, so that nothing is missing at the side of the display.
+        val left = (place.left * density).roundToInt()
+        val top = (place.top * density).roundToInt()
+        val wide = (place.right * density).roundToInt() - left
+        val high = (place.bottom * density).roundToInt() - top
+        val picture = measurable.measure(Constraints.fixed(max(wide, 1) + 2 * more, max(high, 1) + 2 * more))
+        layout(room.maxWidth, room.maxHeight) { picture.place(left - more, top - more, if (out == 0.dp && stage.pane(id)?.shrinks == true) -0.5f else 0f) }
+    }.graphicsLayer { alpha = if (taken) 0f else (stage.pane(id)?.there ?: 0f) * seen() }.padding(out)
 }
 
 /** The longest a video is on either side, in pixels: phones and webcams send nothing larger, and more is only work. */
@@ -595,6 +630,8 @@ private fun Picture(
     shape: Float?,
     zoom: Zoom?,
     modifier: Modifier,
+    /** They aren't in the call any more. */
+    leaves: Boolean,
     /** They're shown in another way already. */
     taken: Boolean,
     last: Last?,
@@ -611,11 +648,13 @@ private fun Picture(
         value = false
     }
     Box(
-        Modifier.zIndex(depth(place.kind, mate.you)).follows(stage, mate.id)
-            .graphicsLayer { alpha = if (taken) 0f else stage.pane(mate.id)?.there ?: 0f }.then(modifier).semantics(mergeDescendants = true) {
-                contentDescription = mate.name
-                stateDescription = mate.state
-            },
+        Modifier.zIndex(depth(place.kind, mate.you, leaves)).follows(stage, mate.id, place.kind, taken).then(modifier).then(
+                if (leaves) Modifier.clearAndSetSemantics {}
+                else Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = mate.name
+                    stateDescription = mate.state
+                },
+            ),
     ) {
         Box(Modifier.fillMaxSize().shines(stage, mate.id).edged(stage, mate.id)) {
             if (room != null && video != null && shape != null) {
@@ -800,7 +839,9 @@ internal fun BoxScope.YourSigns(small: CallMate?, quiet: Boolean, onTurn: (() ->
 private fun Name(
     stage: Stage,
     mate: CallMate,
-    pane: CallPane,
+    kind: PaneKind,
+    /** Where they belong. None: they've left, or are shown as another kind. */
+    now: CallPane?,
     quiet: Boolean,
     nameless: Boolean,
     corner: Corner,
@@ -808,21 +849,17 @@ private fun Name(
     display: CallDisplay,
     onLarge: (() -> Unit)?,
     /** If they have the whole display, that's beside it. */
-    volume: Boolean = false,
+    volume: Boolean,
 ) {
-    val kind = pane.kind
     val round = kind == PaneKind.ROUND
-    val room = pane.width.toFloat()
-    if (kind == PaneKind.SMALL || round && room < 38) return
+    val there = now?.takeIf { !round || it.width >= 38 }
+    val room = (lasting(there) ?: return).width.toFloat()
     val tiny = round || room < 100
     val names = !quiet && !nameless
     val sign = if (mate.deafened) Sign.HeadphoneOff else if (mate.muted) Sign.MicOff else null
-    val shown = (names || sign != null || mate.said != null) && !pane.buried(size, display)
-    val now = NameWords(names, names && mate.sharing && !tiny, sign, mate.said, names && onLarge != null && !tiny)
+    val shown = there != null && (names || sign != null || mate.said != null) && !there.buried(size, display)
     // It goes as it was.
-    val last = remember { arrayOf(now) }
-    if (shown) last[0] = now
-    val words = last[0]
+    val words = lasting(NameWords(names, names && mate.sharing && !tiny, sign, mate.said, names && onLarge != null && !tiny).takeIf { shown }) ?: return
     val low by animateFloatAsState(
         size.height - display.foot.toFloat() + 2, if (Looks.still) snap() else spring(stiffness = 300f), label = "low",
     )
@@ -831,7 +868,7 @@ private fun Name(
     val out = if (tiny) 0f else 8f
     val edge = if (tiny) 5f else 10f
     AnimatedVisibility(
-        shown,
+        comes(shown),
         Modifier.zIndex(7f).layout { measurable, all ->
             val most = 2 * out + if (round) room + 17 else if (kind == PaneKind.WHOLE) size.width * 0.6f else room - 2 * edge
             val name = measurable.measure(Constraints(maxWidth = max((most * density).roundToInt(), 1)))
@@ -857,7 +894,7 @@ private fun Name(
                 }
                 name.place(((at.x - out) * density).roundToInt(), ((at.y - out) * density).roundToInt())
             }
-        }.beside(stage).clearAndSetSemantics {},
+        }.beside(stage, mate.id).clearAndSetSemantics {},
         enter = fadeIn(tween(250)), exit = fadeOut(tween(250)),
     ) {
         Row(
@@ -918,6 +955,10 @@ internal fun buttonsAt(place: Rect, size: Size, head: Float, low: Float, small: 
     return listOf(beside, above).firstOrNull { it.x >= place.left + edge && it.y >= max(place.top, head) && near(it).isEmpty() } ?: corner
 }
 
+/** Whether it's [there]. It fades in as well when that's so from the beginning. */
+@Composable
+private fun comes(there: Boolean) = remember { MutableTransitionState(false) }.apply { targetState = there }
+
 /** How loud somebody is, on their picture. A finger that stays there does the same, but nobody knows. */
 @Composable
 private fun TheirVolume(
@@ -926,11 +967,10 @@ private fun TheirVolume(
 ) {
     if (kind != PaneKind.FILLING && kind != PaneKind.WHOLE) return
     // It goes as it was.
-    val last = remember { arrayOf(sounds) }
-    if (sounds.isNotEmpty()) last[0] = sounds
+    val last = lasting(sounds.ifEmpty { null }) ?: return
     val room = (TOUCH - VOLUME) / 2
     AnimatedVisibility(
-        sounds.isNotEmpty(),
+        comes(sounds.isNotEmpty()),
         Modifier.zIndex(7f).layout { measurable, all ->
             val button = measurable.measure(Constraints())
             layout(all.maxWidth, all.maxHeight) {
@@ -945,9 +985,9 @@ private fun TheirVolume(
                 button.place((at.x * density).roundToInt(), (at.y * density).roundToInt())
             }
             // Whoever has it read out does that with the picture.
-        }.beside(stage).clearAndSetSemantics {},
+        }.beside(stage, id).clearAndSetSemantics {},
         enter = fadeIn(tween(200)), exit = fadeOut(tween(200)),
-    ) { VolumeButton(last[0], onVolume, VOLUME.dp, room.dp) }
+    ) { VolumeButton(last, onVolume, VOLUME.dp, room.dp) }
 }
 
 /** What's beside somebody's name, or without it once everything else is gone. */
@@ -959,7 +999,14 @@ private val tinyName = look(12.0, FontWeight.SemiBold)
 /** What somebody shares, among everybody's pictures; or small, beside somebody large. */
 @Composable
 private fun Shared(
-    room: Room?, stage: Stage, tile: Tile, kind: PaneKind, shape: Float, above: Dp, below: Dp, quiet: Boolean,
+    room: Room?, stage: Stage, tile: Tile, kind: PaneKind,
+    /** Its width over its height, once that's known. */
+    shape: Float?,
+    above: Dp, below: Dp, quiet: Boolean,
+    /** It's among them. Otherwise it's about to be, or isn't shared any more. */
+    there: Boolean,
+    /** There should have been a picture of it by now. */
+    late: Boolean,
     /** It's shown in another way already. */
     taken: Boolean,
     actions: PictureActions, onTap: () -> Unit,
@@ -969,6 +1016,9 @@ private fun Shared(
     val video = tile.video
     val sounds = actions.sounds(tile)
     var come by remember(video) { mutableStateOf(video != null && Shown.has(video)) }
+    // Until then it would only be black.
+    val dark = late || tile.undecryptable
+    val seen by animateFloatAsState(if (come || dark) 1f else 0f, tween(250), label = "seen")
     var at by remember { mutableStateOf(Offset.Zero) }
     val volume = {
         val place = (stage.pane(SCREEN)?.place ?: Rect.Zero).let { Rect(it.topLeft * density, it.size * density) }
@@ -976,28 +1026,32 @@ private fun Shared(
         val here = if (small) place else Rect(place.topLeft + at, 20 * density)
         actions.onVolume(sounds.first()) { here }
     }
-    Box(
-        Modifier.zIndex(if (small) 4f else 1f).follows(stage, SCREEN).graphicsLayer { alpha = if (taken) 0f else stage.pane(SCREEN)?.there ?: 0f }
-            .pointerInput(Unit) {
-                awaitEachGesture { at = awaitFirstDown(requireUnconsumed = false, PointerEventPass.Initial).position }
-            }.combinedClickable(
-                null, Focused, role = Role.Button, onClickLabel = if (small) "show everybody" else "show it on the whole display",
-                onLongClickLabel = "change the volume", onLongClick = volume.takeIf { sounds.isNotEmpty() },
-            ) { if (small) actions.onLarge(null) else onTap() }.semantics(mergeDescendants = true) { contentDescription = tile.name },
-    ) {
+    val touch = if (!there) {
+        Modifier.clearAndSetSemantics {}
+    } else {
+        Modifier.pointerInput(Unit) {
+            awaitEachGesture { at = awaitFirstDown(requireUnconsumed = false, PointerEventPass.Initial).position }
+        }.combinedClickable(
+            null, Focused, role = Role.Button, onClickLabel = if (small) "show everybody" else "show it on the whole display",
+            onLongClickLabel = "change the volume", onLongClick = volume.takeIf { sounds.isNotEmpty() },
+        ) { if (small) actions.onLarge(null) else onTap() }.semantics(mergeDescendants = true) { contentDescription = tile.name }
+    }
+    Box(Modifier.zIndex(depth(kind, leaves = !there)).follows(stage, SCREEN, kind, taken) { seen }.then(touch)) {
         Box(Modifier.fillMaxSize().edged(stage, SCREEN).background(Color.Black)) {
             if (room != null && video != null && !tile.undecryptable) {
+                val whole = shape ?: 1f
                 VideoView(
-                    room, video, false, fit = false, Modifier.covers(stage, SCREEN, 1 / shape), 1 / shape,
-                    zoom = { stage.enlarged(SCREEN, 1 / shape, density) }, seen = { stage.window(SCREEN, density) }, onCome = { come = true },
+                    room, video, false, fit = false, Modifier.covers(stage, SCREEN, whole), shape, rare = true,
+                    zoom = { stage.enlarged(SCREEN, whole, density) }, seen = { stage.window(SCREEN, density) }, onCome = { come = true },
                 )
             }
-            AnimatedVisibility(!come, enter = EnterTransition.None, exit = fadeOut(tween(200))) { Box(Modifier.fillMaxSize().background(Color.Black)) }
+            AnimatedVisibility(dark && !come, enter = EnterTransition.None, exit = fadeOut(tween(200))) {
+                Box(Modifier.fillMaxSize().background(Color.Black))
+            }
         }
     }
-    if (small) return
     AnimatedVisibility(
-        !quiet,
+        comes(there && !quiet && !small),
         Modifier.zIndex(7f).layout { measurable, all ->
             val buttons = measurable.measure(all.copy(minWidth = 0, minHeight = 0))
             layout(all.maxWidth, all.maxHeight) {
@@ -1007,7 +1061,7 @@ private fun Shared(
                 )
                 buttons.place((at.x * density).roundToInt(), (at.y * density).roundToInt())
             }
-        }.beside(stage),
+        }.beside(stage, SCREEN),
         enter = fadeIn(tween(200)), exit = fadeOut(tween(200)),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1043,7 +1097,6 @@ private fun Waiting(
     tether: Tether, mate: CallMate, rings: Boolean,
     /** They're shown in another way already. */
     taken: Boolean,
-    modifier: Modifier,
     /** Their face is there. */
     onPlaced: (LayoutCoordinates) -> Unit,
 ) {
@@ -1066,7 +1119,7 @@ private fun Waiting(
         }
     }
     Column(
-        modifier.zIndex(7f).fillMaxWidth().padding(horizontal = 28.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(4.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 28.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(4.dp),
         Alignment.CenterHorizontally,
     ) {
         Box(

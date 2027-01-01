@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -38,6 +39,11 @@ internal class Springs(count: Int) {
         speed[which] = 0f
     }
 
+    /** It's that much further on, and goes on as fast as it did. */
+    fun shift(which: Int, by: Float) {
+        at[which] += by
+    }
+
     /** It goes that fast now. */
     fun push(which: Int, speed: Float) {
         this.speed[which] = speed
@@ -62,7 +68,7 @@ internal class Springs(count: Int) {
     }
 }
 
-/** What only comes once everybody is nearly where they belong. */
+/** What only comes once everybody is nearly where they belong, and goes quickly. */
 internal class Later {
     private var since = WAITS + COMES
 
@@ -70,11 +76,23 @@ internal class Later {
     var come by mutableFloatStateOf(1f)
         private set
 
+    /** It isn't wanted any more. */
+    var ends = false
+        private set
+    val over get() = ends && come == 0f
+
     fun again() = go(0f)
     fun atOnce() = go(WAITS + COMES)
+    fun end() {
+        ends = true
+    }
 
-    /** `passed` seconds later. Whether there's more to come. */
+    /** `passed` seconds later. Whether there's more to come, or to go. */
     fun step(passed: Float): Boolean {
+        if (ends) {
+            come = max(come - passed / GOES, 0f)
+            return come > 0
+        }
         if (since < WAITS + COMES) go(min(since + passed, WAITS + COMES))
         return since < WAITS + COMES
     }
@@ -85,8 +103,9 @@ internal class Later {
     }
 
     private companion object {
-        /** Seconds until it comes, and how long that takes. */
+        /** Seconds until it comes, and how long that takes; and to go. */
         const val WAITS = 0.16f
         const val COMES = 0.26f
+        const val GOES = 0.12f
     }
 }

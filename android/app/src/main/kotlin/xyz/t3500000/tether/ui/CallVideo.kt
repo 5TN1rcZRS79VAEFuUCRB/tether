@@ -7,10 +7,10 @@ import android.app.RemoteAction
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.graphics.SurfaceTexture
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.util.Rational
-import android.view.View
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.Animatable
@@ -82,6 +82,7 @@ import io.livekit.android.room.track.VideoTrack
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import livekit.org.webrtc.RendererCommon
+import livekit.org.webrtc.VideoFrame
 import livekit.org.webrtc.VideoSink
 import xyz.t3500000.tether.R
 import xyz.t3500000.tether.Tether
@@ -117,7 +118,7 @@ internal fun TileView(
     Box(modifier.semantics { contentDescription = tile.name }, Alignment.Center) {
         val video = tile.video
         if (video != null && !tile.undecryptable) {
-            VideoView(room, video, tile.mirrored, fit, Modifier.fillMaxSize(), zoom = zoom, onCome = onCome)
+            VideoView(room, video, tile.mirrored, fit, Modifier.fillMaxSize(), rare = tile.screen, zoom = zoom, onCome = onCome)
         } else if (!tile.screen || tile.undecryptable) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Avatar(tile.name, face, rememberPicture(tether, tile.userId))
@@ -136,20 +137,23 @@ internal fun VideoView(
     fit: Boolean,
     modifier: Modifier = Modifier,
     shape: Float? = videoShape(room, track),
+    /** A screen that doesn't change comes once a second. */
+    rare: Boolean = false,
     zoom: () -> Float = { 1f },
     /** Where in Tether's window it's to be seen, if it goes on beyond that. */
     seen: (() -> IntRect?)? = null,
     /** Its first picture is there. */
     onCome: () -> Unit = {},
 ) {
-    var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
+    var renderer by remember { mutableStateOf<VideoScreen?>(null) }
     // It's black until the next picture comes: so here's the last one from where it was shown till now.
     var before by remember(track) { mutableStateOf<Shown.Before?>(Shown.Before(Shown.picture(track))) }
     // Shared screens are shown whole, so the view takes the video's shape.
     val filled = if (fit && shape != null) Modifier.aspectRatio(shape) else Modifier.fillMaxSize()
     Box(modifier, contentAlignment = Alignment.Center) {
-        AndroidView(
-            factory = { context -> TextureViewRenderer(context).also { room.initVideoRenderer(it); renderer = it } },
+        // Laid out for another shape, the first one would be stretched until the next.
+        if (shape != null || !rare) AndroidView(
+            factory = { context -> VideoScreen(context).also { room.initVideoRenderer(it); renderer = it } },
             update = { view ->
                 view.setMirror(mirror)
                 view.setScalingType(
@@ -169,11 +173,21 @@ internal fun VideoView(
             }
         }
     }
+    val early = remember(track) { Early().takeIf { rare } }
+    if (early != null) {
+        DisposableEffect(track) {
+            track.addRenderer(early)
+            onDispose {
+                track.removeRenderer(early)
+                early.goesTo(null)
+            }
+        }
+    }
     val view = renderer ?: return
     val known by rememberUpdatedState(shape)
     val come by rememberUpdatedState(onCome)
     val place by rememberUpdatedState(seen)
-    val side by rememberUpdatedState { (shorterSide(view, shape, fit) * zoom()).roundToInt() }
+    val side by rememberUpdatedState { (shorterSide(IntSize(view.width, view.height), shape, fit) * zoom()).roundToInt() }
     DisposableEffect(track, view) {
         // Told once, on a thread of its own; a moment later it's on the display.
         val there = {
@@ -181,6 +195,10 @@ internal fun VideoView(
             come()
         }
         view.addFrameListener({ view.postDelayed(there, 50) }, 0f)
+        view.onReady = {
+            early?.let(track::removeRenderer)
+            early?.goesTo(view)
+        }
         track.addRenderer(view)
         val gone = Shown.add(track, view, { known }, { before }, seen?.let { { place?.invoke() } }) { side() }
         onDispose {
@@ -192,6 +210,54 @@ internal fun VideoView(
     LifecycleResumeEffect(view) {
         Shown.changed()
         onPauseOrDispose {}
+    }
+}
+
+/** It says when it can draw: whatever has come before that is lost. */
+private class VideoScreen(context: Context) : TextureViewRenderer(context) {
+    private var ready = false
+
+    var onReady = {}
+        set(value) {
+            field = value
+            if (ready) value()
+        }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, i: Int, i1: Int) {
+        super.onSurfaceTextureAvailable(surface, i, i1)
+        ready = true
+        onReady()
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        ready = false
+        return super.onSurfaceTextureDestroyed(surface)
+    }
+}
+
+/** Keeps the last picture of a video until there's something to draw it on. */
+private class Early : VideoSink {
+    private var last: VideoFrame? = null
+    private var over = false
+
+    @Synchronized
+    override fun onFrame(frame: VideoFrame) {
+        if (over) return
+        // A copy: as long as somebody has one of its own, the decoder may have to wait.
+        val copy = VideoFrame(frame.buffer.toI420() ?: return, frame.rotation, frame.timestampNs)
+        last?.release()
+        last = copy
+    }
+
+    /** From now on [view] gets them by itself. */
+    @Synchronized
+    fun goesTo(view: VideoSink?) {
+        over = true
+        last?.let {
+            view?.onFrame(it)
+            it.release()
+        }
+        last = null
     }
 }
 
@@ -230,17 +296,17 @@ internal fun partOf(seen: Float, shape: Float?, view: Size, fit: Boolean): Size 
 }
 
 /** How long the shorter side of a picture of this shape is in there, with what's cut off. */
-private fun shorterSide(view: View, shape: Float?, fit: Boolean): Float {
-    val (width, height) = view.width.toFloat() to view.height.toFloat()
+private fun shorterSide(room: IntSize, shape: Float?, fit: Boolean): Float {
+    val (width, height) = room.width.toFloat() to room.height.toFloat()
     if (shape == null || width == 0f || height == 0f) return minOf(width, height)
     val asWide = (shape >= width / height) == fit
     return if (asWide) minOf(width, width / shape) else minOf(height * shape, height)
 }
 
-/** The video's width over its height, once that's known. */
+/** The video's width over its height, once that's known: what's said of it before its first picture may be wrong. */
 @Composable
 internal fun videoShape(room: Room?, track: VideoTrack?): Float? {
-    var aspect by remember(track) { mutableStateOf(track?.let { Shown.shape(it) ?: room?.shapeOf(it) }) }
+    var aspect by remember(track) { mutableStateOf(track?.let(Shown::shape)) }
     if (track != null) {
         DisposableEffect(track) {
             val sink = VideoSink { frame ->
@@ -252,8 +318,9 @@ internal fun videoShape(room: Room?, track: VideoTrack?): Float? {
         }
         // Only once that's known there's room for it somewhere.
         if (aspect == null) {
+            val window = LocalWindowInfo.current.containerSize
             LifecycleStartEffect(track) {
-                Shown.awaited += track
+                Shown.awaited += track to shorterSide(window, room?.shapeOf(track), fit = true).roundToInt()
                 onStopOrDispose { Shown.awaited -= track }
             }
         }

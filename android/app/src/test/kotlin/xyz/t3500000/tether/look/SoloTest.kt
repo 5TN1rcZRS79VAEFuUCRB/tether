@@ -72,6 +72,39 @@ class SoloTest {
         assertEquals(home, solo.place)
     }
 
+    /** Whose it is stands there already. */
+    @Test
+    fun whatIsUnderItDoesNotJumpBeforeItsFirstPicture() {
+        val solo = Solo()
+        solo.at(seen = false)
+        assertEquals(0f, solo.below)
+        // Now its shape is known: it needs more room.
+        val higher = Rect(80f, 60f, 320f, 660f)
+        solo.at(higher, seen = false)
+        assertEquals(higher, solo.place)
+        assertEquals(516f - 660f, solo.below)
+        solo.run(0.1)
+        val now = solo.below
+        assertTrue("$now", now in -140f..-20f)
+        assertEquals("it isn't to be seen on its way", higher, solo.place)
+        // It fades in where it is, and meanwhile that goes on.
+        solo.at(higher)
+        assertEquals(now, solo.below)
+        solo.run(0.1)
+        assertTrue("${solo.below}", solo.below > now)
+        // With another shape again they go together.
+        val lower = home.translate(0f, -20f)
+        val before = higher.bottom + solo.below
+        solo.at(lower)
+        assertEquals(before, lower.bottom + solo.below, 0.01f)
+        assertFalse(solo.run(3.0))
+        assertEquals(0f, solo.below)
+        // Turned, all of it is there at once.
+        solo.at(higher, seen = false)
+        solo.at(Rect(200f, 40f, 680f, 310f), wide = 860f, seen = false)
+        assertEquals(0f, solo.below)
+    }
+
     @Test
     fun onTheSamePageItGlides() {
         val solo = Solo()

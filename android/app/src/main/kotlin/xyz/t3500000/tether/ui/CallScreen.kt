@@ -253,17 +253,13 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
     val others = tiles.filter { !it.local }
     val screen = others.firstOrNull { it.screen }
     val mates = matesOf(call, calls)
-    val now = rememberCameras(call, page, mates, lost = status != null && others.isNotEmpty())
-    val pictures = now.pictures
-    // They go as they were.
-    val last = remember(call) { arrayOf(now) }
-    if (pictures) last[0] = now
-    val cameras = last[0]
+    val cameras = rememberCameras(call, page, mates, lost = status != null && others.isNotEmpty())
+    val pictures = cameras.pictures
 
     // Whose picture is large, or whose screen has the whole display, turned to suit it.
     val fullKey by call.full.collectAsStateWithLifecycle()
     val full = others.firstOrNull { it.key == fullKey && it.screen }?.takeIf { room != null }
-    val large = mates.firstOrNull { it.tile?.key == fullKey && !it.you && it.id in now.shapes }
+    val large = mates.firstOrNull { it.tile?.key == fullKey && !it.you && it.id in cameras.shapes }
     val fullShape = videoShape(room, full?.video)
     // Whoever it was left, turned their camera off, or stopped sharing.
     val gone = fullKey != null && full == null && large == null
@@ -339,13 +335,13 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                 }
             }
         }
-        val yours = now.shapes[mates.last().id]
+        val yours = cameras.shapes[mates.last().id]
         Around(
             // A shared screen on the whole display has its own ones.
             quiet || full != null,
             head = {
                 // While there's nothing to see of anybody else, their name is with their face.
-                val waits = pictures && now.shapes.keys.none { it != mates.last().id }
+                val waits = pictures && cameras.shapes.keys.none { it != mates.last().id }
                 // Under a shared screen there's no room for it on your own picture.
                 val turns = turn.takeIf { !pictures && screen != null && yours != null }
                 Head(call, onHide, onMessage, over = pictures, titled = !waits, turns, belling, { belling = true }.takeIf { !rows && away.isNotEmpty() })
@@ -373,14 +369,23 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
             val you = mates.last().id
             val others = when {
                 way == Way.FULL || way == Way.STRIP && sideways() -> setOf(SCREEN)
-                way == Way.PICTURES && now.shapes.keys.none { it != you } -> setOf(you)
+                way == Way.PICTURES && cameras.shapes.keys.none { it != you } -> setOf(you)
                 else -> (mates.map { it.id } + listOfNotNull(SCREEN.takeIf { screen != null })).toSet()
             }
-            val order = remember { intArrayOf(0) }
-            // They go on from where they were. Everything else goes, over them.
+            val order = remember { intArrayOf(0, 0) }
+            val low = sideways()
+            // They go on from where they were. Everything else goes, over them: but what was large and isn't there any more, behind them.
             AnimatedContent(
                 way, Modifier.fillMaxSize().onPlaced { page.all = it },
-                { ContentTransform(EnterTransition.None, fadeOut(tween(150)), targetContentZIndex = (--order[0]).toFloat(), sizeTransform = null) },
+                {
+                    val behind = when (initialState) {
+                        Way.PICTURES -> page.stage.panes.any { it.large && it.id !in others }
+                        Way.STRIP -> SCREEN !in others && !low
+                        else -> false
+                    }
+                    val at = if (behind) ++order[1] else --order[0]
+                    ContentTransform(EnterTransition.None, fadeOut(tween(150)), targetContentZIndex = at.toFloat(), sizeTransform = null)
+                },
                 label = "way",
             ) { shown ->
                 val shows = Shows(page, shown, goes = transition.targetState == EnterExitState.PostExit, others)
@@ -391,20 +396,19 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                     return@AnimatedContent
                 }
                 // What goes stays as it was.
-                val last = remember { arrayOf(Free(above, below, quiet)) }
-                if (!shows.goes) last[0] = Free(above, below, quiet)
-                val (above, below, quiet) = last[0]
-                val shared = remember { arrayOf<Tile?>(null) }
-                (if (shown == Way.FULL) full else screen)?.let { shared[0] = it }
+                val scene = Scene(above, below, quiet, mates, cameras, large?.id, if (shown == Way.FULL) full else screen)
+                val last = remember { arrayOf(scene) }
+                if (!shows.goes) last[0] = scene
+                val (above, below, quiet, mates, cameras, large, shared) = last[0]
                 when (shown) {
-                    Way.FULL -> shared[0]?.takeIf { room != null }?.let { tile ->
+                    Way.FULL -> shared?.takeIf { room != null }?.let { tile ->
                         FullDisplay(tether, call, room!!, page, shows, tile, sounds(tile), !quiet, { controls = !controls }, volume, { buttons(false) }) { show(null) }
                     }
                     Way.PICTURES -> {
                         val edge = edges().asPaddingValues().calculateBottomPadding()
                         UpTo(1.35f) {
                             CallPictures(
-                                tether, room, page, shows, mates, cameras, large?.id, screen, above + if (quiet) 4.dp else 6.dp,
+                                tether, room, page, shows, mates, cameras, large, shared, above + if (quiet) 4.dp else 6.dp,
                                 if (quiet) (edge - 8.dp).coerceAtLeast(12.dp) else below + 6.dp, quiet, nameless = call.dm, rings = waited != null, call::loudness,
                                 PictureActions({ controls = !controls }, show, sounds, volume, turn),
                             )
@@ -418,13 +422,13 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                             val rest = Modifier.weight(1f).fillMaxWidth()
                             val everybody: @Composable (Modifier, Boolean) -> Unit = { modifier, low ->
                                 CallLine(
-                                    tether, if (low) page.strip else page.line, mates, modifier, room, yours, low, rings = waited,
-                                    loudness = call::loudness, onVolume = volume, onTurn = turn, shows = shows,
+                                    tether, if (low) page.strip else page.line, mates, modifier, room, cameras.shapes[mates.last().id], low,
+                                    rings = waited, loudness = call::loudness, onVolume = volume, onTurn = turn, shows = shows,
                                 )
                             }
                             if (shown == Way.STRIP) {
                                 // It gets the room. On a phone held sideways there's none left for anything else.
-                                shared[0]?.takeIf { room != null }?.let { tile ->
+                                shared?.takeIf { room != null }?.let { tile ->
                                     val owner = tiles.firstOrNull { it.key == tile.identity }?.name ?: tile.name
                                     SharedScreen(tether, room!!, page, shows, tile, owner, sounds(tile), rest, volume) { show(tile) }
                                 }
@@ -448,8 +452,19 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
     }
 }
 
-/** How much is free for everybody, from the upper edge of the display and from the lower one; and whether it's all theirs. */
-private data class Free(val above: Dp, val below: Dp, val quiet: Boolean)
+/** What there's to show of a call. */
+private data class Scene(
+    /** How much is free for it, from the upper edge of the display and from the lower one; and whether that's all there is. */
+    val above: Dp,
+    val below: Dp,
+    val quiet: Boolean,
+    val mates: List<CallMate>,
+    val cameras: Cameras,
+    /** Whose picture has the display, by their id. */
+    val large: String?,
+    /** What somebody shares. */
+    val screen: Tile?,
+)
 
 /**
  * The head, the notes and the buttons, and everybody behind them, who are

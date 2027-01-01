@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -92,17 +93,231 @@ class StageTest {
         assertEquals(0f, stage.pane("robin")!!.there)
         assertAt(Rect(0f, 0f, 400f, 800f), stage.at("bob"))
         assertEquals(1f, stage.pane("bob")!!.there)
+        assertTrue("they still cover who comes", stage.pane("bob")!!.shrinks)
+        assertFalse(stage.pane("robin")!!.shrinks)
 
         assertTrue(stage.run(0.1))
         assertTrue("${stage.pane("robin")!!.there}", stage.pane("robin")!!.there in 0.3f..0.5f)
         assertTrue("${stage.at("bob")}", stage.at("bob").height in 420f..780f)
         assertFalse("it never stops", stage.run(2.0))
         assertAt(Rect(0f, 0f, 400f, 396f), stage.at("bob"))
+        assertFalse(stage.pane("bob")!!.shrinks)
         assertEquals(1f, stage.pane("robin")!!.there)
+    }
 
-        // And whoever goes is gone.
+    /** The others spread out meanwhile, over where they were. */
+    @Test
+    fun whoeverLeavesFadesWhereTheyWere() {
+        val stage = stage(three, "bob", "robin", "you")
+        stage.setLoud("robin", 1f)
+        stage.run(0.2)
         stage.set(display, who("bob", "you"), two, false)
-        assertNull(stage.pane("robin"))
+        assertEquals(listOf("bob", "you"), stage.panes.map { it.id })
+        assertEquals(setOf("bob", "you"), stage.spots().keys)
+        val robin = stage.pane("robin")!!
+        assertEquals(1f, robin.there)
+        stage.run(0.1)
+        assertTrue("${robin.there}", robin.there in 0.3f..0.7f)
+        assertTrue("they aren't heard any more: ${robin.loud}", robin.loud < 0.5f)
+        assertAt(Rect(0f, 404f, 400f, 800f), stage.at("robin"))
+        assertTrue("${stage.at("bob")}", stage.at("bob").height in 420f..780f)
+        stage.run(0.15)
+        assertNull("they're gone", stage.pane("robin"))
+        assertFalse("it never stops", stage.run(2.0))
+        assertAt(Rect(0f, 0f, 400f, 800f), stage.at("bob"))
+    }
+
+    /** Somebody's camera goes off a moment before they do. */
+    @Test
+    fun whoeverWasAboutToGoSomewhereElseFadesWhereTheyAre() {
+        val stage = stage(three, "bob", "robin", "you")
+        val round = three.copy(people = listOf(three.people[0], pane(PaneKind.ROUND, 240, 700, 44, 44), corner))
+        stage.set(display, who("bob", "robin", "you"), round, false)
+        repeat(2) { stage.step(1 / 60f) }
+        assertTrue("they're on their way: ${stage.at("robin")}", stage.at("robin").width in 300f..398f)
+        stage.set(display, who("bob", "you"), two, false)
+        val there = stage.at("robin")
+        // Somebody else may come or go meanwhile.
+        stage.set(display, who("bob", "you"), two, false)
+        repeat(10) {
+            stage.step(1 / 60f)
+            // They don't stop dead.
+            stage.pane("robin")?.let { assertTrue("${it.place} and not $there: ${it.round}", abs(it.width - there.width) < 40 && it.round < 0.3f) }
+        }
+    }
+
+    @Test
+    fun whoeverIsBackInAMomentGoesOnFromThere() {
+        val stage = stage(three, "bob", "robin", "you")
+        stage.set(display, who("bob", "you"), two, false)
+        stage.run(0.1)
+        val there = stage.pane("robin")!!.there
+        // On the other side this time.
+        stage.set(display, who("robin", "bob", "you"), three, false)
+        assertEquals(there, stage.pane("robin")!!.there)
+        assertAt(Rect(0f, 404f, 400f, 800f), stage.at("robin"))
+        stage.step(1 / 60f)
+        assertTrue(stage.pane("robin")!!.there > there)
+        assertFalse("it never stops", stage.run(3.0))
+        assertEquals(1f, stage.pane("robin")!!.there)
+        assertAt(Rect(0f, 0f, 400f, 396f), stage.at("robin"))
+        assertEquals("once", 3, stage.panes.size)
+    }
+
+    /** Also with a phone that has been turned: where they were is somewhere else now. */
+    @Test
+    fun whereNothingMovesWhoeverLeavesIsGoneAtOnce() {
+        val still = stage(three, "bob", "robin", "you", still = true)
+        still.set(display, who("bob", "you"), two, true)
+        assertNull(still.pane("robin"))
+        assertEquals(emptyList<Stage.Wire>(), still.between())
+        val turned = stage(three, "bob", "robin", "you")
+        turned.set(Size(800f, 400f), who("bob", "you"), places(pane(PaneKind.WHOLE, 0, 0, 800, 400), corner, strung = listOf(1u), beyond = 0u), false)
+        assertNull(turned.pane("robin"))
+        // And of somebody who's on their way out already, nothing is left either.
+        val leaves = stage(three, "bob", "robin", "you")
+        leaves.set(display, who("bob", "you"), two, false)
+        leaves.clear()
+        assertNull(leaves.pane("robin"))
+        assertEquals(emptyList<Stage.Wire>(), leaves.between() + leaves.small())
+    }
+
+    /** What ran between two pictures isn't cut off when those go apart: it goes as the new one comes. */
+    @Test
+    fun theLineGoesWhereItIsntWantedAnyMore() {
+        val stage = stage(three, "bob", "robin", "you")
+        val lower = CallPiece(0.0, 500.0, 400.0, 500.0, listOf(0u, 1u), null)
+        stage.set(display, who("bob", "robin", "you"), three.copy(pieces = listOf(lower)), false)
+        fun there() = stage.between().associate { it.from.y to it.there }
+        assertEquals(mapOf(400f to 1f, 500f to 0f), there())
+        stage.step(1 / 60f)
+        assertTrue("${there()}", there().getValue(400f) in 0.5f..0.95f)
+        stage.run(0.2)
+        assertEquals("the old one is gone", setOf(500f), there().keys)
+        assertFalse("it never stops", stage.run(1.0))
+        assertEquals(mapOf(500f to 1f), there())
+        // Nobody is beside anybody any more.
+        stage.set(display, who("bob", "you"), two, false)
+        assertEquals(1f, stage.between().single().there)
+        stage.run(0.2)
+        assertEquals(emptyList<Stage.Wire>(), stage.between())
+    }
+
+    /** Between small ones nothing changes that's as it was. */
+    @Test
+    fun onlyWhoHasSomebodyElseBesideThemIsTiedAnew() {
+        fun Stage.ties() = small().map { it.from.x.roundToInt() to it.there }
+        val stage = stage(large, "bob", "robin", "you")
+        assertEquals(listOf(258 to 1f, 386 to 1f), stage.ties())
+        // Somebody comes, to the left of robin.
+        val four = large.copy(people = listOf(large.people[0], pane(PaneKind.SMALL, 128, 690, 58, 87)) + large.people.drop(1), strung = listOf(1u, 2u, 3u))
+        stage.set(display, who("bob", "sam", "robin", "you"), four, false)
+        assertEquals(listOf(186 to 0f, 258 to 1f, 386 to 1f), stage.ties())
+        assertFalse("it never stops", stage.run(2.0))
+        assertEquals(listOf(186 to 1f, 258 to 1f, 386 to 1f), stage.ties())
+        // Robin leaves from between the two.
+        stage.set(display, who("bob", "sam", "you"), large, false)
+        assertEquals("both of theirs go, one between the others comes", listOf(0f, 1f, 1f, 1f), stage.ties().map { it.second }.sorted())
+        stage.run(0.1)
+        val now = stage.small()
+        assertEquals(4, now.size)
+        assertEquals("only the one to the edge stays as it is", 1, now.count { it.there == 1f })
+        assertFalse("it never stops", stage.run(2.0))
+        assertEquals(listOf(258 to 1f, 386 to 1f), stage.ties())
+    }
+
+    /** Somebody is between two of them only for a moment: their line doesn't stay away. */
+    @Test
+    fun whoeverIsBesideThemAgainAtOnceIsTiedAgain() {
+        val stage = stage(large, "bob", "robin", "you")
+        val without = large.copy(people = listOf(large.people[0], pane(PaneKind.WHOLE, 0, 0, 400, 800), corner), strung = listOf(2u))
+        stage.set(display, who("bob", "robin", "you"), without, false)
+        stage.run(0.05)
+        stage.set(display, who("bob", "robin", "you"), large, false)
+        assertFalse("it never stops", stage.run(2.0))
+        assertEquals(listOf(258 to 1f, 386 to 1f), stage.small().map { it.from.x.roundToInt() to it.there })
+    }
+
+    /** While you carry your picture across the display, nothing turns over. */
+    @Test
+    fun theLineLetsGoOfOneEdgeAndTakesTheOther() {
+        val stage = stage(two, "bob", "you")
+        stage.hold("you", Offset(300f, 300f))
+        stage.run(1.0)
+        assertEquals(403f, stage.small().single().to.x)
+        var before = stage.small().associateBy { it.to.x }
+        for (x in 300 downTo 20 step 4) {
+            stage.hold("you", Offset(x.toFloat(), 300f))
+            stage.step(1 / 60f)
+            val now = stage.small().associateBy { it.to.x }
+            for ((edge, rope) in now) {
+                val last = before[edge]
+                assertTrue("it's there at once: ${rope.there}", rope.there <= (last?.there ?: 0f) + 0.08f)
+            }
+            for ((edge, rope) in before) assertTrue("it's gone at once: ${rope.there}", (now[edge]?.there ?: 0f) >= rope.there - 0.15f)
+            before = now
+        }
+        stage.run(1.0)
+        assertEquals(-3f, stage.small().single().to.x)
+        assertEquals(1f, stage.small().single().there)
+    }
+
+    /** When you belong somewhere else, the line's end at the edge goes there as you do. */
+    @Test
+    fun theLineGlidesAlongTheEdge() {
+        val stage = stage(two, "bob", "you")
+        val higher = two.copy(people = two.people.dropLast(1) + pane(PaneKind.SMALL, 300, 100, 86, 129))
+        stage.set(display, who("bob", "you"), higher, false)
+        var before = stage.small().single().to
+        assertEquals(724.5f, before.y)
+        repeat(60) {
+            stage.step(1 / 60f)
+            val rope = stage.small().single()
+            assertTrue("$before and then ${rope.to}", abs(rope.to.y - before.y) < 60)
+            assertEquals("it's level all the way", rope.from.y, rope.to.y, 1f)
+            before = rope.to
+        }
+        assertFalse("it never stops", stage.run(1.0))
+        assertEquals(164.5f, stage.small().single().to.y, 0.1f)
+    }
+
+    /** You carry yours past somebody else's: where the two are tied goes round both, and never over to the other side at once. */
+    @Test
+    fun wherePeopleAreTiedGoesRoundThem() {
+        val stage = stage(large, "bob", "robin", "you")
+        stage.hold("you", Offset(300f, 560f))
+        stage.run(1.0)
+        fun ends() = stage.small().first().let { listOf(it.from - stage.at("robin").center, it.to - stage.at("you").center) }
+        var before = ends()
+        assertTrue("$before", before[0].x > 0 && before[1].x < 0)
+        for (x in 300 downTo 20 step 2) {
+            stage.hold("you", Offset(x.toFloat(), 560f))
+            stage.step(1 / 60f)
+            val now = ends()
+            for ((a, b) in before.zip(now)) assertTrue("$a and then $b", (a - b).getDistance() < 12)
+            before = now
+        }
+        stage.run(1.0)
+        assertTrue("${ends()}", ends()[0].x < 0 && ends()[1].x > 0)
+    }
+
+    /** A face with a ring is round, and a picture has corners. */
+    @Test
+    fun theLineIsTiedToTheirEdge() {
+        val round = large.copy(people = listOf(large.people[0], pane(PaneKind.ROUND, 200, 700, 44, 44), corner))
+        for ((places, far) in listOf<Pair<CallPanes, (Offset) -> Float>>(
+            round to { it.getDistance() / 22 },
+            large to { maxOf(abs(it.x) / 29, abs(it.y) / 43.5f) },
+        )) {
+            val stage = stage(places, "bob", "robin", "you")
+            for (left in listOf(150f, 190f, 215f)) {
+                stage.hold("you", Offset(left, 480f))
+                stage.run(1.0)
+                val off = stage.small().first().from - stage.at("robin").center
+                assertTrue("it goes up from there, and to one side: $off", off.y < 0 && abs(off.x) > 1)
+                assertEquals(1f, far(off), 0.01f)
+            }
+        }
     }
 
     /** They'd run right across them otherwise. */

@@ -55,9 +55,10 @@ class Stage(private val ways: Ways = ::way) : Moves() {
             private set
         val place get() = Rect(Offset(x, y), Size(width, height))
 
-        /** From 0, when it has just come, to 1. */
+        /** From 0, when it has just come, to 1; and back again, once they've left. */
         var there by mutableFloatStateOf(0f)
             private set
+        private var goes = false
 
         /** How loud they are, from 0 to 1, and what that's going towards. */
         var loud = 0f
@@ -96,6 +97,9 @@ class Stage(private val ways: Ways = ::way) : Moves() {
         /** It's a large one, and looks like it: nothing is left of a small one's ring, shadow or shape. */
         val large get() = round == 0f && ring == 0f && lift == 0f
 
+        /** It's still larger than where it belongs: whoever gets that room comes out over it. */
+        val shrinks get() = width * height > 1.1f * home.width * home.height
+
         private fun looks(which: Int): Float {
             turned
             return moment[which]
@@ -106,6 +110,7 @@ class Stage(private val ways: Ways = ::way) : Moves() {
 
         /** [small]: how round its corners are when it's a small one. */
         internal fun belongs(pane: CallPane, display: Size, small: Float, shared: Boolean) {
+            goes = false
             home = Rect(Offset(pane.x.toFloat(), pane.y.toFloat()), Size(pane.width.toFloat(), pane.height.toFloat()))
             kind = pane.kind
             val above = kind == PaneKind.ROUND || kind == PaneKind.SMALL
@@ -123,6 +128,15 @@ class Stage(private val ways: Ways = ::way) : Moves() {
             listOf(left && top, right && top, right && bottom, left && bottom).forEachIndexed { at, inside ->
                 goals[CORNERS + at] = if (above) small else if (inside && !shared) 20f else 0f
             }
+        }
+
+        /** It's for nobody any more, and goes where it is: also when they had just switched their camera off, and were on their way from there. */
+        internal fun leaves() {
+            if (goes) return
+            goes = true
+            held = null
+            louder = 0f
+            for (which in 0 until ALL) goals[which] = moment[which]
         }
 
         /** It's where it belongs, at once. */
@@ -179,7 +193,7 @@ class Stage(private val ways: Ways = ::way) : Moves() {
                 } || moves
             }
             val busy = moves || hand != null || there < 1
-            there = min(there + passed * 4, 1f)
+            there = if (goes) max(there - passed * 5, 0f) else min(there + passed * 4, 1f)
             loud += (louder - loud) * min(passed * (if (louder > loud) 40 else 9), 1f)
             if (moves) show()
             return busy || loud > 0.02f
@@ -200,10 +214,30 @@ class Stage(private val ways: Ways = ::way) : Moves() {
     }
 
     /** Where one piece of the line ends at another, and is tied round it. */
-    class Tied(val at: Offset, val upright: Boolean, val by: Pane)
+    class Tied internal constructor(val at: Offset, val upright: Boolean, val by: Pane, private val rest: Later) {
+        val there get() = rest.come
+    }
 
     /** Between two pictures; its colours are those `of` somebody, or go from one's to the other's. */
     private class Piece(val from: Offset, val to: Offset, val beside: List<Pane>, val of: Pane?)
+
+    /** What runs between the pictures that fill the display. It waits until they've made room. */
+    private class Net(val pieces: List<Piece> = emptyList(), val knots: List<Tied> = emptyList(), val rest: Later = Later())
+
+    /** What runs from a small one to the [next], or to the edge of the display that's nearer. */
+    private class Tie(val pane: Pane, val next: Pane?, val right: Boolean, val rest: Later) {
+        /** Who's at the other end, beyond the edge. */
+        var beyond: Pane? = null
+
+        /** How far down it meets the edge: where the small one belongs, also while that's somewhere else. */
+        private val down = Springs(1).also { it[0] = pane.home.center.y }
+        val low get() = down[0]
+
+        fun step(passed: Float): Boolean {
+            val moves = down.step(0, pane.home.center.y, passed)
+            return rest.step(passed) || moves
+        }
+    }
 
     /** A piece of the line, as it is just now. */
     class Wire internal constructor(
@@ -220,6 +254,9 @@ class Stage(private val ways: Ways = ::way) : Moves() {
         private val beside: Pane? = null,
         private val time: Double = 0.0,
         still: Boolean = false,
+        /** Which way it leaves who it's tied to; at its end, too, unless that's the edge of the display. */
+        val side: Offset = Offset.Zero,
+        val edge: Boolean = false,
     ) {
         private val far = max((to - from).getDistance(), 1f)
 
@@ -250,16 +287,17 @@ class Stage(private val ways: Ways = ::way) : Moves() {
     /** Everybody who's there, and what's shared. */
     var panes by mutableStateOf(emptyList<Pane>())
         private set
-    private var pieces = emptyList<Piece>()
-    var knots = emptyList<Tied>()
-        private set
-    private var strung = emptyList<Pane>()
-    private var beyond: Pane? = null
+
+    /** Who has left, and is still to be seen for a moment. */
+    private var left by mutableStateOf(emptyList<Pane>())
+
+    /** The last one is how it is now. The others are what's still to be seen of how it was. */
+    private var nets = listOf(Net())
+    private var ties = emptyList<Tie>()
     private var size = Size.Zero
     private var time = 0.0
 
-    /** The pieces wait until the pictures have made room; and whatever is on the pictures and beside them, until everybody has come. */
-    private val line = Later()
+    /** Whatever is on the pictures and beside them waits until everybody has come. */
     private val rest = Later()
 
     /** Nothing moves: whoever talks is only seen. */
@@ -267,7 +305,7 @@ class Stage(private val ways: Ways = ::way) : Moves() {
 
     override val held get() = panes.any { it.held != null }
 
-    fun pane(id: String): Pane? = panes.firstOrNull { it.id == id }
+    fun pane(id: String): Pane? = panes.firstOrNull { it.id == id } ?: left.firstOrNull { it.id == id }
 
     /**
      * Everybody has their place. [who], with their colours, goes by the core's
@@ -276,8 +314,8 @@ class Stage(private val ways: Ways = ::way) : Moves() {
      * of it is there at once, and when the phone has been turned.
      */
     fun set(size: Size, who: List<Pair<String, Hue>>, places: CallPanes, still: Boolean, from: Map<String, Spot> = emptyMap()) {
-        val before = panes.associateBy { it.id }
-        val atOnce = still || if (before.isEmpty()) from.isEmpty() else size.width != this.size.width
+        val before = (left + panes).associateBy { it.id }
+        val atOnce = still || if (panes.isEmpty()) from.isEmpty() else size.width != this.size.width
         this.size = size
         this.still = still
         val you = places.people.lastIndex
@@ -295,29 +333,44 @@ class Stage(private val ways: Ways = ::way) : Moves() {
                 }
             }
         }
-        val new = places.pieces.map { piece ->
+        if (atOnce) rest.atOnce() else if (panes.isEmpty()) rest.again()
+        left = if (atOnce) emptyList() else before.values.filter { it !in all }.onEach(Pane::leaves)
+        panes = all
+        val pieces = places.pieces.map { piece ->
             Piece(
                 Offset(piece.fromX.toFloat(), piece.fromY.toFloat()), Offset(piece.toX.toFloat(), piece.toY.toFloat()),
                 piece.beside.map { all[it.toInt()] }, piece.of?.let { all[it.toInt()] },
             )
         }
-        val same = new.size == pieces.size && new.zip(pieces).all { (a, b) -> a.from == b.from && a.to == b.to && a.beside == b.beside }
-        if (atOnce) line.atOnce() else if (!same) line.again()
-        if (atOnce) rest.atOnce() else if (before.isEmpty()) rest.again()
-        pieces = new
-        knots = places.knots.map { Tied(Offset(it.x.toFloat(), it.y.toFloat()), it.upright, all[it.of.toInt()]) }
-        strung = places.strung.map { all[it.toInt()] }
-        beyond = places.beyond?.let { all[it.toInt()] }
-        panes = all
+        val last = nets.last()
+        val same = pieces.size == last.pieces.size && pieces.zip(last.pieces).all { (a, b) -> a.from == b.from && a.to == b.to && a.beside == b.beside }
+        if (!same) last.rest.end()
+        val come = if (same && !atOnce) last.rest else later(atOnce)
+        val knots = places.knots.map { Tied(Offset(it.x.toFloat(), it.y.toFloat()), it.upright, all[it.of.toInt()], come) }
+        nets = (if (atOnce) emptyList() else nets.filter { it.rest !== come }) + Net(pieces, knots, come)
+        tie(places.strung.map { all[it.toInt()] }, places.beyond?.let { all[it.toInt()] }, atOnce)
     }
+
+    /** Small ones that are beside each other as before stay tied. Others are once both are nearly there. */
+    private fun tie(strung: List<Pane>, beyond: Pane?, atOnce: Boolean) {
+        val before = if (atOnce) emptyList() else ties
+        val now = strung.mapIndexed { at, pane ->
+            val next = strung.getOrNull(at + 1)
+            before.firstOrNull { !it.rest.ends && it.pane == pane && it.next == next } ?: Tie(pane, next, onRight(pane), later(atOnce))
+        }
+        now.lastOrNull()?.beyond = beyond
+        ties = before.filter { it !in now }.onEach { it.rest.end() } + now
+    }
+
+    private fun later(atOnce: Boolean) = Later().also { if (!atOnce) it.again() }
+    private fun onRight(pane: Pane) = pane.place.center.x > size.width / 2
 
     /** Nobody is there any more. */
     fun clear() {
         panes = emptyList()
-        pieces = emptyList()
-        knots = emptyList()
-        strung = emptyList()
-        beyond = null
+        left = emptyList()
+        nets = listOf(Net())
+        ties = emptyList()
     }
 
     /** Somebody has zoomed into it: that's [where] it's to be seen, for where it is. It goes on from there. */
@@ -350,46 +403,75 @@ class Stage(private val ways: Ways = ::way) : Moves() {
     public override fun step(passed: Float): Boolean {
         hears?.invoke()
         time += passed
-        var busy = line.step(passed)
-        busy = rest.step(passed) || busy
+        var busy = rest.step(passed)
         for (pane in panes) busy = pane.step(passed) || busy
+        for (pane in left) busy = pane.step(passed) || busy
+        for (net in nets) busy = net.rest.step(passed) || busy
+        for (tie in ties) {
+            // From the middle of the display on, the other edge is nearer.
+            if (tie.next == null && !tie.rest.ends && tie.right != onRight(tie.pane)) {
+                tie.rest.end()
+                ties = ties + Tie(tie.pane, null, !tie.right, later(atOnce = false)).also { it.beyond = tie.beyond }
+            }
+            busy = tie.step(passed) || busy
+        }
+        if (left.any { it.there == 0f }) left = left.filter { it.there > 0 }
+        if (nets.any { it.rest.over }) nets = nets.filter { !it.rest.over }
+        if (ties.any { it.rest.over }) ties = ties.filter { !it.rest.over }
         return busy
     }
 
     /** How much there's to see of what runs between the pictures, and of what's on them and beside them. */
-    val come get() = line.come
+    val come get() = nets.last().rest.come
     val beside get() = rest.come
 
+    /** Where what runs between the pictures is tied. */
+    val knots get() = nets.flatMap { it.knots }
+
     /** What runs between the pictures that fill the display. It's in the colours of whoever talks beside it. */
-    fun between(): List<Wire> = pieces.map { piece ->
+    fun between(): List<Wire> = nets.flatMap { net -> net.pieces.map { wire(it, net.rest.come) } }
+
+    private fun wire(piece: Piece, there: Float): Wire {
         val talks = piece.beside.maxBy(::loud)
         val theirs = (loud(talks) * 1.6f).coerceAtMost(1f)
         val all = ways((piece.of ?: piece.beside.first()).hue, 0f, (piece.of ?: piece.beside.last()).hue, 1f)
         val colours = if (theirs == 0f) all else all.mapIndexed { at, one -> lerp(one, talks.hue.at(at / (all.size - 1f)), theirs) }
-        Wire(piece.from, piece.to, Offset.Zero, colours, come, beside = talks, time = time, still = still)
+        return Wire(piece.from, piece.to, Offset.Zero, colours, there, beside = talks, time = time, still = still)
     }
 
     /** From each small one to the next, and from the last of them to the edge of the display. */
-    fun small(): List<Wire> = strung.mapIndexed { at, pane ->
-        val next = strung.getOrNull(at + 1)
-        val middle = pane.place.center
+    fun small(): List<Wire> = ties.map { tie ->
+        val (pane, next) = tie.pane to tie.next
         if (next == null) {
-            val right = middle.x > size.width / 2
-            val from = middle + Offset(if (right) pane.width / 2 else -pane.width / 2, 0f)
-            val leaves = spot(from - middle)
+            val beyond = tie.beyond
+            val side = Offset(if (tie.right) 1f else -1f, 0f)
+            val from = pane.edge(side)
+            val leaves = spot(side)
             val colours = ways(pane.hue, leaves, (beyond ?: pane).hue, if (beyond == null) leaves else 1 - leaves)
-            val to = Offset(if (right) size.width + 3 else -3f, pane.home.center.y)
+            val to = Offset(if (tie.right) size.width + 3 else -3f, tie.low)
             // While you hold it, it hangs.
             val sag = Offset(0f, min((to - from).getDistance() * 0.12f, 26f))
-            Wire(from, to, sag, colours, min(pane.there, beside), pane, beyond, time = time, still = still)
+            Wire(from, to, sag, colours, min(pane.there, tie.rest.come), pane, beyond, time = time, still = still, side = side, edge = true)
         } else {
-            val there = next.place.center
-            val side = if (there.x > middle.x) 0.5f else -0.5f
-            val from = middle + Offset(side * pane.width, 0f)
-            val to = there - Offset(side * next.width, 0f)
-            val colours = ways(pane.hue, spot(from - middle), next.hue, spot(to - there))
-            Wire(from, to, Offset(0f, 4f), colours, minOf(pane.there, next.there, beside), pane, next, time = time, still = still)
+            val side = side(pane, next)
+            val from = pane.edge(side)
+            val to = next.edge(-side)
+            val colours = ways(pane.hue, spot(side), next.hue, spot(-side))
+            Wire(from, to, Offset(0f, 4f), colours, minOf(pane.there, next.there, tie.rest.come), pane, next, time = time, still = still, side = side)
         }
+    }
+
+    /** Where its edge is on that side, whatever its shape. */
+    private fun Pane.edge(side: Offset): Offset {
+        val out = max(abs(side.x), abs(side.y))
+        return place.center + Offset(side.x * width, side.y * height) / (2 * (out + (1 - out) * round))
+    }
+
+    /** On which side of one the other is: to the right or to the left of it, and while one is over the other, round its edge up to there. */
+    private fun side(one: Pane, other: Pane): Offset {
+        val way = other.place.center - one.place.center
+        val across = (way.x * 2 / (one.width + other.width)).coerceIn(-1f, 1f)
+        return Offset(across, sqrt(1 - across * across) * if (way.y < 0) -1 else 1)
     }
 }
 
@@ -406,10 +488,9 @@ class StageBrush(private val stage: Stage) {
 
     /** What runs between the pictures, on that ground. */
     fun between(scope: DrawScope, ground: Color) {
-        if (stage.come == 0f) return
         for (wire in stage.between()) scope.draw(wire, cord)
         for (tied in stage.knots) {
-            knot.tie(scope, tied.at, if (tied.upright) 0f else PI.toFloat() / 2, tied.by.hue.line, ground, alpha = stage.come)
+            if (tied.there > 0) knot.tie(scope, tied.at, if (tied.upright) 0f else PI.toFloat() / 2, tied.by.hue.line, ground, alpha = tied.there)
         }
     }
 
@@ -417,18 +498,18 @@ class StageBrush(private val stage: Stage) {
     fun small(scope: DrawScope, ground: Color) {
         val wires = stage.small()
         for (wire in wires) scope.draw(wire, thin)
-        wires.forEachIndexed { at, wire ->
-            val way = wire.to - wire.from
-            val last = at == wires.lastIndex
-            // The last one goes wherever the edge is. Between two of them it's as good as level.
-            val angle = if (last) atan2(way.y, way.x) else 0f
-            val in_ = Offset(if (way.x > 0) thin.thick / 2 else -thin.thick / 2, 0f)
+        for (wire in wires) {
+            if (wire.there == 0f) continue
+            val in_ = wire.side * (thin.thick / 2)
+            // To the edge it goes wherever that is.
+            val angle = (if (wire.edge) wire.to - wire.from else wire.side).let { atan2(it.y, it.x) }
             thin.tie(scope, wire.from - in_, angle, wire.colours.first(), ground, alpha = wire.there)
-            if (!last) thin.tie(scope, wire.to + in_, angle, wire.colours.last(), ground, alpha = wire.there)
+            if (!wire.edge) thin.tie(scope, wire.to + in_, angle, wire.colours.last(), ground, alpha = wire.there)
         }
     }
 
     private fun DrawScope.draw(wire: Stage.Wire, cord: Cord) {
+        if (wire.there == 0f) return
         path.rewind()
         path.moveTo(wire.from.x, wire.from.y)
         if (wire.shakes) {

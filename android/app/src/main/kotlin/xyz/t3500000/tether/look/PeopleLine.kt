@@ -82,7 +82,7 @@ fun PeopleLine(mates: List<Mate>, modifier: Modifier = Modifier, there: Boolean 
                     drawContent()
                     motion.picture
                     inDp {
-                        for (knot in line.knots) knot.who.hue?.let { brush.ring(this, knot, it, 7f) }
+                        for (knot in line.knots) brush.ring(this, knot, 7f)
                         brush.draw(this, Shade.side)
                     }
                 },

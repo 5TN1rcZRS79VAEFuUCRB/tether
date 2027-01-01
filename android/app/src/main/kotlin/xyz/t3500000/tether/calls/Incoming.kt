@@ -144,8 +144,9 @@ object Shown {
     /**
      * Those whose first picture is waited for, to know their shape: until then there's no room for them anywhere. If
      * they counted as not to be seen, the server would be told to stop sending them, and that picture would never come.
+     * With how big they're probably going to be shown, like [side].
      */
-    var awaited = emptySet<VideoTrack>()
+    var awaited = emptyMap<VideoTrack, Int>()
         set(value) {
             field = value
             changed()
@@ -154,7 +155,7 @@ object Shown {
     /** How big it's shown at most, in pixels on its shorter side; 0 if nobody sees it. */
     fun side(track: VideoTrack): Int {
         val side = places[track].orEmpty().filter { it.view.isShown }.maxOfOrNull { it.side() } ?: 0
-        return if (side == 0 && track in awaited) 1080 else side
+        return if (side == 0) awaited[track] ?: 0 else side
     }
 }
 
@@ -327,10 +328,10 @@ class Incoming(
 }
 
 /**
- * The width of a computer's shared screen over its height, as it says itself,
- * which is known before its first picture is here. A phone may be held
- * upright, whatever is said of its camera and its screen (which come in
- * separate sizes).
+ * The width of a computer's shared screen over its height, as it says itself
+ * before its first picture is here: most are like that, but not a window. A
+ * phone may be held upright, whatever is said of its camera and its screen
+ * (which come in separate sizes).
  */
 fun Room.shapeOf(track: VideoTrack): Float? {
     val publications = remoteParticipants.values.flatMap { it.trackPublications.values }

@@ -39,15 +39,15 @@ class Solo : Moves() {
     /** How round its corners are. */
     val corner get() = max(moment[CORNER], 0f)
 
-    /** How much further down its lower edge is than where that belongs. */
+    /** How much further down its lower edge is than where that belongs, and with it what's under that: this never jumps, seen or not. */
     val below: Float
         get() {
             picture
-            return place.bottom - (home ?: place).bottom
+            return place.bottom - (home ?: place).bottom + moment[UNDER]
         }
 
     /** It's where it belongs. */
-    val there get() = (0 until ALL).all { moment[it] == goals[it] }
+    val there get() = (0 until UNDER).all { moment[it] == goals[it] }
 
     override var held = false
         private set
@@ -100,7 +100,8 @@ class Solo : Moves() {
      * or if nothing may move, it's there at once.
      */
     fun belongs(home: Rect, corner: Float, wide: Float, seen: Boolean, still: Boolean) {
-        val now = !seen || still || !placed || this.wide != 0f && wide != this.wide
+        val anew = still || !placed || this.wide != 0f && wide != this.wide
+        val now = anew || !seen
         this.wide = wide
         this.seen = seen
         if (home == this.home && corner == goals[CORNER] && !now) return
@@ -110,7 +111,9 @@ class Solo : Moves() {
         goals[WIDTH] = home.width
         goals[HEIGHT] = home.height
         goals[CORNER] = corner
-        if (now) for (which in 0 until ALL) moment[which] = goals[which]
+        val low = place.bottom
+        if (now) for (which in 0 until UNDER) moment[which] = goals[which]
+        if (anew) moment[UNDER] = 0f else if (now) moment.shift(UNDER, low - place.bottom)
         placed = true
         wake()
     }
@@ -127,7 +130,8 @@ class Solo : Moves() {
         const val WIDTH = 2
         const val HEIGHT = 3
         const val CORNER = 4
-        const val ALL = 5
+        const val UNDER = 5
+        const val ALL = 6
     }
 }
 

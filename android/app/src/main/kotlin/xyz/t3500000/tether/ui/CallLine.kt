@@ -2,8 +2,13 @@ package xyz.t3500000.tether.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -24,6 +29,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -150,7 +156,8 @@ internal fun matesOf(call: Call, calls: Calls): List<CallMate> {
 }
 
 /** A line for people in a call, as it moves from now on. */
-internal fun callLine(thick: Float = 5f, room: Float = 4f) = Motion(Line(thick, slack = 1.09f, room = room), sways = 0.7f, lasts = 12f)
+internal fun callLine(thick: Float = 5f, room: Float = 4f) =
+    Motion(Line(thick, slack = 1.09f, room = room, goodbye = true), sways = 0.7f, lasts = 12f)
 
 /** Everybody trembles as loud as they talk, wherever they are on what moves there. With movement switched off they shine. */
 @Composable
@@ -238,6 +245,18 @@ internal fun CallLine(
                 if (strip) Seats.strip(mates.size, mine, size) else Seats.inCall(mates.size, mine, size)
             }
             val tied = mates.map { Line.Tied(it.id, it.hue, it.away) }
+            val placed = mates.mapIndexed { at, mate ->
+                val seat = seats[at]
+                val most = when {
+                    strip -> Seats.nameInStrip(seat.at.x, mates.size, size.width)
+                    mates.size == 2 -> 260f
+                    else -> seat.width * 1.45f
+                }
+                // Above the first one, where the line goes on under them.
+                val above = if (strip) at % 2 == 0 && Seats.crowded(mates.size, size.width) else at == 0 && seat.stands
+                Placed(mate, seat, most, above)
+            }
+            val left = leaving(placed, { it.mate.id }, motion) { line.knot(it) != null }
             // Before anything is drawn.
             DisposableEffect(line, tied, seats, still, goes) {
                 if (!goes) {
@@ -258,44 +277,69 @@ internal fun CallLine(
                     if (line.lies(at / density)) motion.wake()
                 }.drawWithContent {
                     motion.picture
-                    inDp { for (knot in line.knots) if (shows?.taken(knot.who.id) != true) knot.who.hue?.let { brush.inside(this, knot, it) } }
+                    inDp { for (knot in line.knots) if (shows?.taken(knot.who.id) != true) brush.inside(this, knot) }
                     drawContent()
                     inDp {
-                        for (knot in line.knots) {
-                            if (shows?.taken(knot.who.id) != true) knot.who.hue?.let { brush.ring(this, knot, it, if (strip) 6f else 9f) }
-                        }
+                        for (knot in line.knots) if (shows?.taken(knot.who.id) != true) brush.ring(this, knot, if (strip) 6f else 9f)
                         brush.draw(this, Shade.ground)
                     }
                 },
             ) {
-                mates.forEachIndexed { at, mate ->
+                (placed + left).forEachIndexed { at, (mate, seat) ->
                     key(mate.id) {
                         Person(
-                            tether, motion, mate, seats[at], mine.takeIf { mate.you }, room, strip, named, onVolume, onTurn,
-                            taken = shows?.taken(mate.id) == true, last = shows?.last(mate.id),
+                            tether, motion, mate, seat, mine.takeIf { mate.you }, room, strip, named, onVolume, onTurn,
+                            taken = shows?.taken(mate.id) == true, leaves = at >= mates.size, last = shows?.last(mate.id),
                         )
                     }
                 }
             }
             if (named) {
-                mates.forEachIndexed { at, mate ->
-                    val seat = seats[at]
-                    if (strip || !mate.you || mine == null) {
-                        key(mate.id) {
-                            val most = when {
-                                strip -> Seats.nameInStrip(seat.at.x, mates.size, size.width)
-                                mates.size == 2 -> 260f
-                                else -> seat.width * 1.45f
-                            }
-                            // Above the first one, where the line goes on under them.
-                            val above = if (strip) at % 2 == 0 && Seats.crowded(mates.size, size.width) else at == 0 && seat.stands
-                            Named(motion, mate, seat, most, above, small = strip)
-                        }
-                    }
+                for (one in placed + left) {
+                    val mate = one.mate
+                    if (strip || !mate.you || mine == null) key(mate.id) { Named(motion, one, small = strip) }
                 }
             }
         }
     }
+}
+
+/** Somebody on the line, and the room that's beside their picture for their name. */
+private data class Placed(
+    val mate: CallMate,
+    val seat: Line.Seat,
+    /** How wide it can be, and whether it's above them instead of below. */
+    val most: Float,
+    val above: Boolean,
+)
+
+/** Who has been [there], isn't any more, and is still [shown] on what moves. They're as they were then. */
+@Composable
+internal fun <T> leaving(there: List<T>, id: (T) -> String, moves: Moves, shown: (String) -> Boolean): List<T> {
+    val known = remember { LinkedHashMap<String, T>() }
+    val ids = there.mapTo(HashSet(), id)
+    there.associateByTo(known, id)
+    val gone = known.values.filter { id(it) !in ids }
+    if (gone.isEmpty()) return gone
+    val left by remember(moves, gone) {
+        derivedStateOf {
+            moves.picture
+            gone.filter { shown(id(it)) }
+        }
+    }
+    known.keys.retainAll(ids + left.map(id))
+    return left
+}
+
+/** What it was last, if there isn't anything now. */
+@Composable
+internal fun <T : Any> lasting(now: T?): T? {
+    val last = remember { mutableListOf<T>() }
+    if (now != null) {
+        last.clear()
+        last += now
+    }
+    return last.firstOrNull()
 }
 
 /** With movement switched off, whoever talks has a shine around them, that stays between two words. */
@@ -336,10 +380,19 @@ private fun Person(
     onTurn: (() -> Unit)?,
     /** They're shown in another way already. */
     taken: Boolean,
+    /** They aren't in the call any more, and there's nothing to do with them. */
+    leaves: Boolean,
     last: Last?,
 ) {
     val line = motion.line
     val still = Looks.still
+    // Somebody who has just got another one's place comes into sight over them.
+    val seen by remember(line, mate.id, leaves) {
+        derivedStateOf {
+            motion.picture
+            line.seen(mate.id).let { if (leaves && it > 0) 1f else it }
+        }
+    }
     var place by remember { mutableStateOf(Rect.Zero) }
     val pluck = {
         line.pluck(mate.id, 330f)
@@ -358,19 +411,19 @@ private fun Person(
     }
     Box(
         // Coming from the whole display, your camera's picture would hide everybody.
-        Modifier.zIndex(if (mate.you) -1f else 0f)
+        Modifier.zIndex(if (leaves) -2f else if (mate.you) -1f else 0f)
             .offset((seat.at.x - seat.width / 2).dp, (seat.at.y - seat.high / 2).dp).size(seat.width.dp, seat.high.dp)
             .onGloballyPositioned { place = it.boundsInRoot() }
-            .then(if (still) Modifier else Modifier.pulled(mate.id, motion))
-            .then(touched)
+            .then(if (still || leaves) Modifier else Modifier.pulled(mate.id, motion))
+            .then(if (leaves) Modifier else touched)
             .then(
                 // It rings: who it is and what to do about it is said beside them.
-                if (!named) Modifier.clearAndSetSemantics {}
+                if (!named || leaves) Modifier.clearAndSetSemantics {}
                 else Modifier.semantics(mergeDescendants = true) {
                     contentDescription = mate.name
                     stateDescription = mate.state
                 },
-            ).graphicsLayer { alpha = if (taken) 0f else 1f },
+            ).graphicsLayer { alpha = if (taken) 0f else seen },
         contentAlignment = Alignment.Center,
     ) {
         val video = mate.tile?.video?.takeIf { shape != null && room != null }
@@ -384,10 +437,7 @@ private fun Person(
         Box(Modifier.faceOf(motion, mate.id, seat.at, across)) {
             // A camera's first picture takes a moment.
             AnimatedVisibility(video == null || !come, enter = EnterTransition.None, exit = fadeOut(tween(200))) {
-                Avatar(
-                    mate.called, across.dp, rememberPicture(tether, mate.picture),
-                    if (mate.pale) Modifier.graphicsLayer { alpha = 0.5f; colorFilter = faded } else Modifier,
-                )
+                Avatar(mate.called, across.dp, rememberPicture(tether, mate.picture), Modifier.pales(mate.pale))
             }
         }
         if (last != null) {
@@ -399,7 +449,19 @@ private fun Person(
     }
 }
 
-internal val faded = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.15f) })
+internal val faded = fading(1f)
+private fun fading(part: Float) = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1 - 0.85f * part) })
+
+/** Without their colours, and when they come, little by little with them. */
+@Composable
+private fun Modifier.pales(pale: Boolean): Modifier {
+    val now = animateFloatAsState(if (pale) 1f else 0f, if (Looks.still) snap() else tween(220), label = "pale")
+    val some by remember { derivedStateOf { now.value > 0 } }
+    return if (!some) this else graphicsLayer {
+        alpha = 1 - 0.5f * now.value
+        colorFilter = if (now.value == 1f) faded else fading(now.value)
+    }
+}
 
 /** For a screen reader. Not that they're talking: it would say so again and again, while they do. */
 internal val CallMate.state
@@ -428,16 +490,25 @@ private fun Modifier.pulled(id: String, motion: Motion) = pointerInput(id, motio
 
 /** Their name beside their picture, wherever that goes. */
 @Composable
-private fun Named(motion: Motion, mate: CallMate, seat: Line.Seat, most: Float, above: Boolean, small: Boolean) {
+private fun Named(motion: Motion, one: Placed, small: Boolean) {
+    val (mate, seat, most) = one
     // Room for a few lines.
     val high = 90f
     val gap = if (small) 5f else 9f
-    val top = if (above) seat.at.y - seat.high / 2 - gap - high else seat.at.y + seat.high / 2 + gap
-    Box(
-        Modifier.offset((seat.at.x - most / 2).dp, top.dp).size(most.dp, high.dp)
-            .wordsOf(motion, mate.id, seat.at, edge = seat.high / 2 * (if (above) -1 else 1)).clearAndSetSemantics {},
-        if (above) Alignment.BottomCenter else Alignment.TopCenter,
-    ) { NameTag(mate, small) }
+    // From one side to the other it doesn't jump.
+    for (above in listOf(true, false)) key(above) {
+        AnimatedVisibility(one.above == above, Modifier.fillMaxSize(), enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
+            val top = if (above) seat.at.y - seat.high / 2 - gap - high else seat.at.y + seat.high / 2 + gap
+            // What fades is cut off at its edges: so those are the edges of all of it.
+            Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.offset((seat.at.x - most / 2).dp, top.dp).size(most.dp, high.dp)
+                        .wordsOf(motion, mate.id, seat.at, edge = seat.high / 2 * (if (above) -1 else 1)).clearAndSetSemantics {},
+                    if (above) Alignment.BottomCenter else Alignment.TopCenter,
+                ) { NameTag(mate, small) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -451,9 +522,13 @@ private fun NameTag(mate: CallMate, small: Boolean) {
             if (mate.sharing) Icon(Sign.MonitorUp, null, tint = mate.hue.after, across = 15.dp)
             if (mate.deafened || mate.muted) Icon(if (mate.deafened) Sign.HeadphoneOff else Sign.MicOff, null, tint = mate.hue.after, across = 15.dp)
         }
-        if (mate.said != null) {
-            val colour = if (mate.away) Shade.dim else if (mate.tile?.undecryptable == true) Shade.bad else Shade.warned
-            Text(mate.said, color = colour, style = said, textAlign = TextAlign.Center)
+        // What goes is as it was, and the name glides to where it is without that.
+        val last = lasting(mate.takeIf { it.said != null })
+        AnimatedVisibility(
+            mate.said != null, enter = fadeIn(tween(200)) + expandVertically(tween(200)), exit = fadeOut(tween(150)) + shrinkVertically(tween(200)),
+        ) {
+            val colour = if (last?.away == true) Shade.dim else if (last?.tile?.undecryptable == true) Shade.bad else Shade.warned
+            Text(last?.said.orEmpty(), color = colour, style = said, textAlign = TextAlign.Center)
         }
     }
 }
