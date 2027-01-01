@@ -190,6 +190,23 @@ class LineTest {
         assertFalse(line.run(0.1))
     }
 
+    /** Android turns all of the display then, and the line is elsewhere on it. */
+    @Test
+    fun withAPhoneThatHasBeenTurnedTheyAreThereAtOnce() {
+        val line = line()
+        line.lies(Offset(0f, 100f))
+        line.seats(filmed)
+        line.run(0.05)
+        line.set(Size(800f, 300f), listOf(Line.Tied("bob") to high, Line.Tied("you") to low), turned = true)
+        assertFalse(line.lies(Offset(60f, 20f)))
+        near(low.at, line.of("you").at, 0f)
+        assertEquals(90f, line.of("you").width)
+        assertEquals(1f, line.come)
+        // From then on they stay where they're seen, as ever.
+        assertTrue(line.lies(Offset(60f, 40f)))
+        near(low.at - Offset(0f, 20f), line.of("you").at, 0f)
+    }
+
     /** A picture that took long to draw doesn't throw anybody further than they belong. */
     @Test
     fun aSlowPictureIsNoJump() {

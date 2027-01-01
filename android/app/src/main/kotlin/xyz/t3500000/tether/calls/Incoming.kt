@@ -42,11 +42,17 @@ import xyz.t3500000.tether.core.CallWatch
 
 /** Where the videos of a call are on screen, and how big. For the main thread. */
 object Shown {
+    /** What a view shows until a picture of its own has come: the last one from where it was shown till then, if there's one. */
+    class Before(val picture: Bitmap?)
+
     /**
      * Tells the video's shape, once it's known, how long the picture's shorter
-     * side is in there, and where it's to be seen if the view goes on beyond that.
+     * side is in there, and where it's to be seen if the view goes on beyond
+     * that; and what there was [before], until it's over with that.
      */
-    private class Place(val view: View, val shape: () -> Float?, val side: () -> Int, val seen: (() -> IntRect?)?)
+    private class Place(
+        val view: View, val shape: () -> Float?, val side: () -> Int, val seen: (() -> IntRect?)?, val before: () -> Before?,
+    )
 
     private val places = mutableMapOf<VideoTrack, List<Place>>()
 
@@ -58,8 +64,10 @@ object Shown {
     }
 
     /** Until what it returns is called. */
-    fun add(track: VideoTrack, view: View, shape: () -> Float?, seen: (() -> IntRect?)? = null, side: () -> Int): () -> Unit {
-        val place = Place(view, shape, side, seen)
+    fun add(
+        track: VideoTrack, view: View, shape: () -> Float?, before: () -> Before?, seen: (() -> IntRect?)? = null, side: () -> Int,
+    ): () -> Unit {
+        val place = Place(view, shape, side, seen, before)
         places[track] = places[track].orEmpty() + place
         val resized = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> changed() }
         view.addOnLayoutChangeListener(resized)
@@ -90,7 +98,7 @@ object Shown {
 
     /** What's to be seen now is about to go. */
     fun keep() {
-        kept = kept + places.keys.mapNotNull { track -> view(track)?.let { track to it } }
+        kept = kept + places.keys.mapNotNull { track -> shown(track)?.let(::pictureOf)?.let { track to it } }
     }
 
     fun forget() {
@@ -98,13 +106,15 @@ object Shown {
     }
 
     /** There's a picture of it already. */
-    fun has(track: VideoTrack) = shown(track) != null || track in kept
+    fun has(track: VideoTrack) = shown(track)?.let { place -> place.before()?.let { it.picture != null } ?: true } == true || track in kept
 
     /** What's to be seen of it just now, or was at last. */
-    fun picture(track: VideoTrack): Bitmap? = view(track) ?: kept[track]
+    fun picture(track: VideoTrack): Bitmap? = shown(track)?.let(::pictureOf) ?: kept[track]
 
-    private fun view(track: VideoTrack, most: Int = 960): Bitmap? {
-        val view = shown(track)?.view as? TextureView ?: return null
+    private fun pictureOf(place: Place, most: Int = 960): Bitmap? {
+        // A shared screen that doesn't change comes once a second. Until then the view itself is black.
+        place.before()?.let { return it.picture }
+        val view = place.view as? TextureView ?: return null
         val part = minOf(1f, most / maxOf(view.width, view.height, 1).toFloat())
         val (width, height) = (view.width * part).toInt() to (view.height * part).toInt()
         return if (view.isAvailable && width > 0 && height > 0) view.getBitmap(width, height) else null

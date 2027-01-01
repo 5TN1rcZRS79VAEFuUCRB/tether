@@ -30,6 +30,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -118,12 +119,14 @@ import xyz.t3500000.tether.look.Choice
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
+import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.beside
+import xyz.t3500000.tether.look.drawnAt
 import xyz.t3500000.tether.look.fits
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.title
@@ -359,17 +362,19 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                 val you = mates.last().id
                 val others = when {
                     way == Way.PICTURES && now.shapes.keys.none { it != you } -> setOf(you)
-                    way == Way.STRIP && sideways() -> emptySet()
-                    else -> mates.map { it.id }.toSet()
+                    way == Way.STRIP && sideways() -> setOf(SCREEN)
+                    else -> (mates.map { it.id } + listOfNotNull(SCREEN.takeIf { screen != null })).toSet()
                 }
                 val order = remember { intArrayOf(0) }
                 // They go on from where they were. Everything else goes, over them.
                 AnimatedContent(
                     way, Modifier.fillMaxSize().onPlaced { page.all = it },
-                    { ContentTransform(EnterTransition.None, fadeOut(tween(250)), targetContentZIndex = (--order[0]).toFloat(), sizeTransform = null) },
+                    { ContentTransform(EnterTransition.None, fadeOut(tween(150)), targetContentZIndex = (--order[0]).toFloat(), sizeTransform = null) },
                     label = "way",
                 ) { shown ->
                     val shows = Shows(page, shown, goes = transition.targetState == EnterExitState.PostExit, others)
+                    // Where nothing may move, it isn't there any more.
+                    if (shows.goes && Looks.still) return@AnimatedContent
                     if (shown == Way.PICTURES) {
                         val edge = edges().asPaddingValues().calculateBottomPadding()
                         UpTo(1.35f) {
@@ -400,10 +405,9 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                                     // It gets the room. On a phone held sideways there's none left for anything else.
                                     if (shared != null && room != null) {
                                         val owner = tiles.firstOrNull { it.key == shared.identity }?.name ?: shared.name
-                                        val comes = rest.graphicsLayer { alpha = page.strip.line.come }
-                                        SharedScreen(tether, room, shared, owner, sounds(shared), comes, volume) { show(shared) }
+                                        SharedScreen(tether, room, page, shows, shared, owner, sounds(shared), rest, volume) { show(shared) }
                                     }
-                                    if (!sideways()) everybody(Modifier.fillMaxWidth().height(122.dp), true)
+                                    if (!sideways()) everybody(Modifier.fillMaxWidth().height(122.dp), true) else NoLine(page, shows)
                                 } else {
                                     everybody(rest, false)
                                 }
@@ -543,22 +547,34 @@ private fun Notes(call: Call, calls: Calls, tiles: List<Tile>, pictures: Boolean
         Arrangement.spacedBy(6.dp),
         Alignment.CenterHorizontally,
     ) {
-        when {
+        val line = when {
             // Beside whom it's about, while nobody else is there.
-            status != null -> if (tiles.any { !it.local }) Told(status!!, Shade.warned)
-            tooSlow -> Told("Your connection is too slow for video right now", Shade.warned)
-            tiles.any { it.local && it.trouble != null } -> Told("Your connection is weak", Shade.warned)
+            status != null -> status.takeIf { tiles.any { !it.local } }
+            tooSlow -> "Your connection is too slow for video right now"
+            tiles.any { it.local && it.trouble != null } -> "Your connection is weak"
+            else -> null
         }
+        Told(line, Shade.warned)
         // Among pictures there's only room for a sign beside them.
-        if (pictures) tiles.filter { !it.local && !it.screen && it.undecryptable }.forEach { Told("Can't decrypt ${it.name}", Shade.bad) }
-        if (microphone && silenced) Told("Your microphone is switched off, or another app uses it", Shade.bad)
-        if (deafened) Told("You can't hear anyone", Shade.bad)
-        if (sharing) Told("You're sharing your screen", Shade.ink, "Stop") { calls.stopScreenShare() }
+        for (tile in tiles) if (!tile.local && !tile.screen) key(tile.key) {
+            Told("Can't decrypt ${tile.name}".takeIf { pictures && tile.undecryptable }, Shade.bad)
+        }
+        Told("Your microphone is switched off, or another app uses it".takeIf { microphone && silenced }, Shade.bad)
+        Told("You can't hear anyone".takeIf { deafened }, Shade.bad)
+        Told("You're sharing your screen".takeIf { sharing }, Shade.ink, "Stop") { calls.stopScreenShare() }
     }
 }
 
+/** A note, if there's something to tell. It goes as it was. */
 @Composable
-private fun Told(text: String, colour: Color, action: String? = null, onAction: () -> Unit = {}) {
+private fun ColumnScope.Told(text: String?, colour: Color, action: String? = null, onAction: () -> Unit = {}) {
+    val last = remember { arrayOf("") }
+    if (text != null) last[0] = text
+    AnimatedVisibility(text != null, enter = fadeIn(tween(200)), exit = fadeOut(tween(120))) { Note(last[0], colour, action, onAction) }
+}
+
+@Composable
+private fun Note(text: String, colour: Color, action: String?, onAction: () -> Unit) {
     Row(
         Modifier.clip(RoundedCornerShape(11.dp)).background(Shade.up).heightIn(min = 32.dp)
             .padding(start = 14.dp, end = if (action == null) 14.dp else 5.dp, top = 5.dp, bottom = 5.dp),
@@ -678,18 +694,45 @@ private fun OutputSheet(call: Call, calls: Calls, onDone: () -> Unit) {
 
 // Pictures.
 
+/** Under a shared screen there's nobody to be seen. */
+@Composable
+private fun NoLine(page: CallPage, shows: Shows) = DisposableEffect(shows.goes) {
+    if (!shows.goes) {
+        shows.takesOver()
+        page.strip.line.clear()
+    }
+    onDispose {}
+}
+
 /** Somebody's shared screen, as large as there's room, and whose it is. */
 @Composable
 private fun SharedScreen(
-    tether: Tether, room: Room, tile: Tile, owner: String, sounds: List<Tile>, modifier: Modifier, onVolume: OnVolume,
-    onFull: () -> Unit,
+    tether: Tether, room: Room, page: CallPage, shows: Shows, tile: Tile, owner: String, sounds: List<Tile>, modifier: Modifier,
+    onVolume: OnVolume, onFull: () -> Unit,
 ) {
     val low = sideways()
+    val solo = page.screen
+    val still = Looks.still
+    LaunchedEffect(solo, still) { if (!still) solo.move() }
     val zoom = remember(tile.key) { Zoom() }
-    val shape = videoShape(room, tile.video) ?: (16 / 9f)
+    val known = videoShape(room, tile.video)
+    // Its first picture takes a moment. Until then it would only be black, and maybe of another shape.
+    var come by remember(tile.video) { mutableStateOf(tile.video?.let(Shown::has) == true) }
+    val late by produceState(false, tile.video) {
+        delay(1500)
+        value = true
+    }
+    val there = come || late || tile.undecryptable
+    val seen by animateFloatAsState(if (there) 1f else 0f, tween(250), label = "seen")
+    val shape = known ?: (16 / 9f)
     Column(modifier.padding(horizontal = 8.dp), Arrangement.spacedBy(9.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-        Box(Modifier.weight(1f, fill = false).aspectRatio(shape).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
-            TileView(tether, room, tile, Modifier.fillMaxSize().zooms(zoom, shape, onFull), zoom = { zoom.scale })
+        Box(
+            Modifier.weight(1f, fill = false).aspectRatio(shape)
+                .drawnAt(solo, 14f, seen = there, still, { page.all.takeIf { !shows.goes } }) {
+                    alpha = if (shows.taken(SCREEN)) 0f else seen
+                }.background(Color.Black),
+        ) {
+            TileView(tether, room, tile, Modifier.fillMaxSize().zooms(zoom, shape, onFull), zoom = { zoom.scale }) { come = true }
             if (low) {
                 Row(Modifier.align(Alignment.BottomEnd).padding(8.dp), Arrangement.spacedBy(8.dp)) {
                     VolumeButton(sounds, onVolume)
@@ -698,7 +741,14 @@ private fun SharedScreen(
             }
         }
         if (!low) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+            Row(
+                // It goes along with the lower edge of what's over it.
+                Modifier.graphicsLayer {
+                    alpha = page.strip.line.come
+                    translationY = solo.below * density
+                }.fillMaxWidth().padding(horizontal = 4.dp),
+                Arrangement.spacedBy(9.dp), Alignment.CenterVertically,
+            ) {
                 Avatar(owner, 24.dp, rememberPicture(tether, tile.userId))
                 Text(
                     "$owner is sharing", Modifier.weight(1f), style = look(14.0, FontWeight.SemiBold), maxLines = 1,

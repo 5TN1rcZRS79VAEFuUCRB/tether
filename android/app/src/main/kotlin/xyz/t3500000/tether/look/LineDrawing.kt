@@ -322,7 +322,7 @@ fun Motion.window(id: String, seat: Line.Seat): Rect {
 }
 
 /** That much of something, or beyond it, with round corners. */
-private data class Window(val part: Rect, val corner: Float) : Shape {
+internal data class Window(val part: Rect, val corner: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density) =
         Outline.Rounded(RoundRect(part, CornerRadius(corner)))
 }

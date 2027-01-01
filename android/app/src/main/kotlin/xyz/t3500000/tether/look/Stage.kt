@@ -268,11 +268,11 @@ class Stage(private val ways: Ways = ::way) : Moves() {
      * Everybody has their place. [who], with their colours, goes by the core's
      * numbers: the others, then you, then what's shared, if something is. Those
      * who are new go on [from] where they were shown till now. With [still] all
-     * of it is there at once.
+     * of it is there at once, and when the phone has been turned.
      */
     fun set(size: Size, who: List<Pair<String, Hue>>, places: CallPanes, still: Boolean, from: Map<String, Spot> = emptyMap()) {
         val before = panes.associateBy { it.id }
-        val first = before.isEmpty() && from.isEmpty()
+        val atOnce = still || if (before.isEmpty()) from.isEmpty() else size.width != this.size.width
         this.size = size
         this.still = still
         val you = places.people.lastIndex
@@ -283,7 +283,7 @@ class Stage(private val ways: Ways = ::way) : Moves() {
                 it.belongs(place, size, small = if (at == you) 16f else 13f, shared = at > you)
                 val spot = from[id]
                 when {
-                    still || first -> it.settle()
+                    atOnce -> it.settle()
                     id in before -> {}
                     spot != null -> it.begins(spot)
                     else -> it.settle(there = 0f)
@@ -297,8 +297,8 @@ class Stage(private val ways: Ways = ::way) : Moves() {
             )
         }
         val same = new.size == pieces.size && new.zip(pieces).all { (a, b) -> a.from == b.from && a.to == b.to }
-        if (still || first) line.atOnce() else if (!same) line.again()
-        if (still || first) rest.atOnce() else if (before.isEmpty()) rest.again()
+        if (atOnce) line.atOnce() else if (!same) line.again()
+        if (atOnce) rest.atOnce() else if (before.isEmpty()) rest.again()
         pieces = new
         knots = places.knots.map { Tied(Offset(it.x.toFloat(), it.y.toFloat()), it.upright, all[it.of.toInt()]) }
         strung = places.strung.map { all[it.toInt()] }

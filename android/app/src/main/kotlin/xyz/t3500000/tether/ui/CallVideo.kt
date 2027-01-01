@@ -103,11 +103,12 @@ internal fun TileView(
     fit: Boolean = true,
     face: Dp = 72.dp,
     zoom: () -> Float = { 1f },
+    onCome: () -> Unit = {},
 ) {
     Box(modifier.semantics { contentDescription = tile.name }, Alignment.Center) {
         val video = tile.video
         if (video != null && !tile.undecryptable) {
-            VideoView(room, video, tile.mirrored, fit, Modifier.fillMaxSize(), zoom = zoom)
+            VideoView(room, video, tile.mirrored, fit, Modifier.fillMaxSize(), zoom = zoom, onCome = onCome)
         } else if (!tile.screen || tile.undecryptable) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Avatar(tile.name, face, rememberPicture(tether, tile.userId))
@@ -134,7 +135,7 @@ internal fun VideoView(
 ) {
     var renderer by remember { mutableStateOf<TextureViewRenderer?>(null) }
     // It's black until the next picture comes: so here's the last one from where it was shown till now.
-    var last by remember(track) { mutableStateOf(Shown.picture(track)?.asImageBitmap()) }
+    var before by remember(track) { mutableStateOf<Shown.Before?>(Shown.Before(Shown.picture(track))) }
     // Shared screens are shown whole, so the view takes the video's shape.
     val filled = if (fit && shape != null) Modifier.aspectRatio(shape) else Modifier.fillMaxSize()
     Box(modifier, contentAlignment = Alignment.Center) {
@@ -149,7 +150,7 @@ internal fun VideoView(
             onRelease = { it.release() },
             modifier = filled,
         )
-        last?.let {
+        before?.picture?.asImageBitmap()?.let {
             Canvas(filled.clipToBounds()) {
                 val part = partOf(it.width / it.height.toFloat(), shape, size, fit)
                 drawImage(
@@ -167,12 +168,12 @@ internal fun VideoView(
     DisposableEffect(track, view) {
         // Told once, on a thread of its own; a moment later it's on the display.
         val there = {
-            last = null
+            before = null
             come()
         }
         view.addFrameListener({ view.postDelayed(there, 50) }, 0f)
         track.addRenderer(view)
-        val gone = Shown.add(track, view, { known }, seen?.let { { place?.invoke() } }) { side() }
+        val gone = Shown.add(track, view, { known }, { before }, seen?.let { { place?.invoke() } }) { side() }
         onDispose {
             gone()
             track.removeRenderer(view)

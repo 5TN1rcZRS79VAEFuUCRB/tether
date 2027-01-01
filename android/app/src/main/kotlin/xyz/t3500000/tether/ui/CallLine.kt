@@ -243,7 +243,8 @@ internal fun CallLine(
                 if (!goes) {
                     val from = shows?.takesOver().orEmpty()
                     val before = line.knots.associate { it.who.id to it.who.away }
-                    line.set(size, tied.zip(seats), calm = still, from = from)
+                    val turned = before.isNotEmpty() && size.width != line.size.width
+                    line.set(size, tied.zip(seats), calm = still, from = from, turned = turned)
                     // Somebody has just come.
                     if (before.isNotEmpty()) for (one in tied) if (!one.away && before[one.id] != false) line.pluck(one.id, 330f)
                     motion.wake()

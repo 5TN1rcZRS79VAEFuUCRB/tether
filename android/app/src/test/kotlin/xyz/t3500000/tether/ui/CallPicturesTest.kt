@@ -2,12 +2,18 @@ package xyz.t3500000.tether.ui
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xyz.t3500000.tether.core.CallPane
+import xyz.t3500000.tether.core.CallPanes
+import xyz.t3500000.tether.core.PaneKind
+import xyz.t3500000.tether.look.Line
+import xyz.t3500000.tether.look.hueAt
 
 /** Whose picture there is in a video call, and which page that makes. */
 class CallPicturesTest {
@@ -178,6 +184,90 @@ class CallPicturesTest {
             assertEquals(1.7f, it.shapes["bob"])
         }
         assertFalse(look(61_000, off("bob"), off("kim")).pictures)
+    }
+
+    private val hue = hueAt(0)
+    private val display = Size(400f, 800f)
+
+    private fun pane(kind: PaneKind, top: Double, high: Double) = CallPane(kind, 0.0, top, 400.0, high)
+
+    /** Bob, you, and what Bob shares. */
+    private fun CallPage.pictures(vararg ids: String = arrayOf("bob", "you", SCREEN)) = stage.set(
+        display, ids.map { it to hue },
+        CallPanes(
+            listOf(pane(PaneKind.FILLING, 260.0, 260.0), pane(PaneKind.SMALL, 540.0, 260.0)), pane(PaneKind.FILLING, 40.0, 212.0),
+            emptyList(), emptyList(), emptyList(), null,
+        ),
+        still = true,
+    )
+
+    private fun CallPage.line() = strip.line.set(
+        Size(400f, 100f), listOf(Line.Tied("bob") to Line.Seat(Offset(100f, 50f), 50f), Line.Tied("you") to Line.Seat(Offset(300f, 50f), 50f)),
+        calm = true,
+    )
+
+    /** Whoever is shown in another way goes on from where they were, and so does a shared screen. */
+    @Test
+    fun aSharedScreenGoesAlongWithEverybody() {
+        val page = CallPage()
+        assertTrue("the page wasn't there", page.over(Way.PICTURES).isEmpty())
+        page.pictures()
+        val below = Rect(8f, 300f, 392f, 516f)
+        page.over(Way.STRIP).let {
+            assertEquals(setOf("bob", "you", SCREEN), it.keys)
+            assertEquals(Rect(0f, 40f, 400f, 252f), it.getValue(SCREEN).place)
+        }
+        page.line()
+        page.screen.belongs(below, 14f, 400f, seen = true, still = false)
+        assertEquals("it isn't there yet", 40f, page.screen.place.top)
+        assertTrue("nothing is new", page.over(Way.STRIP).isEmpty())
+        assertEquals("nor does it begin again", 40f, page.screen.place.top)
+
+        // And back, from wherever it is by then.
+        page.screen.belongs(below, 14f, 400f, seen = true, still = true)
+        page.over(Way.PICTURES).let {
+            assertEquals(setOf("bob", "you", SCREEN), it.keys)
+            assertEquals(below, it.getValue(SCREEN).place)
+        }
+        assertTrue("everybody begins there", page.stage.panes.isEmpty())
+    }
+
+    /** Nobody has seen anything of it yet, so there's nothing that could go on. */
+    @Test
+    fun aSharedScreenWithoutAPictureIsJustThere() {
+        val page = CallPage()
+        page.over(Way.STRIP)
+        page.line()
+        page.screen.belongs(Rect(8f, 300f, 392f, 516f), 14f, 400f, seen = false, still = false)
+        assertEquals(setOf("bob", "you"), page.over(Way.PICTURES).keys)
+        // It's shared for the first time once everybody is on the line.
+        val later = CallPage()
+        later.over(Way.LINE)
+        later.over(Way.STRIP)
+        later.screen.belongs(Rect(8f, 300f, 392f, 516f), 14f, 400f, seen = true, still = false)
+        assertEquals(300f, later.screen.place.top)
+    }
+
+    @Test
+    fun aPageThatWasClosedBeginsAnew() {
+        val page = CallPage()
+        page.over(Way.PICTURES)
+        page.pictures()
+        page.over(Way.STRIP)
+        page.gone()
+        assertTrue(page.over(Way.STRIP).isEmpty())
+        page.screen.belongs(Rect(8f, 300f, 392f, 516f), 14f, 400f, seen = true, still = false)
+        assertEquals(300f, page.screen.place.top)
+    }
+
+    /** What goes only shows who isn't shown in the new way: else there'd be two of them. */
+    @Test
+    fun nobodyIsThereTwice() {
+        val page = CallPage()
+        val goes = Shows(page, Way.LINE, goes = true, setOf("bob", SCREEN))
+        assertTrue(goes.taken("bob") && goes.taken(SCREEN))
+        assertFalse("there's no other place for them", goes.taken("kim"))
+        assertFalse("here they are", Shows(page, Way.PICTURES, goes = false, setOf("bob")).taken("bob"))
     }
 
     @Test

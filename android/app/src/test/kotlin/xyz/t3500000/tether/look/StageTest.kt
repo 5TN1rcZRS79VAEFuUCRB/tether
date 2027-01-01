@@ -342,6 +342,24 @@ class StageTest {
         assertEquals(1f, stage.beside)
     }
 
+    /** Android turns all of the display then. */
+    @Test
+    fun withAPhoneThatHasBeenTurnedEverybodyIsInTheirPlace() {
+        val stage = stage(three, "bob", "robin", "you")
+        val beside = places(
+            pane(PaneKind.FILLING, 0, 0, 396, 400), pane(PaneKind.FILLING, 404, 0, 396, 400), pane(PaneKind.SMALL, 700, 260, 86, 129),
+            pieces = listOf(CallPiece(400.0, 0.0, 400.0, 400.0, listOf(0u, 1u), null)), strung = listOf(2u),
+        )
+        stage.set(Size(800f, 400f), who("bob", "robin", "you"), beside, false)
+        assertAt(Rect(404f, 0f, 800f, 400f), stage.at("robin"))
+        assertEquals("the line as well", 1f, stage.come)
+        assertFalse("there's nothing left to do", stage.run(0.1))
+        // When there's only less room below, they glide.
+        val lower = beside.copy(people = beside.people.dropLast(1) + pane(PaneKind.SMALL, 700, 160, 86, 129))
+        stage.set(Size(800f, 300f), who("bob", "robin", "you"), lower, false)
+        assertAt(Rect(700f, 260f, 786f, 389f), stage.at("you"))
+    }
+
     @Test
     fun nothingMovesWhenItMayNot() {
         val stage = stage(two, "bob", "you", still = true)

@@ -188,7 +188,8 @@ class Line(
     internal var links: List<Link> = emptyList()
         private set
     private var time = 0.0
-    private var size = Size.Zero
+    var size = Size.Zero
+        private set
 
     /** Where all of it is on the page, as far as somebody said so, and where everybody was there until now. */
     private var lies: Offset? = null
@@ -207,12 +208,13 @@ class Line(
     /**
      * Everybody who should be on it, in their order, where they belong, and
      * where the line comes from and goes on to. With `calm` they're there at
-     * once. With `there` those of the first time are. Otherwise they go on
-     * `from` where they were shown till now, if they were.
+     * once, and when the phone has been `turned`. With `there` those of the
+     * first time are. Otherwise they go on `from` where they were shown till
+     * now, if they were.
      */
     fun set(
         size: Size, people: List<Pair<Tied, Seat>>, start: End? = null, end: End? = null, calm: Boolean = false, there: Boolean = false,
-        from: Map<String, Spot> = emptyMap(),
+        from: Map<String, Spot> = emptyMap(), turned: Boolean = false,
     ) {
         this.size = size
         this.calm = calm
@@ -249,7 +251,8 @@ class Line(
             val most = 1 + deepest * deepest / (0.375f * far * far)
             link.rest = far * if (link.turn) 1.25f else min(slack, most)
         }
-        if (calm || first && there) {
+        if (turned) lies = null
+        if (calm || turned || first && there) {
             settle()
         } else if (from.isNotEmpty()) {
             this.from = from
