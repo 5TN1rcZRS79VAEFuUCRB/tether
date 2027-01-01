@@ -179,9 +179,7 @@ final class Call {
         var videos: [String: RemoteVideoTrack] = [:]
         func add(_ participant: Participant, local: Bool) {
             guard let identity = participant.identity?.stringValue else { return }
-            func publication(_ source: Track.Source) -> TrackPublication? {
-                participant.trackPublications.values.first { $0.source == source }
-            }
+            func publication(_ source: Track.Source) -> TrackPublication? { participant.sends.first { $0.source == source } }
             let given = participant.name ?? ""
             let name = local ? "You" : given.isEmpty ? identity : given
             let voice = publication(.microphone)
@@ -272,7 +270,7 @@ final class Call {
         let before = voices
         voices = [:]
         for participant in room.remoteParticipants.values {
-            let voice = participant.trackPublications.values.first { $0.source == .microphone }
+            let voice = participant.sends.first { $0.source == .microphone }
             guard let identity = participant.identity?.stringValue, let track = voice?.track as? RemoteAudioTrack else { continue }
             if let known = before[identity], known.track === track {
                 voices[identity] = known
@@ -1309,6 +1307,10 @@ extension Calls: RoomDelegate {
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnsubscribeTrack publication: RemoteTrackPublication) {
         changed(room)
+    }
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnpublishTrack publication: RemoteTrackPublication) {
+        changed(room) { _ in publication.isTakenBack() }
     }
 
     nonisolated func room(_ room: Room, participant: Participant, trackPublication: TrackPublication, didUpdateIsMuted isMuted: Bool) {

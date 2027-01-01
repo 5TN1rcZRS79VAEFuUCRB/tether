@@ -3,6 +3,20 @@ import Network
 import os
 import SwiftUI
 
+@MainActor private let takenBack = NSHashTable<TrackPublication>.weakObjects()
+
+extension RemoteTrackPublication {
+    /// Whoever sent this doesn't any more. If that happens just as it comes in, LiveKit counts it among what they send all
+    /// the same, until there's other news of them: as if their camera were on, though there's nothing to see of them.
+    @MainActor
+    func isTakenBack() { takenBack.add(self) }
+}
+
+extension Participant {
+    /// What somebody sends, or you do.
+    @MainActor var sends: [TrackPublication] { trackPublications.values.filter { !takenBack.contains($0) } }
+}
+
 /// Where the videos of a call are on screen, and how big.
 @MainActor
 enum Shown {
@@ -242,7 +256,7 @@ final class Incoming {
     /// What has come into sight can't wait for the next look.
     private func askForWhatIsShown() {
         for person in room.remoteParticipants.values where !undecryptable.contains(person.identity?.stringValue ?? "") {
-            for case let publication as RemoteTrackPublication in person.trackPublications.values {
+            for case let publication as RemoteTrackPublication in person.sends {
                 guard let video = publication.track as? VideoTrack,
                       let asks = watch.shown(id: publication.sid.stringValue, side: UInt32(Shown.side(video)))
                 else { continue }
@@ -260,7 +274,7 @@ final class Incoming {
         var tracks: [CallTrack] = []
         var pair: IceCandidatePairStatistics?
         for person in room.remoteParticipants.values {
-            for case let publication as RemoteTrackPublication in person.trackPublications.values {
+            for case let publication as RemoteTrackPublication in person.sends {
                 let statistics = publication.track?.statistics
                 let counters = publication.track == nil ? nil : Self.counters(statistics)
                 guard let track = callTrack(publication, of: person, counters: counters) else { continue }
