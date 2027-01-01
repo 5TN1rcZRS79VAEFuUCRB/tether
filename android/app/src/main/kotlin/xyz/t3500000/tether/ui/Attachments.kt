@@ -1,5 +1,7 @@
 package xyz.t3500000.tether.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +43,7 @@ import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.Hops
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.LocalOrigins
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
@@ -51,24 +56,33 @@ import xyz.t3500000.tether.look.speaker
 internal fun AlbumView(client: TetherClient, members: List<Message>, hop: Hops.Hop?, onSave: (List<Attachment>) -> Unit, onMenu: () -> Unit) {
     val all = members.mapNotNull { message -> (message.body as? MessageBody.Attachment)?.attachment?.let { message to it } }
     val (pictures, others) = all.partition { (_, attachment) -> attachment.viewable }
+    val sights = remember(pictures) { pictures.map { (message, shown) -> Sight(shown, message) } }
     val open = LocalViewer.current
     val pager = rememberPagerState { pictures.size }
     val room = remember(pictures) { albumPage(pictures.map { it.second }) }
     val hue = speaker
+    val origins = LocalOrigins.current
+    // The one that's shown on the whole screen.
+    val large by remember(origins, sights) { derivedStateOf { sights.indexOfFirst { it.id == origins.away } } }
+    val here by animateFloatAsState(if (large < 0) 1f else 0f, tween(150))
+    // Turned to another one there: that goes back into its place from there.
+    LaunchedEffect(large) { if (large >= 0) pager.scrollToPage(large) }
     Column(Modifier.padding(vertical = 2.dp), Arrangement.spacedBy(6.dp)) {
         if (pictures.isNotEmpty()) {
             Box(Modifier.landing(hop?.pictures).clip(RoundedCornerShape(13.dp)).background(Shade.up)) {
                 HorizontalPager(pager, Modifier.size(room), pageSpacing = Hops.BESIDE.dp) { page ->
-                    val (message, shown) = pictures[page]
-                    val sight = remember(shown, message) { Sight(shown, message) }
+                    val sight = sights[page]
                     val place = "${page + 1} of ${pictures.size}".takeIf { pictures.size > 1 }
-                    if (shown.mime.startsWith("video/")) {
+                    if (sight.attachment.mime.startsWith("video/")) {
                         VideoMessage(client, sight, open, onMenu, room, place)
                     } else {
                         Picture(client, sight, open, onMenu, room, place)
                     }
                 }
-                if (pictures.size > 1) OnPicture("${pager.currentPage + 1}/${pictures.size}", Modifier.align(Alignment.TopEnd).clearAndSetSemantics {})
+                if (pictures.size > 1) {
+                    val corner = Modifier.align(Alignment.TopEnd).graphicsLayer { alpha = here }.clearAndSetSemantics {}
+                    OnPicture("${pager.currentPage + 1}/${pictures.size}", corner)
+                }
             }
         }
         if (pictures.size > 1) {

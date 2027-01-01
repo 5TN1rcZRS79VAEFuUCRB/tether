@@ -348,6 +348,7 @@ struct AlbumView: View {
         let side: CGFloat = 260
         let all = all
         let pictures = all.filter(\.attachment.viewable)
+        let large = pictures.firstIndex { $0.id == Origins.shared.away }
         VStack(alignment: .leading, spacing: 4) {
             if !pictures.isEmpty {
                 // One at a time: swipe sideways for the next.
@@ -367,14 +368,20 @@ struct AlbumView: View {
                 .indexViewStyle(.page(backgroundDisplayMode: .always))
                 .frame(width: side, height: side)
                 .clipShape(.rect(cornerRadius: 13))
+                // With the one that's shown large, its dots are gone too.
+                .opacity(large == nil ? 1 : 0)
                 .overlay(alignment: .topTrailing) {
                     if pictures.count > 1 {
                         Text("\(page + 1)/\(pictures.count)")
                             .modifier(OnPicture())
                             .allowsHitTesting(false)
                             .accessibilityLabel("\(page + 1) of \(pictures.count)")
+                            .opacity(large == nil ? 1 : 0)
+                            .animation(.easeOut(duration: 0.15), value: large == nil)
                     }
                 }
+                // Turned to another one there: that goes back into its place from there.
+                .onChange(of: large) { if let large { withTransaction(.still) { page = large } } }
                 // All of them together have one place.
                 .environment(\.flying, nil)
                 .lands(.pictures)
