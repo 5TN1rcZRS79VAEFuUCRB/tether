@@ -714,6 +714,22 @@ final class CallPageTests: XCTestCase {
         }
     }
 
+    /// Nobody knows any more where they were when everybody was shown in another way.
+    func testWhoHasLeftComesBackAnew() async throws {
+        let call = Call.pretended("talk ---", conversation("bob", "kim"), video: false)
+        let window = try window(call, Shown())
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .seconds(0.5))
+        XCTAssertEqual(call.page.way, .line)
+        call.pretend("talk UU-", [person("bob"), person("kim")])
+        try await Task.sleep(for: .seconds(0.7))
+        XCTAssertEqual(call.page.way, .pictures)
+        call.pretend("talk U-", [person("bob")])
+        try await Task.sleep(for: .seconds(1.8))
+        XCTAssertNil(call.page.pose("id-kim"))
+        XCTAssertNotNil(call.page.pose("id-bob"))
+    }
+
     /// Somebody answers, and gets the display while you get small: neither hides the other, whoever is larger just then.
     func testWhoAnswersIsntHiddenByYou() async throws {
         let call = Call.pretended("ring U", conversation("bob"), video: true)
@@ -760,6 +776,13 @@ final class CallPageTests: XCTestCase {
             XCTAssertEqual(Set(videos(window).keys), views, soon)
             XCTAssertEqual(clear(window), views.map { _ in 1 }, soon)
         }
+        // Until that comes it would be black.
+        let call = Call.pretended("Dark --", conversation("bob"), video: false)
+        let window = try window(call, Shown())
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .seconds(0.7))
+        XCTAssertEqual(call.page.way, .strip)
+        XCTAssertEqual(clear(window), [0])
     }
 
     // MARK: For a screen reader

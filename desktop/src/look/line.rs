@@ -1330,6 +1330,12 @@ mod tests {
             line.place("b").expect("on the line").at.1
         });
         assert!(swings.fold(0.0, f64::max) > 465.0);
+        // Only where there's an edge: elsewhere it's drawn below, too.
+        let mut free = Line::new(5.0, 1.1, gdk::RGBA::BLACK);
+        set(&mut free, 490.0, 40.0);
+        run(&mut free, 8.0);
+        let lowest = all_of(&free).into_iter().map(|(_, y)| y).fold(0.0, f64::max);
+        assert!(lowest > 500.0, "it hangs down to {lowest}");
     }
 
     /// Those of six seats, in that order, on a line that's been there.
@@ -1341,9 +1347,9 @@ mod tests {
         line.set((900.0, 500.0), &people, None, None, false);
     }
 
-    /// All of the line, from the first to the last.
+    /// All of the line as it's drawn, from the first to the last.
     fn all_of(line: &Line) -> Vec<Point> {
-        (0..line.links.len()).flat_map(|at| line.points(at, 40)).collect()
+        (0..line.links.len()).flat_map(|at| line.path(at)).collect()
     }
 
     /// How far the points of one are from the other at most.
@@ -1423,9 +1429,14 @@ mod tests {
             run(&mut line, 8.0);
             let was = all_of(&line);
             seated(&mut line, after);
+            // It's one piece that hangs as they did, and goes round as one of
+            // them did.
+            let (joined, round) = (&line.links[after.len() - 2], if after.len() > 3 { 1.0 } else { 0.0 });
+            let off_middle = joined.was.as_ref().map_or(f64::MAX, |was| length(was.off(0.5)));
+            assert!((joined.turned.at - round).abs() < 0.01 && off_middle < 1.0, "{after:?}: {off_middle}");
             // It goes on through where they were.
             let is = all_of(&line);
-            assert!(off(&is, &was) < 1.0 && off(&was, &is) < 3.0, "{after:?}: {} {}", off(&is, &was), off(&was, &is));
+            assert!(off(&is, &was) < 1.5 && off(&was, &is) < 3.0, "{after:?}: {} {}", off(&is, &was), off(&was, &is));
             assert!(line.loose.is_empty());
             let tips = |line: &Line| {
                 let all = all_of(line);
@@ -1448,6 +1459,33 @@ mod tests {
             seated(&mut other, after);
             run(&mut other, 9.0);
             assert!(off(&all_of(&line), &all_of(&other)) < 1.0);
+        }
+        // Six, of whom only the first and the last stay: that's further out than
+        // a piece between two can be, and it doesn't jump either.
+        seated(&mut line, &["a", "b", "c", "d", "e", "you"]);
+        run(&mut line, 8.0);
+        let was = all_of(&line);
+        seated(&mut line, &["a", "you"]);
+        assert!(off(&all_of(&line), &was) < 5.0, "it's off by {}", off(&all_of(&line), &was));
+        run(&mut line, 1.0 / 60.0);
+        assert!(off(&all_of(&line), &was) < 60.0, "it jumps by {}", off(&all_of(&line), &was));
+        // Where nothing moves it's there at once.
+        line.calm();
+        assert!(line.links[0].was.is_none());
+    }
+
+    #[test]
+    fn it_goes_on_until_nothing_is_left_of_what_it_was_like() {
+        let mut line = on_a_line(2);
+        assert!(!run(&mut line, 8.0) && !line.is_quick());
+        let now = line.points(0, was::PARTS);
+        let lower = |part: f64| {
+            let (x, y) = part_of(&now, part);
+            (x, y + 30.0)
+        };
+        line.links[0].was = Some(Was::new(&now, lower, Vec::new()));
+        while line.links[0].was.is_some() {
+            assert!(line.is_quick() && run(&mut line, 1.0 / 60.0) | line.links[0].was.is_none());
         }
     }
 
@@ -1525,8 +1563,18 @@ mod tests {
         let ([first], [second]) = (&looks(&line, 0)[..], &looks(&line, 1)[..]) else { panic!("not one each") };
         assert_eq!((first.colours[0], second.colours[4]), (all[0], all[all.len() - 1]));
         assert_eq!(first.colours[4], second.colours[0]);
+        // And goes again at once: most of what's seen is still what it was like
+        // before they came, and a little later what it's like with them.
+        for (after, colours) in [(0.05, 5), (0.2, one.len())] {
+            set(&mut line, &[("a", 0), ("b", 1), ("you", 2)]);
+            run(&mut line, after);
+            set(&mut line, &[("a", 0), ("you", 2)]);
+            assert!(looks(&line, 0).iter().all(|look| look.colours.len() == colours), "{after}: {:?}", looks(&line, 0));
+            run(&mut line, 1.0);
+        }
         // Who somebody is turns out: only the colours change.
-        run(&mut line, 1.0);
+        set(&mut line, &[("a", 0), ("b", 1), ("you", 2)]);
+        run(&mut line, 8.0);
         let (was, before) = (all_of(&line), line.colours(0, false));
         line.rename("b", "c");
         set(&mut line, &[("a", 0), ("c", 3), ("you", 2)]);
@@ -1538,14 +1586,20 @@ mod tests {
             still.len() == before.len() && still.iter().zip(&before).all(|(now, before)| apart(now, before) < 0.01)
         );
         assert!(line.colours(0, false).last().zip(still.last()).is_some_and(|(now, before)| apart(now, before) > 0.1));
-        run(&mut line, 0.1);
-        assert!(line.is_quick() && line.was("c").is_some_and(|(_, left)| (0.4..0.8).contains(&left)));
+        assert!(run(&mut line, 0.1) && line.is_quick(), "it stops in the middle of that");
+        assert!(line.was("c").is_some_and(|(_, left)| (0.4..0.8).contains(&left)));
         run(&mut line, 0.9);
         assert!(line.was("c").is_none());
         // Where nothing moves it has them at once.
         set(&mut line, &[("a", 0), ("c", 4), ("you", 2)]);
         line.calm();
         assert!(line.was("c").is_none());
+        // What's drawn back from the first one who goes begins in the colours
+        // that it had at the other end.
+        let mut all = line.colours(0, false);
+        all.reverse();
+        set(&mut line, &[("c", 4), ("you", 2)]);
+        assert_eq!(line.loose[0].looks[0].colours, all);
     }
 
     #[test]

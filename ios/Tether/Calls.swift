@@ -1358,10 +1358,11 @@ extension Data {
 extension Call {
     /// Looks like a call with whoever is in the chat, for tests and pictures. "ring": nobody is there yet; "talk" and
     /// "share": all of them are, and in the second one the first of them shares a screen; in "soon" too, but nothing of it
-    /// has come yet. After that, whose cameras are on, with yours at the end: "talk uw-u" (upright, wide, not at all,
-    /// upright). At last who of a group isn't there, or is even being rung: "talk --- -theo,priya". With a capital letter
-    /// it's no still picture but a video, in which something moves: "Share Uw". "1" is what most tests are about: a shared
-    /// screen, or if it's a video call, all of your cameras.
+    /// has come yet, and in "dark" it's known how large it is, but its first picture never comes. After that, whose cameras
+    /// are on, with yours at the end: "talk uw-u" (upright, wide, not at all, upright). At last who of a group isn't there,
+    /// or is even being rung: "talk --- -theo,priya". With a capital letter it's no still picture but a video, in which
+    /// something moves: "Share Uw". "1" is what most tests are about: a shared screen, or if it's a video call, all of your
+    /// cameras.
     ///
     /// More of them, with "|" in between, come one after the other, again and again, for three seconds each or for as long
     /// as they say: "talk uu|0.5 share uu".
@@ -1424,12 +1425,12 @@ extension Call {
         var tiles: [Tile] = []
         for (at, person) in there.enumerated() {
             tiles.append(tile(person.userId, person.username, films.dropLast().dropFirst(at).first, loud: at == 0 ? loud : 0, muted: at == 2))
-            guard at == 0, way == "share" || way == "soon" else { continue }
+            guard at == 0, ["share", "soon", "dark"].contains(way) else { continue }
             let (size, moves, soon) = (CGSize(width: 1280, height: 720), words[0] != way, way == "soon")
             tiles.append(Tile(
                 id: person.userId + "/screen", identity: person.userId, name: "\(person.username)'s screen", local: false, screen: true,
-                video: moves ? Reel.of("screen", size).track : nil, on: true, size: soon ? nil : size, muted: false, undecryptable: false,
-                sound: true, still: moves || soon ? nil : Reel.still("screen", size)
+                video: way == "dark" ? Reel.nothing : moves ? Reel.of("screen", size).track : nil, on: true, size: soon ? nil : size,
+                muted: false, undecryptable: false, sound: true, still: moves || soon ? nil : Reel.still("screen", size)
             ))
         }
         return (way == "ring", away, tiles + [tile("you", "you", films.last)])
@@ -1441,6 +1442,8 @@ extension Call {
     private final class Reel {
         private static var reels: [String: Reel] = [:]
         private static var stills: [String: UIImage] = [:]
+        /// Of which there's never a picture.
+        static let nothing = LocalVideoTrack.createBufferTrack(source: .camera)
         let track: LocalVideoTrack
 
         /// The same one each time.

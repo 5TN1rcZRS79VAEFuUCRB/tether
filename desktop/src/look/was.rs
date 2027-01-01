@@ -180,14 +180,32 @@ mod tests {
     #[test]
     fn a_part_of_what_it_was_like_has_its_colours() {
         let colour = |red: f32| gdk::RGBA::new(red, 0.0, 0.0, 1.0);
-        let look = Look { from: 0.2, to: 0.6, colours: vec![colour(0.0), colour(1.0)], away: false };
+        let look = Look { from: 0.2, to: 0.6, colours: vec![colour(0.0), colour(1.0)], away: true };
         assert!(look.within(0.0, 0.2).is_none() && look.within(0.6, 1.0).is_none());
         let half = look.within(0.0, 0.4).expect("it's there");
         assert!((half.from - 0.5).abs() < 1e-9 && (half.to - 1.0).abs() < 1e-9);
-        assert!(half.colours[0].red().abs() < 1e-6 && (half.colours[4].red() - 0.5).abs() < 1e-6);
+        assert!(half.colours[0].red().abs() < 1e-6 && (half.colours[4].red() - 0.5).abs() < 1e-6 && half.away);
         let mut turned = half.clone();
         turned.turn();
         assert!((turned.to - 0.5).abs() < 1e-9 && turned.from.abs() < 1e-9 && turned.colours[4] == half.colours[0]);
+    }
+
+    #[test]
+    fn what_is_left_goes_on_while_it_hangs_otherwise_again_and_again() {
+        let piece = |at: f64| [(at, 0.0), (at + 10.0, 0.0)];
+        let look = Look { from: 0.0, to: 1.0, colours: vec![gdk::RGBA::RED], away: false };
+        // It was 100 further, and while that gets less, somebody changes the
+        // window's size.
+        let mut was = Was::new(&piece(100.0), |part| on(&piece(0.0), part), vec![look]);
+        for step in 1..=96 {
+            was.go_on(1.0 / 240.0);
+            let (left, far) = (was.left(), 100.0 + 0.1 * f64::from(step - 1) + was.off(0.0).0);
+            was = Was::bent(&piece(100.0 + 0.1 * f64::from(step)), &piece(far), Some(was)).expect("there's some left");
+            assert!(was.left() == left && was.looks.len() == 1, "its colours are forgotten");
+        }
+        assert!(was.off(0.0).0.abs() < 10.0 && was.left() < 0.05, "{} {}", was.off(0.0).0, was.left());
+        // Where there was nothing, nothing is left of that.
+        assert_eq!(Was::new(&piece(0.0), |_| (0.0, 0.0), Vec::new()).left(), 0.0);
     }
 
     #[test]
