@@ -188,10 +188,15 @@ impl Home {
         let hue = look::hue_of(&conversation.title);
         look::wear(&button, hue);
         let id = conversation.id.clone();
+        // With several people there's nobody it's about.
+        let other = conversation.members.first().filter(|_| conversation.kind != ConversationKind::Group);
+        let other = other.map(|person| person.user_id.clone());
         button.connect_clicked(clone!(
             #[weak]
             ui,
-            move |_| ui.join_or_show(&id)
+            #[weak(rename_to = rope)]
+            self.rope,
+            move |_| ui.join_from(&id, |pages| rope.whereabouts(other.as_ref()?, pages))
         ));
         let mut people = call.people.clone();
         // Not known yet, or nobody else is there: it's still theirs.

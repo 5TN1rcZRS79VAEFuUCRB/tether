@@ -4,15 +4,15 @@
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
 use super::{
-    Hue, Ink,
+    Hue, Ink, Whereabouts,
     line::Point,
     moving::{Moving, turn},
 };
-use crate::zoom::px;
+use crate::zoom::{px, zoom};
 
 /// How thick it is beside a word or a name, and how far from the picture.
-pub const THICK: f64 = 2.5;
-pub const GAP: f64 = 2.0;
+const THICK: f64 = 2.5;
+const GAP: f64 = 2.0;
 /// The same round a large picture that's there by itself.
 const LARGE: (f64, f64) = (3.5, 3.0);
 /// How much of it there is round whoever talks.
@@ -151,6 +151,13 @@ impl Ring {
             self.queue_draw();
         }
     }
+
+    /// Where their picture is, on `other`.
+    pub fn whereabouts(&self, other: &impl IsA<gtk::Widget>) -> Option<Whereabouts> {
+        let picture = self.first_child()?.compute_bounds(other)?;
+        let (thick, gap) = self.imp().size.get();
+        Some(Whereabouts { picture, thick: thick * zoom(), gap: gap * zoom() })
+    }
 }
 
 mod imp {
@@ -214,12 +221,11 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
             let (Some(picture), Some(hue)) = (obj.first_child(), self.hue.get()) else { return };
-            let zoom = f64::from(px(100)) / 100.0;
             let middle = (f64::from(obj.width()) / 2.0, f64::from(obj.height()) / 2.0);
             let (thick, gap) = self.size.get();
-            let across = f64::from(picture.width()) + 2.0 * (gap + thick) * zoom;
+            let across = f64::from(picture.width()) + 2.0 * (gap + thick) * zoom();
             // What's behind it is its colour in the style sheet.
-            round(snapshot, hue, middle, across, thick * zoom, obj.color());
+            round(snapshot, hue, middle, across, thick * zoom(), obj.color());
             obj.snapshot_child(&picture, snapshot);
         }
     }

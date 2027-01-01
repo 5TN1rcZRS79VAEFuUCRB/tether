@@ -22,7 +22,7 @@ mod stage;
 mod view;
 mod volume;
 
-pub use view::texture;
+pub use view::{CallWindow, texture};
 
 use std::{
     cell::{Cell, RefCell},
@@ -36,7 +36,7 @@ use adw::prelude::*;
 use anyhow::Context as _;
 use gtk::glib::{self, clone};
 use tether_core::{
-    Announcement, AnnouncementKind, CallJoin, ConversationKind,
+    Announcement, AnnouncementKind, CallJoin, ConversationKind, Person,
     call::absent::{Absent, Ringing as Rung},
 };
 
@@ -45,9 +45,9 @@ use self::{
     card::Card,
     engine::{Connection, Engine, Switches, Update},
     ring::{Ringer, Sound},
-    view::{CallWindow, ME},
+    view::ME,
 };
-use crate::{dialogs, memory, rt, ui::Ui};
+use crate::{dialogs, look::Whereabouts, memory, rt, ui::Ui};
 
 /// How long an incoming call rings, and how long an outgoing one waits for an answer.
 const RING_SECONDS: u32 = 45;
@@ -89,11 +89,11 @@ pub struct Calls {
 /// What the main window shows of a call.
 #[derive(Clone)]
 pub struct CallPage {
-    pub root: gtk::Widget,
+    pub window: Rc<CallWindow>,
     /// The conversation's.
     pub title: String,
-    /// Goes over the chat while the call is out of sight.
-    pub bar: gtk::Widget,
+    /// Its id.
+    pub chat: String,
 }
 
 /// The call's buttons, for the keyboard.
@@ -194,9 +194,11 @@ impl Active {
 struct Ringing {
     conversation_id: String,
     call_id: String,
+    /// Who rang.
+    caller: String,
     video: bool,
     /// There as long as this is.
-    _card: Card,
+    card: Card,
     _ringer: Option<Ringer>,
     timeout: Option<glib::SourceId>,
 }
@@ -206,6 +208,8 @@ struct Told {
     conversation_id: String,
     message_id: String,
     call_id: String,
+    /// Who started it.
+    caller: String,
     card: Card,
 }
 
@@ -243,7 +247,7 @@ impl Calls {
 
     /// Call everyone in a conversation.
     pub fn start(self: &Rc<Self>, conversation_id: &str, video: bool) {
-        self.open(conversation_id, None, video);
+        self.open(conversation_id, None, video, None);
     }
 
     /// Join a call someone started. Answering a video call turns your camera on.
@@ -253,11 +257,25 @@ impl Calls {
     }
 
     fn join_with(self: &Rc<Self>, conversation_id: &str, call_id: &str, video: bool) {
+        // Whoever rang, or started it, goes into the call from there.
+        let from = |its: &str, caller: &str, card: &Card| {
+            let from = card.leaves(&self.ui().filter(|_| its == call_id)?.pages)?;
+            Some((caller.to_owned(), from))
+        };
+        let rang = self.ringing.borrow().as_ref().and_then(|rang| from(&rang.call_id, &rang.caller, &rang.card));
+        let told = self.told.borrow().as_ref().and_then(|told| from(&told.call_id, &told.caller, &told.card));
         self.stop_ringing(false);
-        self.open(conversation_id, Some(call_id.to_owned()), video);
+        self.open(conversation_id, Some(call_id.to_owned()), video, rang.or(told));
     }
 
-    fn open(self: &Rc<Self>, conversation_id: &str, call_id: Option<String>, video: bool) {
+    /// `from`: somebody who's in it, and where they are in the window so far.
+    fn open(
+        self: &Rc<Self>,
+        conversation_id: &str,
+        call_id: Option<String>,
+        video: bool,
+        from: Option<(String, Whereabouts)>,
+    ) {
         let Some(ui) = self.ui() else { return };
         if let Some(active) = self.active.borrow().as_ref() {
             ui.show_call();
@@ -306,11 +324,21 @@ impl Calls {
             unheard: RefCell::default(),
             hidden: RefCell::default(),
         });
-        active.window.set_status(Some(match call_id {
-            Some(_) => "Joining…",
-            None if dm => "Calling…",
-            None => WAITING,
-        }));
+        match &call_id {
+            Some(call_id) => {
+                let known = ui.client.ongoing_calls().unwrap_or_default().remove(conversation_id);
+                let known = known.filter(|call| call.call_id == *call_id).map(|call| call.people).unwrap_or_default();
+                let there = match dm {
+                    true => conversation.members.clone(),
+                    false => who_is_there(&conversation.members, &known, from.as_ref().map(|(caller, _)| &**caller)),
+                };
+                active.window.joins(there.into_iter().map(|one| {
+                    let picture = ui.picture(&one.user_id);
+                    (one.user_id, one.username, picture)
+                }));
+            }
+            None => active.window.set_status(Some(if dm { "Calling…" } else { WAITING })),
+        }
         active.window.absent.connect_ring(clone!(
             #[weak(rename_to = calls)]
             self,
@@ -404,11 +432,15 @@ impl Calls {
         ));
         // Before it's shown: the chat's own button says that this is in it.
         *self.active.borrow_mut() = Some(active.clone());
-        ui.set_call(Some(CallPage {
-            root: active.window.root.clone().upcast(),
-            title: conversation.title.clone(),
-            bar: active.window.bar.clone().upcast(),
-        }));
+        let flight = from.and_then(|(caller, from)| active.window.flight(from, Some(&caller)));
+        ui.set_call(
+            Some(CallPage {
+                window: active.window.clone(),
+                title: conversation.title.clone(),
+                chat: conversation_id.to_owned(),
+            }),
+            flight,
+        );
         self.show_absent(&active);
         self.hold_keys();
         if let Some((_, toast)) = self.left.take() {
@@ -466,7 +498,7 @@ impl Calls {
                 active.window.set_muted(ME, true);
                 ui.toast("No microphone found. Others can't hear you.");
             }
-            active.window.connected();
+            active.window.connected(&engine.identities());
             active.connected.set(Some(Instant::now()));
             calls.watch_sizes(&active);
             Self::watch_microphone(&active);
@@ -1176,7 +1208,7 @@ impl Calls {
         // Who never got into someone else's call can't tell who's there.
         let alone = active.window.people() == 0 && (active.started.get() || active.connected.get().is_some());
         if let Some(ui) = self.ui() {
-            ui.set_call(None);
+            ui.set_call(None, None);
         }
         if let Some(engine) = active.engine.borrow_mut().take() {
             self.finish(async move { engine.leave().await });
@@ -1289,8 +1321,8 @@ impl Calls {
                 }
             ),
         );
-        let (conversation_id, message_id) = (conversation_id.clone(), id.clone());
-        self.told.replace(Some(Told { conversation_id, message_id, call_id, card }));
+        let (conversation_id, message_id, caller) = (conversation_id.clone(), id.clone(), message.sender_user_id);
+        self.told.replace(Some(Told { conversation_id, message_id, call_id, caller, card }));
         true
     }
 
@@ -1368,8 +1400,9 @@ impl Calls {
         *self.ringing.borrow_mut() = Some(Ringing {
             conversation_id: conversation_id.to_owned(),
             call_id: call_id.to_owned(),
+            caller: from_user_id.to_owned(),
             video,
-            _card: card,
+            card,
             _ringer: (!quiet).then(|| Ringer::start(Sound::Ring)).flatten(),
             timeout: Some(timeout),
         });
@@ -1524,10 +1557,55 @@ fn user_of(identity: &str) -> &str {
     identity.split_once(':').map_or(identity, |(user, _)| user)
 }
 
+/// Who of a group's members is in its call already: those who are known to be,
+/// and whoever rang from there.
+fn who_is_there(members: &[Person], known: &[Person], rang: Option<&str>) -> Vec<Person> {
+    // You may be in it as well, with another device.
+    let there = known.iter().filter(|one| members.iter().any(|member| member.user_id == one.user_id));
+    let caller = members
+        .iter()
+        .filter(|member| Some(&*member.user_id) == rang && !known.iter().any(|one| one.user_id == member.user_id));
+    caller.chain(there).cloned().collect()
+}
+
 /// "Call ended", and how long it was if anyone came.
 fn ended_text(active: &Active) -> String {
     match active.window.clock().filter(|_| active.someone_came.get()) {
         Some(clock) => format!("Call ended · {clock}"),
         None => "Call ended.".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(name: &str) -> Person {
+        Person {
+            user_id: format!("id-{name}"),
+            username: name.to_owned(),
+            verified: false,
+            key_changed: false,
+            contact: true,
+            blocked: false,
+        }
+    }
+
+    #[test]
+    fn whoever_rang_is_in_it() {
+        let people = |names: &[&str]| names.iter().map(|name| person(name)).collect::<Vec<_>>();
+        let there = |known: &[&str], rang: Option<&str>| {
+            let rang = rang.map(|name| format!("id-{name}"));
+            let there = who_is_there(&people(&["jonas", "mira", "theo"]), &people(known), rang.as_deref());
+            there.into_iter().map(|one| one.username).collect::<Vec<_>>()
+        };
+        assert_eq!(there(&["mira", "theo"], None), ["mira", "theo"]);
+        // Not everybody has got round to telling the server.
+        assert_eq!(there(&[], Some("mira")), ["mira"]);
+        assert_eq!(there(&["theo"], Some("mira")), ["mira", "theo"]);
+        assert_eq!(there(&["theo", "mira"], Some("mira")), ["theo", "mira"]);
+        // You, with another device, and somebody who isn't in the group any more.
+        assert_eq!(there(&["robin", "mira"], None), ["mira"]);
+        assert_eq!(there(&[], Some("robin")), [""; 0]);
     }
 }

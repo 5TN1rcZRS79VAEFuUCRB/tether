@@ -15,6 +15,8 @@ const GOES: Duration = Duration::from_millis(180);
 pub struct Card {
     root: gtk::Box,
     over: gtk::Overlay,
+    /// Who it's about.
+    face: look::Ring,
     /// With a window open over the chats, the card has to be in one as well:
     /// what's under it can't be clicked.
     window: RefCell<Option<adw::Dialog>>,
@@ -106,7 +108,8 @@ impl Card {
         both.append(&whose);
         both.append(&line(words, "said"));
         let who = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
-        who.append(&pictures::tied(40, name, picture));
+        let face = pictures::tied(40, name, picture);
+        who.append(&face);
         who.append(&both);
 
         // In a narrow window the buttons go below.
@@ -123,7 +126,14 @@ impl Card {
             gtk::Box::builder().accessible_role(gtk::AccessibleRole::AlertDialog).css_classes(["ringing"]).build();
         root.append(&wrap);
         look::wear(&root, look::hue_of(group.unwrap_or(name)));
-        Self { root, over: ui.over.clone(), window: RefCell::default(), decline, answer }
+        Self { root, over: ui.over.clone(), face, window: RefCell::default(), decline, answer }
+    }
+
+    /// Their picture goes somewhere else from here: where it is so far.
+    pub fn leaves(&self, pages: &look::Pages) -> Option<look::Whereabouts> {
+        let from = self.face.whereabouts(pages)?;
+        self.face.set_opacity(0.0);
+        Some(from)
     }
 
     /// Whether the pointer or the keyboard is on it.

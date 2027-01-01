@@ -21,11 +21,12 @@ use super::{
     engine::{Connection, Frame, FrameSlot},
     mixer::{self, Mixer, Sound},
     stage::{Kind, Layout, Member, Stage},
+    user_of,
 };
 
 use crate::{
     dialogs,
-    look::{self, Head, Hue},
+    look::{self, Flight, Head, Hue, Pages, Whereabouts},
     pictures,
     zoom::px,
 };
@@ -113,6 +114,12 @@ pub struct CallWindow {
     /// Shown until someone else is there: who's being called.
     waiting: Member,
     waiting_status: gtk::Label,
+    /// You're still getting into it, and what it says about that.
+    joining: Cell<bool>,
+    joining_said: gtk::Label,
+    /// Whoever is known to be in it already, by their user ids: they're there
+    /// from the start, and get their own tile once it's told that they are.
+    known: RefCell<HashMap<String, Member>>,
     /// Tile keys in display order; you come last.
     order: RefCell<Vec<String>>,
     /// The tile that was clicked to have it large.
@@ -217,7 +224,9 @@ impl CallWindow {
         header.end.append(&chat);
 
         let hue = look::hue_of(conversation);
-        let (waiting, waiting_status) = waiting(conversation, picture, hue);
+        let (waiting, waiting_status) = stand_in(NOBODY, conversation, picture);
+        let joining_said = said("Joining…");
+        joining_said.set_visible(false);
 
         let stage = Stage::new();
         stage.add_css_class("call-stage");
@@ -313,6 +322,9 @@ impl CallWindow {
             absent,
             waiting,
             waiting_status,
+            joining: Cell::new(false),
+            joining_said,
+            known: RefCell::default(),
             order: RefCell::default(),
             pinned: RefCell::default(),
             screen_large: Cell::new(true),
@@ -395,6 +407,14 @@ impl CallWindow {
             view,
             move || view.place_absent()
         ));
+        view.stage.connect_landed(clone!(
+            #[weak]
+            view,
+            move || {
+                view.joined();
+                view.relayout();
+            }
+        ));
         view.add_person(ME, my_name, my_picture);
         for (button, words) in [
             (&view.microphone, microphone_words as Words),
@@ -420,6 +440,22 @@ impl CallWindow {
             ),
         );
         view
+    }
+
+    /// You're getting into a call that these are in already, as far as that's
+    /// known: their user ids, names and pictures.
+    pub fn joins(&self, people: impl IntoIterator<Item = (String, String, Option<gdk::Texture>)>) {
+        self.joining.set(true);
+        self.joining_said.set_visible(true);
+        for (user_id, name, picture) in people {
+            let (member, status) = stand_in(&user_id, &name, picture.as_ref());
+            status.set_visible(false);
+            self.known.borrow_mut().insert(user_id.clone(), Member { away: false, ..member });
+            self.place(&user_id);
+        }
+        // It doesn't ring anywhere.
+        self.stage.set_ringing(false);
+        self.relayout();
     }
 
     pub fn set_status(&self, text: Option<&str>) {
@@ -509,10 +545,28 @@ impl CallWindow {
         whose_connection(&names)
     }
 
-    /// The call is up.
-    pub fn connected(&self) {
+    /// The call is up, with these in it.
+    pub fn connected(&self, there: &HashSet<String>) {
         self.connected.set(true);
         self.update_subtitle();
+        if self.joining.get() {
+            self.joining_said.set_visible(false);
+            self.stage.set_ringing(!self.group);
+            // Whoever is there has their own tile in a moment.
+            let gone = |user: &String| !there.iter().any(|identity| user_of(identity) == user);
+            let gone: Vec<String> = self.known.borrow().keys().filter(|user| gone(user)).cloned().collect();
+            self.known.borrow_mut().retain(|user, _| !gone.contains(user));
+            self.order.borrow_mut().retain(|key| !gone.contains(key));
+            self.joined();
+            self.relayout();
+        }
+    }
+
+    /// The line goes from the others to you, once whoever rang is there.
+    fn joined(&self) {
+        if self.connected.get() && self.stage.awaited().is_none() {
+            self.joining.set(false);
+        }
     }
 
     fn update_subtitle(&self) {
@@ -605,8 +659,12 @@ impl CallWindow {
         words.append(&muted);
         words.append(&connection);
         // Its room around the words, too.
-        let tag = gtk::Box::builder().css_classes(["call-tag"]).build();
+        let tag = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["call-tag"]).build();
+        words.set_halign(gtk::Align::Center);
         tag.append(&words);
+        if key == ME {
+            tag.append(&self.joining_said);
+        }
         let warning = gtk::Label::builder()
             .label("Can't decrypt")
             .tooltip_text(
@@ -678,15 +736,7 @@ impl CallWindow {
         overlay.add_css_class("call-tile");
         overlay.set_overflow(gtk::Overflow::Hidden);
         self.add_click(&overlay, key);
-        // You go last; others in the order they joined.
-        {
-            let mut order = self.order.borrow_mut();
-            let place = |key: &str| order.iter().position(|other| other == key);
-            // A screen goes next to whoever shares it.
-            let owner = screen.then(|| place(identity)).flatten().map(|at| at + 1).filter(|_| identity != ME);
-            let position = if key == ME { order.len() } else { owner.or_else(|| place(ME)).unwrap_or(order.len()) };
-            order.insert(position, key.to_owned());
-        }
+        self.place(key);
         self.tiles.borrow_mut().insert(
             key.to_owned(),
             Tile {
@@ -719,6 +769,24 @@ impl CallWindow {
         self.update_subtitle();
         self.place_absent();
         self.relayout();
+    }
+
+    /// You go last; others in the order they joined. Whoever was known to be
+    /// there keeps that place.
+    fn place(&self, key: &str) {
+        let mut order = self.order.borrow_mut();
+        let at = |key: &str| order.iter().position(|other| other == key);
+        let (identity, screen) = whose(key);
+        let known = Some(user_of(identity)).filter(|user| *user != identity && self.known.borrow().contains_key(*user));
+        if let Some((user, at)) = known.and_then(|user| Some((user, at(user)?))) {
+            self.known.borrow_mut().remove(user);
+            order[at] = key.to_owned();
+            return;
+        }
+        // A screen goes next to whoever shares it.
+        let owner = screen.then(|| at(identity)).flatten().map(|at| at + 1).filter(|_| identity != ME);
+        let position = if key == ME { order.len() } else { owner.or_else(|| at(ME)).unwrap_or(order.len()) };
+        order.insert(position, key.to_owned());
     }
 
     /// Call `changed` when someone's volume is changed on their tile.
@@ -916,11 +984,11 @@ impl CallWindow {
 
     /// The keys of the tiles there are now, in order.
     fn shown(&self) -> Vec<String> {
-        let tiles = self.tiles.borrow();
-        let has_place = |key: &&String| tiles.get(*key).is_some_and(|tile| tile.waits.get() == 0);
+        let (tiles, known) = (self.tiles.borrow(), self.known.borrow());
+        let has_place =
+            |key: &&String| known.contains_key(*key) || tiles.get(*key).is_some_and(|tile| tile.waits.get() == 0);
         let mut shown: Vec<String> = self.order.borrow().iter().filter(has_place).cloned().collect();
-        drop(tiles);
-        if self.people() == 0 {
+        if self.people() == 0 && known.is_empty() {
             shown.insert(0, NOBODY.to_owned());
         }
         shown
@@ -954,9 +1022,9 @@ impl CallWindow {
     fn relayout(&self) {
         let shown = self.shown();
         let layout = self.layout(&shown);
-        let tiles = self.tiles.borrow();
+        let (tiles, known, awaited) = (self.tiles.borrow(), self.known.borrow(), self.stage.awaited());
         let member = |(index, key): (usize, &String)| {
-            let Some(tile) = tiles.get(key) else { return self.waiting.clone() };
+            let Some(tile) = tiles.get(key) else { return known.get(key).unwrap_or(&self.waiting).clone() };
             let small = match layout {
                 Layout::Duo { small, .. } => small == index,
                 Layout::Spotlight(large) => large != index,
@@ -980,14 +1048,46 @@ impl CallWindow {
                 kind: match key.as_str() {
                     MY_SCREEN => Kind::Mine(shape),
                     // A screen is large even without a picture.
-                    _ if screen || showing_video(&tile.stack) => Kind::Video(shape),
+                    _ if screen => Kind::Video(shape),
+                    // It's their picture that flies here.
+                    _ if showing_video(&tile.stack) && awaited.as_ref() != Some(key) => Kind::Video(shape),
                     _ => Kind::Picture,
                 },
-                away: false,
+                away: key == ME && self.joining.get(),
             }
         };
         let members = shown.iter().enumerate().map(member).collect();
         self.stage.arrange(members, layout);
+    }
+
+    /// Whom the call is about, where that's one: whoever it's with, or the
+    /// group for as long as nobody is there.
+    fn other(&self) -> Option<String> {
+        let first = self.shown().into_iter().next()?;
+        (first == NOBODY || !self.group).then_some(first)
+    }
+
+    /// Where they are, if they're in a ring.
+    pub fn whereabouts(&self, pages: &Pages) -> Option<Whereabouts> {
+        self.stage.whereabouts(&self.other()?, pages)
+    }
+
+    /// They fly there from another page, or that one of those who are in it.
+    pub fn flight(&self, from: Whereabouts, who: Option<&str>) -> Option<Flight> {
+        let key = match who {
+            Some(who) => self.shown().into_iter().find(|key| user_of(key) == who)?,
+            None => self.other()?,
+        };
+        let (avatar, hue) = match (self.tiles.borrow().get(&key), self.known.borrow().get(&key)) {
+            (Some(tile), _) if showing_video(&tile.stack) => return None,
+            (Some(tile), _) => (tile.avatar.clone(), tile.hue),
+            (None, known) => {
+                let member = known.unwrap_or(&self.waiting);
+                (member.avatar.clone(), member.hue)
+            }
+        };
+        let picture = pictures::shown_in(&avatar).or_else(|| pictures::face(&avatar.text()?, None))?;
+        Some(Flight { from, to: Box::new(self.stage.awaits(&key)), picture, hue, arrived: Box::new(|| ()) })
     }
 
     /// Full screen for what's large, or back out of it.
@@ -1417,32 +1517,38 @@ fn captioned(button: &gtk::ToggleButton) -> gtk::Box {
     both
 }
 
-/// Stands in for the others until somebody's there: who's being called, and
-/// how that goes.
-fn waiting(conversation: &str, picture: Option<&gdk::Texture>, hue: Hue) -> (Member, gtk::Label) {
-    let avatar = pictures::avatar(AVATAR, conversation, picture);
+/// What's said about somebody, under their name.
+fn said(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .wrap(true)
+        .max_width_chars(34)
+        .justify(gtk::Justification::Center)
+        .css_classes(["call-said"])
+        .build()
+}
+
+/// Stands in for somebody until they're there: for who's being called, with
+/// how that goes, or for whoever is there before you are.
+fn stand_in(key: &str, name: &str, picture: Option<&gdk::Texture>) -> (Member, gtk::Label) {
+    let (avatar, hue) = (pictures::avatar(AVATAR, name, picture), look::hue_of(name));
     avatar.set_halign(gtk::Align::Center);
     avatar.set_valign(gtk::Align::Center);
     let tile =
         gtk::Overlay::builder().child(&avatar).css_classes(["call-tile"]).overflow(gtk::Overflow::Hidden).build();
     let name = gtk::Label::builder()
-        .label(conversation)
+        .label(name)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .max_width_chars(24)
         .css_classes(["call-name"])
         .build();
     look::dye(&name, hue, true);
-    let status = gtk::Label::builder()
-        .wrap(true)
-        .max_width_chars(34)
-        .justify(gtk::Justification::Center)
-        .css_classes(["call-said"])
-        .build();
+    let status = said("");
     let tag = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["call-tag"]).build();
     tag.append(&name);
     tag.append(&status);
     let member = Member {
-        key: NOBODY.to_owned(),
+        key: key.to_owned(),
         tile: tile.upcast(),
         avatar,
         tag: tag.upcast(),

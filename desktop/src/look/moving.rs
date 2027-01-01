@@ -91,6 +91,16 @@ impl Moving {
         self.0.push(Strokes { ways: dashes(points, dash, gap), thick, ink });
     }
 
+    /// The dots round somebody who isn't there yet. There are as many on the
+    /// way there as at the end of it, where they go along `whole`, and the line
+    /// would be as `thick` as the second of these.
+    pub fn dots(&mut self, points: &[Point], whole: &[Point], thick: (f64, f64), ink: Ink) {
+        let long =
+            |way: &[Point]| way.windows(2).map(|two| length((two[1].0 - two[0].0, two[1].1 - two[0].1))).sum::<f64>();
+        let gap = thick.1 * 2.2 * long(points) / long(whole).max(1.0);
+        self.dashes(points, (0.0, gap), thick.0 * 0.8, ink.with_alpha(0.6));
+    }
+
     pub fn show(self, widget: &impl IsA<gtk::Widget>, snapshot: &gtk::Snapshot) {
         let Some(grid) = Grid::of(widget.as_ref()) else { return };
         for cell in self.0.into_iter().filter_map(|strokes| Cell::new(strokes, &grid)) {

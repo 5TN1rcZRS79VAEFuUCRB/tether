@@ -23,7 +23,7 @@ use crate::{
     dialogs,
     emojis::{self, Said, Sign},
     files, forward,
-    look::{self, Bead, Flight, Head, Hue, Kind, Leaving, Strung, Thread, What},
+    look::{self, Bead, Flight, Head, Hue, Kind, Pages, Strung, Thread, What, Whereabouts},
     media::{self, Video},
     moving, people, pictures, rt,
     selection::{self, Piece, Selection, Spot},
@@ -1818,13 +1818,13 @@ impl ConversationView {
 
     /// Whoever was clicked on gets to the top of the chat with them, and the
     /// line feels it.
-    pub fn flight(&self, from: Leaving) -> Option<Flight> {
+    pub fn flight(&self, from: Whereabouts) -> Option<Flight> {
         let title = self.title();
         let picture = pictures::shown_in(&self.face);
         let thread = self.thread.downgrade();
         Some(Flight {
             from,
-            to: self.ring.clone(),
+            to: Box::new(self.ring.clone()),
             picture: picture.or_else(|| pictures::face(&title, None))?,
             hue: look::hue_of(&title),
             arrived: Box::new(move || {
@@ -1833,6 +1833,11 @@ impl ConversationView {
                 }
             }),
         })
+    }
+
+    /// Where the picture on top of it is.
+    pub fn whereabouts(&self, pages: &Pages) -> Option<Whereabouts> {
+        self.ring.whereabouts(pages)
     }
 
     pub fn focus_composer(&self) {

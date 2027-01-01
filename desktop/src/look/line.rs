@@ -939,7 +939,7 @@ impl Line {
     /// tied to, the knots.
     pub fn draw(&mut self, widget: &impl IsA<gtk::Widget>, snapshot: &gtk::Snapshot, moving: Moving) {
         self.draw_line(widget, snapshot, moving);
-        self.draw_knots(widget, snapshot);
+        self.draw_knots(widget, snapshot, None);
     }
 
     pub fn draw_line(&self, widget: &impl IsA<gtk::Widget>, snapshot: &gtk::Snapshot, mut moving: Moving) {
@@ -952,7 +952,8 @@ impl Line {
         moving.show(widget, snapshot);
     }
 
-    pub fn draw_knots(&mut self, widget: &impl IsA<gtk::Widget>, snapshot: &gtk::Snapshot) {
+    /// But for whoever isn't to be seen there at the moment.
+    pub fn draw_knots(&mut self, widget: &impl IsA<gtk::Widget>, snapshot: &gtk::Snapshot, hidden: Option<&str>) {
         let (mut thick, scale) = (self.thick, scale_of(widget));
         // Not painted anew for each moment of getting there.
         if self.swells && self.painted.1 == scale {
@@ -963,6 +964,9 @@ impl Line {
         }
         let swollen = self.thick / thick;
         for (link, who) in (0..self.links.len()).flat_map(|link| [(link, link), (link, link + 1)]) {
+            if hidden.is_some_and(|hidden| hidden == self.knots[who].who.id) {
+                continue;
+            }
             let Some((Spot(hue, part), at, angle, size)) = self.tied(link, who) else { continue };
             let (ground, step) = (self.ground, (part * STEPS).round());
             let was = self.knots[who].was();

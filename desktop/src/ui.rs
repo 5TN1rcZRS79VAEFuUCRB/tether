@@ -26,7 +26,7 @@ use crate::{
     files,
     home::Home,
     keystore,
-    look::{self, Hue, Leaving, Pages, Turn},
+    look::{self, Flight, Hue, Pages, Turn, Whereabouts},
     memory,
     notify::{self, Notifications, Press},
     onboarding, people, pictures, rt, settings, tray,
@@ -324,9 +324,9 @@ pub struct Ui {
     pub drafts: RefCell<HashMap<String, Draft>>,
     content: adw::NavigationPage,
     /// What the content side shows: a conversation, the call, or nothing.
-    pages: Pages,
+    pub pages: Pages,
     /// Where whoever was just clicked on is on the first page.
-    leaving: RefCell<Option<Leaving>>,
+    leaving: RefCell<Option<Whereabouts>>,
     /// The page with everybody on the line, once it was needed, and whether
     /// it's there now.
     home: RefCell<Option<Home>>,
@@ -1863,7 +1863,8 @@ impl Ui {
             Ok(view) => view,
             Err(error) => return self.toast(&error.to_string()),
         };
-        let turn = match self.leaving.take().and_then(|from| view.flight(from)) {
+        let from = self.leaving.take().or_else(|| self.place_in_call_with(id));
+        let turn = match from.and_then(|from| view.flight(from)) {
             Some(flight) => Turn::Flies(flight),
             None if self.at_home.get() || self.showing_call.get() => Turn::Fades,
             // From chat to chat there's nothing to wait for.
@@ -1974,7 +1975,7 @@ impl Ui {
     }
 
     /// The same, and they fly there from where they were clicked on.
-    pub fn fly_to(self: &Rc<Self>, user_id: &str, from: impl FnOnce(&Pages) -> Option<Leaving>) {
+    pub fn fly_to(self: &Rc<Self>, user_id: &str, from: impl FnOnce(&Pages) -> Option<Whereabouts>) {
         self.leaving.replace(from(&self.pages));
         self.talk_to(user_id);
         self.leaving.take();
@@ -2016,6 +2017,13 @@ impl Ui {
         }
     }
 
+    /// The same, and whoever it's with flies there.
+    pub fn join_from(self: &Rc<Self>, id: &str, from: impl FnOnce(&Pages) -> Option<Whereabouts>) {
+        self.leaving.replace(from(&self.pages));
+        self.join_or_show(id);
+        self.leaving.take();
+    }
+
     /// Put a conversation (or the empty page) on the content side.
     fn show_page(&self, page: &impl IsA<gtk::Widget>, bars: &adw::ToolbarView, title: &str, turn: Turn) {
         // The call's bar comes along, under the page's own: over it, "Leave"
@@ -2031,19 +2039,21 @@ impl Ui {
         self.update_call_bar();
     }
 
-    /// A call started or ended.
-    pub fn set_call(self: &Rc<Self>, call: Option<CallPage>) {
-        let started = call.is_some();
+    /// A call started or ended. `flight`: somebody gets there from elsewhere in
+    /// the window.
+    pub fn set_call(self: &Rc<Self>, call: Option<CallPage>, flight: Option<Flight>) {
         if let Some(call) = &call {
-            self.call_bar.set_child(Some(&call.bar));
-        }
-        *self.call.borrow_mut() = call;
-        if started {
-            self.show_call();
-        } else if self.showing_call.get() {
-            self.show_chat();
+            self.call_bar.set_child(Some(&call.window.bar));
+            self.call.replace(Some(call.clone()));
+            self.go_to_call(flight);
         } else {
-            self.update_call_bar();
+            let from = self.place_in_call();
+            self.call.take();
+            if self.showing_call.get() {
+                self.go_to_chat(from);
+            } else {
+                self.update_call_bar();
+            }
         }
         // The list says which chat it's in, and the chat what its button does.
         self.queue_refresh();
@@ -2054,8 +2064,19 @@ impl Ui {
 
     /// Show the running call.
     pub fn show_call(&self) {
-        let Some(CallPage { root: page, title, .. }) = self.call.borrow().clone() else { return };
-        self.pages.show_page(&page, Turn::Fades);
+        self.go_to_call(None);
+    }
+
+    fn go_to_call(&self, flight: Option<Flight>) {
+        let Some(CallPage { window, title, chat }) = self.call.borrow().clone() else { return };
+        // From the top of their chat, if that's what's there.
+        let from_chat = || {
+            let here = !self.showing_call.get() && !self.at_home.get();
+            let view = self.current.borrow().clone().filter(|view| here && view.id == chat)?;
+            view.whereabouts(&self.pages)
+        };
+        let flight = flight.or_else(|| window.flight(self.leaving.take().or_else(from_chat)?, None));
+        self.pages.show_page(&window.root, flight.map_or(Turn::Fades, Turn::Flies));
         self.content.set_title(&format!("Call · {title}"));
         self.showing_call.set(true);
         self.at_home.set(false);
@@ -2063,12 +2084,30 @@ impl Ui {
         self.update_call_bar();
     }
 
+    /// Where whoever the call is with is on its page, for when that turns into
+    /// this chat, which has to be the one with them.
+    fn place_in_call_with(&self, chat: &str) -> Option<Whereabouts> {
+        let call = self.call.borrow();
+        let call = call.as_ref().filter(|call| self.showing_call.get() && call.chat == chat)?;
+        call.window.whereabouts(&self.pages)
+    }
+
+    /// The same for the one that's open.
+    fn place_in_call(&self) -> Option<Whereabouts> {
+        self.place_in_call_with(&self.current_id()?)
+    }
+
     /// Back to the conversation (or the empty page), the call going on.
     pub fn show_chat(self: &Rc<Self>) {
+        self.go_to_chat(self.place_in_call());
+    }
+
+    fn go_to_chat(self: &Rc<Self>, from: Option<Whereabouts>) {
         let current = self.current.borrow().clone();
         match current {
             Some(view) => {
-                self.show_page(view.page(), view.root(), &view.title(), Turn::Fades);
+                let turn = from.and_then(|from| view.flight(from)).map_or(Turn::Fades, Turn::Flies);
+                self.show_page(view.page(), view.root(), &view.title(), turn);
                 view.focus_composer();
                 if self.present() {
                     self.come_back();

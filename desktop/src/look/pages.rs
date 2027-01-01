@@ -1,18 +1,10 @@
 //! What's beside the list: one page after the other. The new one comes up out
-//! of the one before, and whoever was clicked on there flies to where they are
-//! on this one.
+//! of the one before, and whoever both are about flies to where they are on
+//! this one.
 
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
-use super::{
-    Hue, Ring, Shade,
-    colour::between,
-    line::mix,
-    moves,
-    ring::{self, GAP, THICK},
-    rope::Leaving,
-};
-use crate::zoom::px;
+use super::{Hue, Ink, Moving, Ring, Shade, around, colour::between, line::mix, moves, ring};
 
 /// How long the page before takes to go, and somebody to get there, in
 /// milliseconds.
@@ -26,16 +18,57 @@ pub enum Turn {
     Flies(Flight),
 }
 
+/// Where somebody is on a page.
+#[derive(Debug, Clone)]
+pub struct Whereabouts {
+    /// Their picture.
+    pub picture: graphene::Rect,
+    /// How thick the line round it is, and how far off.
+    pub thick: f64,
+    pub gap: f64,
+}
+
 /// Somebody's way from one page to the next.
 pub struct Flight {
-    pub from: Leaving,
-    /// Their picture on the new page.
-    pub to: Ring,
-    /// What's on it.
+    pub from: Whereabouts,
+    pub to: Box<dyn Landing>,
+    /// Their picture.
     pub picture: gdk::Texture,
     pub hue: Hue,
     /// They're there.
     pub arrived: Box<dyn Fn()>,
+}
+
+/// Somebody's place on the new page.
+pub trait Landing {
+    /// Where that is at the moment, on `pages`.
+    fn place(&self, pages: &Pages) -> Option<Whereabouts>;
+
+    /// What's behind the line round them there.
+    fn ground(&self, hue: Hue) -> gdk::RGBA;
+
+    /// They're waited for there, so instead of the line there are dots.
+    fn has_dots(&self) -> bool {
+        false
+    }
+
+    /// Whether they're seen there. Not while they're on their way.
+    fn show(&self, there: bool);
+}
+
+/// On top of a chat.
+impl Landing for Ring {
+    fn place(&self, pages: &Pages) -> Option<Whereabouts> {
+        self.whereabouts(pages)
+    }
+
+    fn ground(&self, hue: Hue) -> gdk::RGBA {
+        hue.top()
+    }
+
+    fn show(&self, there: bool) {
+        self.set_opacity(f64::from(u8::from(there)));
+    }
 }
 
 glib::wrapper! {
@@ -74,7 +107,7 @@ impl Pages {
         }
         imp.before.replace(looked);
         if let Turn::Flies(flight) = how {
-            flight.to.set_opacity(0.0);
+            flight.to.show(false);
             imp.flight.replace(Some(flight));
         }
         imp.gone.set(0.0);
@@ -122,7 +155,7 @@ impl Pages {
         imp.before.take();
         self.queue_draw();
         let flight = imp.flight.take()?;
-        flight.to.set_opacity(1.0);
+        flight.to.show(true);
         Some(flight)
     }
 }
@@ -239,22 +272,38 @@ mod imp {
         fn draw_flight(&self, snapshot: &gtk::Snapshot) {
             let flight = self.flight.borrow();
             let Some(flight) = flight.as_ref() else { return };
-            let picture = flight.to.first_child();
-            let Some(to) = picture.and_then(|picture| picture.compute_bounds(&*self.obj())) else { return };
-            let gone = self.gone.get() / FLIES;
-            let (from, part) = (&flight.from.picture, eased(gone, 4));
-            // To the side first, then up to their place: not over their name.
-            let x = mix(f64::from(from.center().x()), f64::from(to.center().x()), eased(gone, 5));
-            let y = mix(f64::from(from.center().y()), f64::from(to.center().y()), eased(gone, 3));
-            let across = mix(f64::from(from.width()), f64::from(to.width()), part) as f32;
-            let half = across / 2.0;
-            let zoom = f64::from(px(100)) / 100.0;
-            let thick = mix(flight.from.thick, THICK * zoom, part);
-            let gap = mix(flight.from.gap, GAP * zoom, part);
+            let Some(to) = flight.to.place(&self.obj()) else { return };
+            let (from, gone) = (&flight.from, self.gone.get() / FLIES);
+            let part = eased(gone, 4);
+            let middle = |picture: &graphene::Rect| (f64::from(picture.center().x()), f64::from(picture.center().y()));
+            let (was, will) = (middle(&from.picture), middle(&to.picture));
+            // To the side first, then up to their place, and the other way
+            // round when they come down: not over their name.
+            let quick = if will.1 < was.1 { (5, 3) } else { (3, 5) };
+            let at = (mix(was.0, will.0, eased(gone, quick.0)), mix(was.1, will.1, eased(gone, quick.1)));
+            let across = mix(f64::from(from.picture.width()), f64::from(to.picture.width()), part);
+            let (thick, gap) = (mix(from.thick, to.thick, part), mix(from.gap, to.gap, part));
+            let round = across + (gap + thick) * 2.0;
             // In the ring they have there, over what's behind that.
-            let ground = between(Shade::Ground.rgba(), flight.hue.top(), part);
-            ring::round(snapshot, flight.hue, (x, y), f64::from(across) + (gap + thick) * 2.0, thick, ground);
-            let picture = graphene::Rect::new(x as f32 - half, y as f32 - half, across, across);
+            let ground = between(Shade::Ground.rgba(), flight.to.ground(flight.hue), part);
+            let line = if flight.to.has_dots() { 1.0 - part } else { 1.0 };
+            snapshot.push_opacity(line);
+            ring::round(snapshot, flight.hue, at, round, thick, ground);
+            snapshot.pop();
+            if line < 1.0 {
+                let along = |round: f64, thick: f64| {
+                    let (half, across) = (round / 2.0, round - thick);
+                    around((at.0 - across / 2.0, at.1 - across / 2.0), (across, across), half - thick / 2.0)
+                };
+                let whole = f64::from(to.picture.width()) + (to.gap + to.thick) * 2.0;
+                let ink = Ink::round(flight.hue, at, (round, round)).with_alpha(part as f32);
+                let mut moving = Moving::default();
+                moving.dots(&along(round, thick), &along(whole, to.thick), (thick, to.thick), ink);
+                moving.show(&*self.obj(), snapshot);
+            }
+            let (x, y, across) = (at.0 as f32, at.1 as f32, across as f32);
+            let half = across / 2.0;
+            let picture = graphene::Rect::new(x - half, y - half, across, across);
             snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(picture, half));
             snapshot.append_texture(&flight.picture, &picture);
             snapshot.pop();

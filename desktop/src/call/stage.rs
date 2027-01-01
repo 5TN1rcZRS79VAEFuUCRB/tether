@@ -10,10 +10,11 @@ use std::{
 };
 
 use adw::{prelude::*, subclass::prelude::*};
-use gtk::{glib, graphene, gsk};
+use gtk::{gdk, glib, graphene, gsk};
 
+use super::user_of;
 use crate::{
-    look::{self, Hue, Ink, Line, Moving, Rows, STEP, Seat, Shade, Tied},
+    look::{self, Hue, Ink, Landing, Line, Moving, Pages, Rows, STEP, Seat, Shade, Tied, Whereabouts},
     zoom::{px, zoom},
 };
 
@@ -629,15 +630,26 @@ struct Leaving {
     renamed: Option<String>,
 }
 
-/// Whoever was waited for is who comes, and whoever has lost their connection
-/// is waited for: who that is now. In a group it's the group's picture that
-/// turns into the first one's. Of each it's given whether they're waited for.
-fn same_person(before: &[(String, bool)], now: &[(String, bool)]) -> Option<(String, String)> {
+/// Who has another key now. Whoever was known to be there has their user id for
+/// one until they are. Whoever was waited for is who comes, and whoever has
+/// lost their connection is waited for: in a group it's the group's picture
+/// that turns into the first one's. Of each it's given whether they're waited
+/// for.
+fn same_people(before: &[(String, bool)], now: &[(String, bool)]) -> Vec<(String, String)> {
     let new = |these: &[(String, bool)], those: &[(String, bool)]| {
-        these.iter().find(|(key, _)| those.iter().all(|(known, _)| known != key)).cloned()
+        let new = these.iter().filter(|(key, _)| those.iter().all(|(known, _)| known != key));
+        new.cloned().collect::<Vec<_>>()
     };
-    let ((gone, was_away), (came, is_away)) = (new(before, now)?, new(now, before)?);
-    (was_away != is_away).then_some((gone, came))
+    let (gone, mut came) = (new(before, now), new(now, before));
+    let mut same = Vec::new();
+    for (key, was_away) in gone {
+        let themselves = came.iter().position(|(other, _)| user_of(other) == key);
+        let Some(at) = themselves.or_else(|| came.iter().position(|(_, is_away)| *is_away != was_away)) else {
+            continue;
+        };
+        same.push((key, came.remove(at).0));
+    }
+    same
 }
 
 /// What the pointer holds.
@@ -689,6 +701,10 @@ mod imp {
         pub twitching: RefCell<Option<glib::SourceId>>,
         /// Whoever isn't there yet isn't being rung.
         pub quiet: Cell<bool>,
+        /// Who's on their way here from another page, and what's done once
+        /// they're there.
+        pub flying: RefCell<Option<String>>,
+        pub landed: RefCell<Option<Box<dyn Fn()>>>,
     }
 
     impl Default for Stage {
@@ -719,6 +735,8 @@ mod imp {
                 held: RefCell::default(),
                 twitching: RefCell::default(),
                 quiet: Cell::default(),
+                flying: RefCell::default(),
+                landed: RefCell::default(),
             }
         }
     }
@@ -826,7 +844,7 @@ mod imp {
                 self.draw_tile(snapshot, member, &spot);
             }
             if on_line {
-                self.line.borrow_mut().draw_knots(&*stage, snapshot);
+                self.line.borrow_mut().draw_knots(&*stage, snapshot, self.flying.borrow().as_deref());
             }
             for (member, _) in there().filter(|(member, spot)| spot.tied.is_some() && !is_own(member)) {
                 member.widgets().skip(1).for_each(|widget| stage.snapshot_child(widget, snapshot));
@@ -990,8 +1008,16 @@ mod imp {
             }
         }
 
+        /// They're on their way here from another page, which is drawn there.
+        fn is_flying(&self, member: &Member) -> bool {
+            self.flying.borrow().as_ref() == Some(&member.key)
+        }
+
         /// Somebody's ring with their picture, or their tile.
         fn draw_tile(&self, snapshot: &gtk::Snapshot, member: &Member, spot: &Spot) {
+            if self.is_flying(member) {
+                return;
+            }
             let Shown { place, round, there, edges: edge, .. } = self.shown(member, spot);
             if there < 1.0 {
                 snapshot.push_opacity(there);
@@ -1036,6 +1062,9 @@ mod imp {
         }
 
         fn draw_ring(&self, snapshot: &gtk::Snapshot, moving: &mut Moving, member: &Member, spot: &Spot) {
+            if self.is_flying(member) {
+                return;
+            }
             let zoom = zoom();
             let Shown { place, round, edges, .. } = self.shown(member, spot);
             let thick = edges.0 * zoom;
@@ -1195,16 +1224,10 @@ mod imp {
         look::around((along.x, along.y), (along.width, along.height), corner - thick / 2.0)
     }
 
-    /// Around somebody who isn't there yet: as many at every size it has on its
-    /// way.
+    /// Around somebody who isn't there yet.
     fn dots(moving: &mut Moving, along: &[(f64, f64)], spot: &Spot, thick: f64, ink: Ink) {
-        let long = |way: &[(f64, f64)]| {
-            way.windows(2).map(|two| (two[1].0 - two[0].0).hypot(two[1].1 - two[0].1)).sum::<f64>()
-        };
         let corner = corner(spot.place, f64::from(u8::from(spot.round)), thick);
-        let whole = long(&outline(spot.place, corner, thick));
-        let gap = thick * 2.2 * long(along) / whole.max(1.0);
-        moving.dashes(along, (0.0, gap), thick * 0.8, ink.with_alpha(0.6));
+        moving.dots(along, &outline(spot.place, corner, thick), (thick, thick), ink);
     }
 
     /// How large it would like to be.
@@ -1259,6 +1282,39 @@ mod imp {
     }
 }
 
+/// Whoever is on their way to the stage from another page. They can get another
+/// key meanwhile, which the stage knows.
+struct Awaited {
+    stage: Stage,
+    key: String,
+}
+
+impl Landing for Awaited {
+    fn place(&self, pages: &Pages) -> Option<Whereabouts> {
+        let key = self.stage.imp().flying.borrow().clone()?;
+        self.stage.whereabouts(&key, pages)
+    }
+
+    fn ground(&self, _: Hue) -> gdk::RGBA {
+        Shade::Ground.rgba()
+    }
+
+    fn has_dots(&self) -> bool {
+        let imp = self.stage.imp();
+        let key = imp.flying.borrow();
+        imp.members.borrow().iter().any(|member| Some(&member.key) == key.as_ref() && member.away)
+    }
+
+    fn show(&self, there: bool) {
+        let imp = self.stage.imp();
+        imp.flying.replace((!there).then(|| self.key.clone()));
+        self.stage.queue_draw();
+        if let Some(landed) = imp.landed.borrow().as_ref().filter(|_| there) {
+            landed();
+        }
+    }
+}
+
 glib::wrapper! {
     pub struct Stage(ObjectSubclass<imp::Stage>)
         @extends gtk::Widget,
@@ -1304,15 +1360,16 @@ impl Stage {
             let people = members.iter().filter(|member| !matches!(member.kind, Kind::Mine(_)));
             people.map(|member| (member.key.clone(), member.away)).collect::<Vec<_>>()
         };
-        let same = same_person(&whom(&imp.members.borrow()), &whom(&members));
+        let same = same_people(&whom(&imp.members.borrow()), &whom(&members));
         let is_there = |tile: &gtk::Widget| imp.members.borrow().iter().any(|member| member.tile == *tile);
         let (before, spots) = (imp.members.replace(members), imp.spots.take());
         for (gone, spot) in before.into_iter().zip(spots).filter(|(gone, _)| !is_there(&gone.tile)) {
-            let renamed = same.as_ref().filter(|(from, _)| *from == gone.key).map(|(_, to)| to.clone());
+            let renamed = same.iter().find(|(from, _)| *from == gone.key).map(|(_, to)| to.clone());
             self.see_off(gone, spot, renamed);
         }
-        if let Some((from, to)) = same {
+        for (from, to) in same {
             imp.line.borrow_mut().rename(&from, &to);
+            imp.flying.borrow_mut().iter_mut().filter(|key| **key == from).for_each(|key| to.clone_into(key));
             for shown in [&imp.now, &imp.from] {
                 let mut shown = shown.borrow_mut();
                 if let Some(they) = shown.remove(&from) {
@@ -1370,9 +1427,38 @@ impl Stage {
 
     /// Whether they're in a ring, not in a tile.
     pub fn is_round(&self, key: &str) -> bool {
+        self.spot(key).is_some_and(|spot| spot.round)
+    }
+
+    fn spot(&self, key: &str) -> Option<Spot> {
         let imp = self.imp();
-        let at = imp.members.borrow().iter().position(|member| member.key == key);
-        at.and_then(|at| imp.spots.borrow().get(at).copied().flatten()).is_some_and(|spot| spot.round)
+        let at = imp.members.borrow().iter().position(|member| member.key == key)?;
+        imp.spots.borrow().get(at).copied().flatten()
+    }
+
+    /// Where somebody in a ring is, on `other`.
+    pub fn whereabouts(&self, key: &str, other: &impl IsA<gtk::Widget>) -> Option<Whereabouts> {
+        self.spot(key).filter(|spot| spot.round)?;
+        let Shown { place, edges: (thick, inside), .. } = self.imp().now.borrow().get(key).copied()?;
+        let place = place.within(inside * zoom()).rect();
+        let (off, picture) = (self.compute_point(other, &graphene::Point::zero())?, place);
+        let picture = picture.offset_r(off.x(), off.y());
+        Some(Whereabouts { picture, thick: thick * zoom(), gap: (inside - thick) * zoom() })
+    }
+
+    /// Where they fly to from another page.
+    pub fn awaits(&self, key: &str) -> impl Landing + use<> {
+        Awaited { stage: self.clone(), key: key.to_owned() }
+    }
+
+    /// Who's on their way here.
+    pub fn awaited(&self) -> Option<String> {
+        self.imp().flying.borrow().clone()
+    }
+
+    /// Call `landed` once they're there.
+    pub fn connect_landed(&self, landed: impl Fn() + 'static) {
+        self.imp().landed.replace(Some(Box::new(landed)));
     }
 
     /// How large somebody's video would be, whose picture is there for now, in
@@ -2089,17 +2175,36 @@ mod tests {
         let these = |people: &[(&str, bool)]| people.iter().map(|(key, away)| ((*key).to_owned(), *away)).collect();
         let same = |before: &[(&str, bool)], now: &[(&str, bool)]| {
             let (before, now): (Vec<_>, Vec<_>) = (these(before), these(now));
-            same_person(&before, &now)
+            same_people(&before, &now)
         };
         let (waits, talks) = (&[("away", true), ("you", false)], &[("b", false), ("you", false)]);
-        assert_eq!(same(waits, talks), Some(("away".into(), "b".into())));
+        assert_eq!(same(waits, talks), [("away".into(), "b".into())]);
         // They've lost their connection.
-        assert_eq!(same(talks, waits), Some(("b".into(), "away".into())));
+        assert_eq!(same(talks, waits), [("b".into(), "away".into())]);
         // Nobody else has come, or it's somebody else.
-        assert_eq!(same(waits, waits), None);
-        assert_eq!(same(&waits[1..], waits), None);
-        assert_eq!(same(talks, &[("c", false), ("you", false)]), None);
-        assert_eq!(same(talks, &talks[1..]), None);
+        assert_eq!(same(waits, waits), []);
+        assert_eq!(same(&waits[1..], waits), []);
+        assert_eq!(same(talks, &[("c", false), ("you", false)]), []);
+        assert_eq!(same(talks, &talks[1..]), []);
+    }
+
+    #[test]
+    fn whoever_was_known_to_be_there_stays() {
+        let these = |people: &[(&str, bool)]| people.iter().map(|(key, away)| ((*key).to_owned(), *away)).collect();
+        let same = |before: &[(&str, bool)], now: &[(&str, bool)]| {
+            let (before, now): (Vec<_>, Vec<_>) = (these(before), these(now));
+            same_people(&before, &now)
+        };
+        // You get in, and they're told one after the other, as they come.
+        let known = [("a", false), ("b", false), ("", true)];
+        assert_eq!(same(&known, &[("a", false), ("b:1", false), ("", false)]), [("b".into(), "b:1".into())]);
+        let both = [("b:1", false), ("a:7", false), ("", false)];
+        assert_eq!(same(&known, &both), [("a".into(), "a:7".into()), ("b".into(), "b:1".into())]);
+        // With a second device, and with somebody else.
+        assert_eq!(same(&both, &[("a:7", false), ("a:8", false), ("b:1", false), ("", false)]), []);
+        assert_eq!(same(&known[..1], &[("c:1", false)]), []);
+        // Nobody is there any more: they're waited for.
+        assert_eq!(same(&known, &[("?", true), ("", false)]), [("a".into(), "?".into())]);
     }
 
     #[test]

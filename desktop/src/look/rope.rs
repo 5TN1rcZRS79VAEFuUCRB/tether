@@ -9,6 +9,7 @@ use super::{
     line::{Gliding, Line, Point, Rows, Seat, Tied},
     moves,
     moving::{Ink, Moving, around},
+    pages::Whereabouts,
     ring,
 };
 use crate::{pictures, zoom::px};
@@ -40,16 +41,6 @@ struct Shown {
     tag: gtk::Box,
     name: gtk::Label,
     said: gtk::Label,
-}
-
-/// Where somebody is when they're clicked on.
-#[derive(Debug, Clone)]
-pub struct Leaving {
-    /// Their picture.
-    pub picture: graphene::Rect,
-    /// How thick the line round it is, and how far off.
-    pub thick: f64,
-    pub gap: f64,
 }
 
 /// From somebody's picture to the name under it.
@@ -677,9 +668,8 @@ impl Rope {
         self.add_controller(pull);
     }
 
-    /// Who's there.
     /// Where somebody is, on `other`.
-    pub fn whereabouts(&self, id: &str, other: &impl IsA<gtk::Widget>) -> Option<Leaving> {
+    pub fn whereabouts(&self, id: &str, other: &impl IsA<gtk::Widget>) -> Option<Whereabouts> {
         let imp = self.imp();
         let shown = imp.shown.borrow();
         let one = shown.iter().find(|shown| shown.mate.id == id && shown.button.is_child_visible())?;
@@ -688,9 +678,10 @@ impl Rope {
         let place = line.place(id)?;
         let thick = line.thick * place.scale;
         let gap = (place.width * place.scale - f64::from(picture.width())) / 2.0 - thick;
-        Some(Leaving { picture, thick, gap: gap.max(0.0) })
+        Some(Whereabouts { picture, thick, gap: gap.max(0.0) })
     }
 
+    /// Who's there.
     fn under(&self, x: f64, y: f64) -> Option<String> {
         let line = self.imp().line.borrow();
         self.imp().shown.borrow().iter().map(|shown| &shown.mate.id).find_map(|id| {

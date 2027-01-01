@@ -1032,6 +1032,10 @@ levels {
     border-radius: 13px;
     background-color: var(--t2);
 }
+/* On the first page it's under words. */
+.home .call-bar {
+    margin-top: 10px;
+}
 .call-bar button {
     min-height: 34px;
     min-width: 34px;
