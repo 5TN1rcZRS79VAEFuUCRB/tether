@@ -140,10 +140,11 @@
   to install apps the first time. After that, new ones come by themselves
   there too (Android 12 or newer): over Wi-Fi, while nobody's using the phone.
   That takes Tether's notifications away, so it waits up to three days for
-  you to see them (`Updates.kt`). Android compiles a new one while it installs
-  it, so it's as fast from the start as it will be. Apple updates iPhones. An app only takes a
-  version signed with the project's key, which neither the server nor GitHub
-  has (`core/src/update.rs`).
+  you to see them (`Updates.kt`). Android shows nothing while it checks and
+  installs one, for up to half a minute, so the banner says it. It compiles the
+  new version on the way, so that's as fast from the start as it will be. Apple
+  updates iPhones. An app only takes a version signed with the project's key,
+  which neither the server nor GitHub has (`core/src/update.rs`).
 - **Formatting**: messages are sent as typed, and shown with the part of
   Markdown that suits chat (`**bold**`, `*italic*`, `~~struck~~`, `` `code` ``,
   code blocks, `> ` quotes and lists). The core works it out

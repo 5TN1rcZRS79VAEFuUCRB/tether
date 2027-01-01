@@ -23,11 +23,15 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.IntentCompat
 import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,14 +46,24 @@ import xyz.t3500000.tether.core.TetherException
  */
 class Updates(private val app: Application, private val scope: CoroutineScope, private val tether: Tether) {
     /** @property percent how much of it is here, while it's coming
-     *  @property file the whole of it */
-    data class State(val release: Release, val percent: Int? = null, val file: File? = null, val problem: String? = null)
+     *  @property file the whole of it
+     *  @property installing Android is at it */
+    data class State(
+        val release: Release,
+        val percent: Int? = null,
+        val file: File? = null,
+        val installing: Boolean = false,
+        val problem: String? = null,
+    )
 
     private val found = MutableStateFlow<State?>(null)
     val state: StateFlow<State?> = found
     private var checked = 0L
     /** Off in Android's settings, to let Tether install things. */
     private var allowing = false
+    /** The one that Android is to install, as it calls it. None yet: whatever it says is about the last one, from before Tether was closed. */
+    @Volatile private var session: Int? = null
+    private var patience: Job? = null
     private val folder get() = File(app.cacheDir, "update")
     private val settings get() = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
     private val version: String get() = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
@@ -85,7 +99,7 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
     /** The banner's button: get it, or install it once it's here. */
     fun go() {
         val now = found.value ?: return
-        if (now.percent != null) return
+        if (now.percent != null || now.installing) return
         scope.launch {
             val file = now.file ?: get(now.release) ?: return@launch
             // Installing closes Tether: only right away if nothing else has been started meanwhile.
@@ -110,7 +124,7 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
         // It didn't work then, so it won't now. There's still the banner.
         if (settings.getString(TRIED, null) == release.version) return
         val known = found.value
-        if (known?.percent != null) return
+        if (known?.percent != null || known?.installing == true) return
         val file = known?.file?.takeIf { known.release == release } ?: get(release, quiet = true) ?: return
         // Installing it ends Tether, and its notifications go. In the end that's worth it.
         val unseen = tether.notifications.any() && System.currentTimeMillis() - file.lastModified() < UNSEEN
@@ -158,12 +172,31 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
         return got.getOrNull()
     }
 
+    /**
+     * Until it closes Tether, Android shows nothing of it, and it may take half a minute: Google Play Protect looks at it
+     * first. Asked again meanwhile, it would start over. If it never answers, you can do that after all.
+     */
+    private fun installing() {
+        found.value = found.value?.copy(installing = true, problem = null)
+        patience?.cancel()
+        patience = scope.launch {
+            // Anew when you're back from what Android asks.
+            ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                delay(PATIENCE)
+                found.value = found.value?.copy(installing = false)
+                this@launch.cancel()
+            }
+        }
+    }
+
     private suspend fun install(release: Release, file: File, quiet: Boolean = false) {
+        if (!quiet) installing()
         // Only the app itself, if it didn't work with what makes it fast from the start.
         val plain = settings.getBoolean(PLAIN, false)
         runCatching {
             withContext(Dispatchers.IO) {
                 val installer = app.packageManager.packageInstaller
+                session = NONE
                 // Any that weren't finished.
                 installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -174,6 +207,7 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
                 }
                 val compiled = if (plain) null else runCatching { Compiled.beside(app, file) }.getOrNull()
                 val id = installer.createSession(params)
+                session = id
                 installer.openSession(id).use { session ->
                     // Android goes by these names: the second one belongs to the first.
                     session.openWrite("base.apk", 0, file.length()).use { out ->
@@ -205,9 +239,12 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
 
     /** What Android says about installing it. Nothing once it's done: that ends Tether. */
     fun answered(intent: Intent) {
+        // One that was given up for another try.
+        if (session.let { it != null && it != intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, it) }) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
         val quiet = intent.getBooleanExtra(UpdateReceiver.QUIET, false)
-        if (quiet) Log.i("Tether", "installing it: $status ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
+        Log.i("Tether", "installing it: $status $why")
         val refused = status !in listOf(PackageInstaller.STATUS_SUCCESS, PackageInstaller.STATUS_PENDING_USER_ACTION, PackageInstaller.STATUS_FAILURE_ABORTED)
         if (refused && !intent.getBooleanExtra(UpdateReceiver.PLAIN, true)) {
             // It may be what went along with it. So the app alone: right away, or the next
@@ -227,16 +264,20 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
                 runCatching { app.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { failed(it.message) }
             }
             PackageInstaller.STATUS_SUCCESS -> Unit
-            // You said no: it's still there for later.
-            PackageInstaller.STATUS_FAILURE_ABORTED -> settings.edit { remove(INSTALLING) }
-            else -> failed(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
+            // You said no, and it's still there for later. Or Play Protect did, which Android only tells apart in its message.
+            PackageInstaller.STATUS_FAILURE_ABORTED ->
+                if ("VERIFICATION" in why.orEmpty()) failed(why, "Google Play Protect stopped it.") else failed(why, null)
+            PackageInstaller.STATUS_FAILURE_STORAGE -> failed(why, "There isn't enough space for it.")
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> failed(why, "This phone's settings don't allow it.")
+            else -> failed(why)
         }
     }
 
-    private fun failed(why: String?) {
+    private fun failed(why: String?, problem: String? = "Android couldn't install it.") {
         Log.w("Tether", "couldn't install the new version: $why")
+        patience?.cancel()
         settings.edit { remove(INSTALLING) }
-        found.value = found.value?.copy(problem = "Android couldn't install it. Is there enough space?")
+        found.value = found.value?.copy(installing = false, problem = problem)
     }
 
     /** This is the new version. Android has closed Tether for it, so say that it's done. */
@@ -263,6 +304,10 @@ class Updates(private val app: Application, private val scope: CoroutineScope, p
 
     private companion object {
         const val EVERY = 60 * 60 * 1000L
+        /** How long Android may take to install one without a word. */
+        const val PATIENCE = 60 * 1000L
+        /** No session of Android's has this number. */
+        const val NONE = -1
         /** How long notifications nobody has looked at keep it from being installed quietly. */
         const val UNSEEN = 3 * 24 * 60 * 60 * 1000L
         const val INSTALLING = "installing"

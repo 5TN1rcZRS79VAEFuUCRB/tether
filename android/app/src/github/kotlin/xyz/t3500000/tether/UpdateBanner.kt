@@ -52,6 +52,7 @@ fun UpdateBanner(tether: Tether, here: Boolean) {
             Text(
                 update.problem ?: when {
                     percent != null -> "Getting Tether $version…"
+                    update.installing -> "Installing Tether $version…\nTether closes when it's done."
                     update.file != null -> "Tether $version is ready."
                     else -> "Tether $version is out."
                 },
@@ -60,16 +61,18 @@ fun UpdateBanner(tether: Tether, here: Boolean) {
             )
             if (percent != null) {
                 Text("$percent%", Modifier.padding(end = 4.dp), Shade.dim, style = look(15.0))
-            } else {
+            } else if (!update.installing) {
                 val what = if (update.problem != null) "Try Again" else if (update.file != null) "Install" else "Update"
                 MainButton(what, small = true) { tether.updates.go() }
             }
         }
+        val line = Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp)
         if (percent != null) {
             LinearProgressIndicator(
-                { percent / 100f }, Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp), LocalMine.current.line, Shade.highest,
-                gapSize = 0.dp, drawStopIndicator = {},
+                { percent / 100f }, line, LocalMine.current.line, Shade.highest, gapSize = 0.dp, drawStopIndicator = {},
             )
+        } else if (update.installing) {
+            LinearProgressIndicator(line, LocalMine.current.line, Shade.highest, gapSize = 0.dp)
         }
     }
 }
