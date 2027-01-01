@@ -1,6 +1,7 @@
 package xyz.t3500000.tether.look
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import kotlin.math.abs
 import kotlin.math.max
@@ -8,6 +9,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+import xyz.t3500000.tether.core.PaneKind
 
 /**
  * One line, and everybody is on it, one after the other. It sags between the
@@ -22,6 +24,8 @@ class Line(
     private val slack: Float,
     /** How far the middle of a piece may hang down, however long it is. */
     private val deepest: Float = Float.POSITIVE_INFINITY,
+    /** Between somebody's picture and the ring round it. */
+    private val room: Float = 2f,
 ) {
     /** Where somebody belongs. */
     data class Seat(
@@ -66,10 +70,33 @@ class Line(
         var who = who
             internal set
         var seat = seat
-            internal set
+            private set
         var at = seat.at
             internal set
         internal var speed = Offset.Zero
+
+        /** They come from somewhere else: until they're there, the line doesn't pull at anybody beside them. */
+        internal var comes = false
+            private set
+
+        // What they look like, as that changes on the way from one seat to another, and what it changes towards.
+        private val looks = Springs(ALL)
+        private val goals = FloatArray(ALL)
+        val width get() = looks[WIDTH]
+        val height get() = looks[HEIGHT]
+
+        /** How large their face is in there. */
+        val face get() = looks[FACE]
+
+        /** From 0, a picture with corners, to 1: round. */
+        val round get() = (looks[ROUND] / 100).coerceIn(0f, 1f)
+
+        /** How thick the ring round them is. */
+        val ring get() = max(looks[RING], 0f)
+
+        /** How round their corners are, and how round those of a picture would be. */
+        val corner: Float get() = cornered + (min(width, height) / 2 - cornered) * round
+        internal val cornered get() = max(looks[CORNER], 0f)
 
         /** How loud they are, from 0 to 1, and what that's going towards. */
         internal var loud = 0f
@@ -79,6 +106,59 @@ class Line(
         /** 1 when it's as large as it should be. */
         val scale: Float
             get() = (1 - (1 - grown.coerceIn(0f, 1f)).pow(3)) * (1 + loud * (if (seat.height == null) 0.03f else 0.006f))
+
+        /** There, with a face that large and a ring that thick. */
+        internal fun belongs(seat: Seat, face: Float, ring: Float) {
+            this.seat = seat
+            goals[WIDTH] = seat.width
+            goals[HEIGHT] = seat.high
+            goals[FACE] = face
+            goals[ROUND] = if (seat.height == null) 100f else 0f
+            goals[RING] = ring
+            goals[CORNER] = corner(seat.high)
+        }
+
+        /** They look as they should, at once. */
+        internal fun settle() {
+            for (which in 0 until ALL) looks[which] = goals[which]
+        }
+
+        /** They go on from where they were shown till now: with their middle there. */
+        internal fun begins(spot: Spot, at: Offset) {
+            this.at = at
+            speed = Offset.Zero
+            grown = 1f
+            held = null
+            comes = true
+            looks[WIDTH] = spot.place.width
+            looks[HEIGHT] = spot.place.height
+            looks[FACE] = spot.face
+            looks[ROUND] = spot.round * 100
+            looks[RING] = spot.ring
+            looks[CORNER] = spot.corner
+        }
+
+        /** They're there, or somebody holds them. */
+        internal fun hasCome() {
+            comes = false
+        }
+
+        /** `passed` seconds later. Whether they still change. */
+        internal fun turn(passed: Float): Boolean {
+            var moves = false
+            for (which in 0 until ALL) moves = looks.step(which, goals[which], passed) || moves
+            return moves
+        }
+
+        private companion object {
+            const val WIDTH = 0
+            const val HEIGHT = 1
+            const val FACE = 2
+            const val ROUND = 3
+            const val RING = 4
+            const val CORNER = 5
+            const val ALL = 6
+        }
     }
 
     /** A piece of the line between two of them. */
@@ -110,28 +190,49 @@ class Line(
     private var time = 0.0
     private var size = Size.Zero
 
+    /** Where all of it is on the page, as far as somebody said so, and where everybody was there until now. */
+    private var lies: Offset? = null
+    private var from = emptyMap<String, Spot>()
+
+    /** The line itself, and names, wait until those who come from somewhere else are nearly there. */
+    private val rest = Later()
+    val come get() = rest.come
+
     /** Nothing moves: whoever talks only shines. */
     private var calm = false
+
+    /** How large the picture of somebody is whose seat is that wide. */
+    fun face(wide: Float) = max(wide - 2 * (thick + room), 1f)
 
     /**
      * Everybody who should be on it, in their order, where they belong, and
      * where the line comes from and goes on to. With `calm` they're there at
-     * once. With `there` those of the first time are.
+     * once. With `there` those of the first time are. Otherwise they go on
+     * `from` where they were shown till now, if they were.
      */
-    fun set(size: Size, people: List<Pair<Tied, Seat>>, start: End? = null, end: End? = null, calm: Boolean = false, there: Boolean = false) {
+    fun set(
+        size: Size, people: List<Pair<Tied, Seat>>, start: End? = null, end: End? = null, calm: Boolean = false, there: Boolean = false,
+        from: Map<String, Spot> = emptyMap(),
+    ) {
         this.size = size
         this.calm = calm
         val before = knots.filter { !it.end }.associateByTo(HashMap()) { it.who.id }
-        val first = before.isEmpty()
+        val first = before.isEmpty() && from.isEmpty()
         fun edge(id: String, end: End) = Knot(Tied(id, end.hue), Seat(end.at, 0f), end = true)
         knots = buildList {
             start?.let { add(edge(START, it)) }
             people.forEachIndexed { at, (who, seat) ->
+                val round = seat.height == null
+                val face = if (round) face(seat.width) else faceIn(PaneKind.SMALL, Size(seat.width, seat.high))
+                val ring = if (round) thick else min(thick, 4f)
                 val known = before.remove(who.id)
                 known?.who = who
-                known?.seat = seat
+                known?.belongs(seat, face, ring)
                 // One after the other, the first time.
-                add(known ?: Knot(who, seat, seed = at * 3.7f + 1, grown = if (first) -0.16f * at else 0f))
+                add(known ?: Knot(who, seat, seed = at * 3.7f + 1, grown = if (first) -0.16f * at else 0f).also {
+                    it.belongs(seat, face, ring)
+                    it.settle()
+                })
             }
             end?.let { add(edge(END, it)) }
         }
@@ -148,17 +249,59 @@ class Line(
             val most = 1 + deepest * deepest / (0.375f * far * far)
             link.rest = far * if (link.turn) 1.25f else min(slack, most)
         }
-        if (calm || first && there) settle()
+        if (calm || first && there) {
+            settle()
+        } else if (from.isNotEmpty()) {
+            this.from = from
+            goOn()
+        }
+    }
+
+    private fun goOn() {
+        for (knot in knots) from[knot.who.id]?.let { knot.begins(it, it.place.center - (lies ?: Offset.Zero)) }
+        rest.again()
+    }
+
+    /**
+     * That's where all of it is on the page. If it was elsewhere before, they
+     * stay where they are to be seen, and go to their seats from there.
+     * Returns whether anything is to be drawn elsewhere now.
+     */
+    fun lies(at: Offset): Boolean {
+        val off = at - (lies ?: at)
+        lies = at
+        if (calm || from.isEmpty() && off == Offset.Zero) return false
+        // So far it was only known where they were on the page.
+        if (from.isNotEmpty()) goOn() else for (knot in knots) if (!knot.end) knot.at -= off
+        return true
+    }
+
+    /** Where everybody is on the page, and what they look like there. */
+    fun spots(): Map<String, Spot> = knots.filter { !it.end }.associate { knot ->
+        val half = Offset(knot.width, knot.height) / 2f * knot.scale
+        val middle = (lies ?: Offset.Zero) + knot.at
+        knot.who.id to Spot(Rect(middle - half, middle + half), knot.face * knot.scale, knot.ring * knot.scale, knot.round, knot.cornered)
+    }
+
+    /** Nobody is on it any more. */
+    fun clear() {
+        knots = emptyList()
+        links = emptyList()
+        from = emptyMap()
     }
 
     /** Everything is where it belongs, at once. */
     fun settle() {
+        from = emptyMap()
+        rest.atOnce()
         for (knot in knots) {
             knot.at = knot.seat.at
             knot.speed = Offset.Zero
             knot.loud = 0f
             knot.grown = 1f
             knot.held = null
+            knot.hasCome()
+            knot.settle()
         }
         links.forEachIndexed { at, link ->
             link.off = link.hang(from(at), to(at))
@@ -197,13 +340,14 @@ class Line(
     fun step(passed: Float, sway: Float): Boolean {
         val step = passed.coerceIn(0f, 0.03f)
         time += step
-        var busy = sway > 0
+        from = emptyMap()
+        var busy = rest.step(step) || sway > 0
         // How far each piece is pulled, and where to.
         val pulls = FloatArray(links.size)
         val ways = Array(links.size) { at ->
             val way = to(at) - from(at)
             val far = max(way.getDistance(), 1f)
-            pulls[at] = max(far - links[at].rest, 0f)
+            pulls[at] = if (knots[at].comes || knots[at + 1].comes) 0f else max(far - links[at].rest, 0f)
             way / far
         }
         knots.forEachIndexed { at, knot ->
@@ -213,23 +357,35 @@ class Line(
             if (at > 0) force -= ways[at - 1] * (pulls[at - 1] * 170)
             if (at < pulls.size) force += ways[at] * (pulls[at] * 170)
             val held = knot.held
+            if (held != null) knot.hasCome()
             val to = held ?: (knot.seat.at + Offset(
                 sway * sin(time * 0.55 + knot.seed).toFloat() * 3,
                 sway * sin(time * 0.8 + knot.seed * 1.7).toFloat() * 4 - knot.loud * 3,
             ))
-            force += (to - knot.at) * (if (held != null) 420f else 70f) - knot.speed * (if (held != null) 34f else 10f)
+            // On the way from somewhere else they move as the pictures do.
+            force += if (knot.comes) (to - knot.at) * Springs.PULL - knot.speed * (2 * sqrt(Springs.PULL) * Springs.BRAKE)
+            else (to - knot.at) * (if (held != null) 420f else 70f) - knot.speed * (if (held != null) 34f else 10f)
             knot.speed += force * step
             knot.at += knot.speed * step
+            if (knot.comes && (knot.at - to).sum() < 1 && knot.speed.sum() < 10) knot.hasCome()
             // It's there with the voice, and goes a little after it.
             knot.loud += (knot.louder - knot.loud) * min(step * (if (knot.louder > knot.loud) 40 else 9), 1f)
             knot.grown = min(knot.grown + step * 3.4f, 1f)
-            busy = busy || held != null || knot.grown < 1 || knot.loud > 0.02f || (knot.at - to).sum() > 0.15f || knot.speed.sum() > 0.6f
+            busy = knot.turn(step) || busy || held != null || knot.comes || knot.grown < 1 || knot.loud > 0.02f ||
+                (knot.at - to).sum() > 0.15f || knot.speed.sum() > 0.6f
         }
         links.forEachIndexed { at, link ->
             val from = from(at)
             val to = to(at)
             val wanted = link.hang(from, to)
             val middle = (from + to) / 2f
+            // As long as there's nothing to see of it, it hangs as if they had always been there.
+            if (come == 0f) {
+                link.off = wanted
+                link.speed = Offset.Zero
+                link.middle = middle
+                return@forEachIndexed
+            }
             // It's slow to follow when its ends move.
             link.middle?.let { link.off -= (middle - it).let { off -> Offset(off.x.coerceIn(-30f, 30f), off.y.coerceIn(-30f, 30f)) } * 0.5f }
             link.middle = middle
@@ -247,14 +403,17 @@ class Line(
     internal fun to(at: Int, home: Boolean = false) = tip(at, knots[at + 1], knots[at], knots[at + 1].seat.into, home)
 
     private fun tip(link: Int, knot: Knot, other: Knot, side: Offset, home: Boolean): Offset {
-        val middle = if (home) knot.seat.at else knot.at
-        val grown = if (home || knot.end) 1f else knot.scale
+        val seat = knot.seat
+        val middle = if (home) seat.at else knot.at
+        if (knot.end) return middle
+        val (width, high) = if (home) seat.width to seat.high else knot.width * knot.scale to knot.height * knot.scale
+        val edge = Offset(side.x * width, side.y * high) / 2f
+        val round = if (!home) knot.round else if (seat.height == null) 1f else 0f
+        if (round == 0f || links[link].turn) return middle + edge
         // Of something round, the point that's nearest.
-        if (knot.seat.height == null && !links[link].turn) {
-            val way = (if (home) other.seat.at else other.at) - middle
-            return middle + way / max(way.getDistance(), 1f) * (knot.seat.width / 2 * grown)
-        }
-        return middle + Offset(side.x * knot.seat.width, side.y * knot.seat.high) / 2f * grown
+        val way = (if (home) other.seat.at else other.at) - middle
+        val near = way / max(way.getDistance(), 1f) * (min(width, high) / 2)
+        return middle + edge + (near - edge) * round
     }
 
     /** The first of the two points a piece bends towards. */

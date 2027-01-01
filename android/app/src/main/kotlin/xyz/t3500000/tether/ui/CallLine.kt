@@ -1,5 +1,9 @@
 package xyz.t3500000.tether.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -39,6 +43,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -52,18 +58,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.livekit.android.room.Room
-import kotlin.math.max
 import kotlinx.coroutines.delay
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
+import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.Tile
 import xyz.t3500000.tether.calls.Volumes
+import xyz.t3500000.tether.core.PaneKind
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Focused
 import xyz.t3500000.tether.look.Hue
@@ -79,10 +87,13 @@ import xyz.t3500000.tether.look.Seats
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.beside
-import xyz.t3500000.tether.look.corner
-import xyz.t3500000.tether.look.goesWith
+import xyz.t3500000.tether.look.faceIn
+import xyz.t3500000.tether.look.faceOf
+import xyz.t3500000.tether.look.filmOf
 import xyz.t3500000.tether.look.inDp
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.window
+import xyz.t3500000.tether.look.wordsOf
 
 /** Somebody in a call, as they're on the line. */
 internal data class CallMate(
@@ -139,7 +150,7 @@ internal fun matesOf(call: Call, calls: Calls): List<CallMate> {
 }
 
 /** A line for people in a call, as it moves from now on. */
-internal fun callLine(thick: Float = 5f) = Motion(Line(thick, slack = 1.09f), sways = 0.7f, lasts = 12f)
+internal fun callLine(thick: Float = 5f, room: Float = 4f) = Motion(Line(thick, slack = 1.09f, room = room), sways = 0.7f, lasts = 12f)
 
 /** Everybody trembles as loud as they talk, wherever they are on what moves there. With movement switched off they shine. */
 @Composable
@@ -204,10 +215,13 @@ internal fun CallLine(
     onVolume: OnVolume = { _, _ -> },
     /** Film with the other camera, if there is one. */
     onTurn: (() -> Unit)? = null,
+    /** What it's one way on, if there are others. */
+    shows: Shows? = null,
 ) {
     val line = motion.line
     val brush = remember(line) { LineBrush(line) }
     val still = Looks.still
+    val goes = shows?.goes == true
     Voices(motion, mates, loudness, line::setLoud)
     LaunchedEffect(motion, rings, still) {
         while (rings != null && !still) {
@@ -225,26 +239,41 @@ internal fun CallLine(
             }
             val tied = mates.map { Line.Tied(it.id, it.hue, it.away) }
             // Before anything is drawn.
-            DisposableEffect(line, tied, seats, still) {
-                val before = line.knots.associate { it.who.id to it.who.away }
-                line.set(size, tied.zip(seats), calm = still)
-                // Somebody has just come.
-                if (before.isNotEmpty()) for (one in tied) if (!one.away && before[one.id] != false) line.pluck(one.id, 330f)
-                motion.wake()
+            DisposableEffect(line, tied, seats, still, goes) {
+                if (!goes) {
+                    val from = shows?.takesOver().orEmpty()
+                    val before = line.knots.associate { it.who.id to it.who.away }
+                    line.set(size, tied.zip(seats), calm = still, from = from)
+                    // Somebody has just come.
+                    if (before.isNotEmpty()) for (one in tied) if (!one.away && before[one.id] != false) line.pluck(one.id, 330f)
+                    motion.wake()
+                }
                 onDispose {}
             }
+            val density = LocalDensity.current.density
             Box(
-                Modifier.fillMaxSize().drawWithContent {
-                    drawContent()
+                Modifier.fillMaxSize().onPlaced { all ->
+                    val at = shows?.takeIf { !it.goes }?.onPage(all) ?: return@onPlaced
+                    if (line.lies(at / density)) motion.wake()
+                }.drawWithContent {
                     motion.picture
+                    inDp { for (knot in line.knots) if (shows?.taken(knot.who.id) != true) knot.who.hue?.let { brush.inside(this, knot, it) } }
+                    drawContent()
                     inDp {
-                        for (knot in line.knots) knot.who.hue?.let { brush.ring(this, knot, it, if (strip) 6f else 9f) }
+                        for (knot in line.knots) {
+                            if (shows?.taken(knot.who.id) != true) knot.who.hue?.let { brush.ring(this, knot, it, if (strip) 6f else 9f) }
+                        }
                         brush.draw(this, Shade.ground)
                     }
                 },
             ) {
                 mates.forEachIndexed { at, mate ->
-                    key(mate.id) { Person(tether, motion, mate, seats[at], mine.takeIf { mate.you }, room, strip, named, onVolume, onTurn) }
+                    key(mate.id) {
+                        Person(
+                            tether, motion, mate, seats[at], mine.takeIf { mate.you }, room, strip, named, onVolume, onTurn,
+                            taken = shows?.taken(mate.id) == true,
+                        )
+                    }
                 }
             }
             if (named) {
@@ -304,6 +333,8 @@ private fun Person(
     named: Boolean,
     onVolume: OnVolume,
     onTurn: (() -> Unit)?,
+    /** They're shown in another way already. */
+    taken: Boolean,
 ) {
     val line = motion.line
     val still = Looks.still
@@ -324,7 +355,9 @@ private fun Person(
         Modifier.pointerInput(mate.id) { detectTapGestures { pluck() } }
     }
     Box(
-        Modifier.offset((seat.at.x - seat.width / 2).dp, (seat.at.y - seat.high / 2).dp).size(seat.width.dp, seat.high.dp)
+        // Coming from the whole display, your camera's picture would hide everybody.
+        Modifier.zIndex(if (mate.you) -1f else 0f)
+            .offset((seat.at.x - seat.width / 2).dp, (seat.at.y - seat.high / 2).dp).size(seat.width.dp, seat.high.dp)
             .onGloballyPositioned { place = it.boundsInRoot() }
             .then(if (still) Modifier else Modifier.pulled(mate.id, motion))
             .then(touched)
@@ -335,24 +368,28 @@ private fun Person(
                     contentDescription = mate.name
                     stateDescription = mate.state
                 },
-            )
-            .goesWith(motion, mate.id, seat.at, picture = true),
+            ).graphicsLayer { alpha = if (taken) 0f else 1f },
         contentAlignment = Alignment.Center,
     ) {
-        val video = mate.tile?.video
-        if (shape != null && video != null && room != null) {
-            VideoView(
-                room, video, mate.tile.mirrored, fit = false,
-                Modifier.fillMaxSize().clip(RoundedCornerShape(corner(seat.high).dp)).background(Shade.side), 1 / shape,
-            )
-            if (!strip) YourSigns(mate, quiet = false, onTurn, Modifier.align(Alignment.BottomEnd))
-        } else {
-            // The ring round it, and the room between them.
-            val ring = if (strip) 5.2f else 9f
-            Avatar(
-                mate.called, max(seat.width - 2 * ring, 1f).dp, rememberPicture(tether, mate.picture),
-                if (mate.pale) Modifier.graphicsLayer { alpha = 0.5f; colorFilter = faded } else Modifier,
-            )
+        val video = mate.tile?.video?.takeIf { shape != null && room != null }
+        var come by remember(video) { mutableStateOf(video != null && Shown.has(video)) }
+        if (video != null && room != null && shape != null) {
+            val film = Modifier.fillMaxSize().filmOf(motion, mate.id, seat).covers(1 / shape, { Size(seat.width, seat.high) }, { motion.window(mate.id, seat) })
+            VideoView(room, video, mate.tile.mirrored, fit = false, film, 1 / shape) { come = true }
+        }
+        val across = if (shape == null) line.face(seat.width) else faceIn(PaneKind.SMALL, Size(seat.width, seat.high))
+        // What fades is cut off at its edges: so it's in here that they move.
+        Box(Modifier.faceOf(motion, mate.id, seat.at, across)) {
+            // A camera's first picture takes a moment.
+            AnimatedVisibility(video == null || !come, enter = EnterTransition.None, exit = fadeOut(tween(200))) {
+                Avatar(
+                    mate.called, across.dp, rememberPicture(tether, mate.picture),
+                    if (mate.pale) Modifier.graphicsLayer { alpha = 0.5f; colorFilter = faded } else Modifier,
+                )
+            }
+        }
+        if (video != null && !strip) {
+            Box(Modifier.fillMaxSize().wordsOf(motion, mate.id, seat.at)) { YourSigns(mate, quiet = false, onTurn, Modifier.align(Alignment.BottomEnd)) }
         }
     }
 }
@@ -393,7 +430,7 @@ private fun Named(motion: Motion, mate: CallMate, seat: Line.Seat, most: Float, 
     val top = if (above) seat.at.y - seat.high / 2 - gap - high else seat.at.y + seat.high / 2 + gap
     Box(
         Modifier.offset((seat.at.x - most / 2).dp, top.dp).size(most.dp, high.dp)
-            .goesWith(motion, mate.id, seat.at, picture = false, edge = seat.high / 2 * (if (above) -1 else 1)).clearAndSetSemantics {},
+            .wordsOf(motion, mate.id, seat.at, edge = seat.high / 2 * (if (above) -1 else 1)).clearAndSetSemantics {},
         if (above) Alignment.BottomCenter else Alignment.TopCenter,
     ) { NameTag(mate, small) }
 }

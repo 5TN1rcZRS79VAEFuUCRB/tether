@@ -2,6 +2,7 @@ package xyz.t3500000.tether.look
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
@@ -66,69 +67,130 @@ class Stage(private val ways: Ways = ::way) : Moves() {
         /** Where a finger holds its upper left corner. */
         internal var held: Offset? = null
 
-        // The same places again, and how fast each changes.
-        private val at = FloatArray(4)
-        private val speed = FloatArray(4)
+        // The same places again, and what it looks like, as they move; and what they move towards.
+        private val moment = Springs(ALL)
+        private val goals = FloatArray(ALL)
+
+        /** Something of that is another than before. */
+        private var turned by mutableIntStateOf(0)
+
+        /** How large the face in it is. */
+        val face: Float get() = looks(FACE)
+
+        /** From 0, a picture with corners, to 1: round. */
+        val round: Float get() = (looks(ROUND) / 100).coerceIn(0f, 1f)
+
+        /** How thick the ring round it is, and how high it lies above the others. */
+        val ring: Float get() = max(looks(RING), 0f)
+        val lift: Float get() = max(looks(LIFT), 0f)
+
+        /** How round its corners are: the upper left one, and on from there to the right. */
+        fun corner(which: Int): Float {
+            val cornered = max(looks(CORNERS + which), 0f)
+            return cornered + (min(width, height) / 2 - cornered) * round
+        }
+
+        /** Where it is, and what it looks like there. */
+        internal val spot get() = Spot(place, face, ring, round, corner = (CORNERS until ALL).maxOf { max(looks(it), 0f) })
+
+        /** It's a large one, and looks like it: nothing is left of a small one's ring, shadow or shape. */
+        val large get() = round == 0f && ring == 0f && lift == 0f
+
+        private fun looks(which: Int): Float {
+            turned
+            return moment[which]
+        }
 
         /** So that not all of them tremble alike. */
         internal val seed = id.length * 2.3f + id.sumOf { it.code } % 50
 
-        internal fun belongs(pane: CallPane) {
+        /** [small]: how round its corners are when it's a small one. */
+        internal fun belongs(pane: CallPane, display: Size, small: Float, shared: Boolean) {
             home = Rect(Offset(pane.x.toFloat(), pane.y.toFloat()), Size(pane.width.toFloat(), pane.height.toFloat()))
             kind = pane.kind
+            val above = kind == PaneKind.ROUND || kind == PaneKind.SMALL
+            goals[X] = home.left
+            goals[Y] = home.top
+            goals[WIDTH] = home.width
+            goals[HEIGHT] = home.height
+            goals[FACE] = faceIn(kind, home.size)
+            goals[ROUND] = if (kind == PaneKind.ROUND) 100f else 0f
+            goals[RING] = if (above) 2.5f else 0f
+            goals[LIFT] = if (above) 8f else 0f
+            // Those of a large one are round where they aren't at the edge of the display.
+            val (left, top) = (home.left > 1) to (home.top > 1)
+            val (right, bottom) = (home.right < display.width - 1) to (home.bottom < display.height - 1)
+            listOf(left && top, right && top, right && bottom, left && bottom).forEachIndexed { at, inside ->
+                goals[CORNERS + at] = if (above) small else if (inside && !shared) 20f else 0f
+            }
         }
 
         /** It's where it belongs, at once. */
         internal fun settle(there: Float = 1f) {
-            for (which in at.indices) {
-                at[which] = goal(which)
-                speed[which] = 0f
-            }
             held = null
+            for (which in 0 until ALL) moment[which] = goals[which]
             this.there = there
+            show()
+        }
+
+        /** It goes on from where they were shown till now. */
+        internal fun begins(spot: Spot) {
+            settle()
+            moment[X] = spot.place.left
+            moment[Y] = spot.place.top
+            moment[WIDTH] = spot.place.width
+            moment[HEIGHT] = spot.place.height
+            moment[FACE] = spot.face
+            moment[ROUND] = spot.round * 100
+            moment[RING] = spot.ring
+            moment[LIFT] = 0f
+            for (which in CORNERS until ALL) moment[which] = spot.corner
             show()
         }
 
         /** Let go, at this speed. */
         internal fun thrown(way: Offset) {
             held = null
-            speed[0] = way.x
-            speed[1] = way.y
-        }
-
-        private fun goal(which: Int) = when (which) {
-            0 -> held?.x ?: home.left
-            1 -> held?.y ?: home.top
-            2 -> home.width
-            else -> home.height
+            moment.push(X, way.x)
+            moment.push(Y, way.y)
         }
 
         private fun show() {
-            x = at[0]
-            y = at[1]
-            width = max(at[2], 1f)
-            height = max(at[3], 1f)
+            x = moment[X]
+            y = moment[Y]
+            width = max(moment[WIDTH], 1f)
+            height = max(moment[HEIGHT], 1f)
+            turned++
         }
 
         internal fun step(passed: Float): Boolean {
-            val pull = if (held != null) 700f else 190f
-            val brake = 2 * sqrt(pull) * if (held != null) 1f else 0.86f
-            var busy = held != null || there < 1
-            for (which in at.indices) {
-                val left = goal(which) - at[which]
-                if (abs(left) < 0.05f && abs(speed[which]) < 1f) {
-                    at[which] += left
-                    speed[which] = 0f
-                } else {
-                    speed[which] += (left * pull - speed[which] * brake) * passed
-                    at[which] += speed[which] * passed
-                    busy = true
-                }
+            val hand = held
+            var moves = false
+            for (which in 0 until ALL) {
+                moves = when {
+                    hand == null || which > HEIGHT -> moment.step(which, goals[which], passed)
+                    // It doesn't lag behind a finger.
+                    else -> moment.step(which, if (which == X) hand.x else if (which == Y) hand.y else goals[which], passed, 700f, 1f)
+                } || moves
             }
+            val busy = moves || hand != null || there < 1
             there = min(there + passed * 4, 1f)
             loud += (louder - loud) * min(passed * (if (louder > loud) 40 else 9), 1f)
-            show()
+            if (moves) show()
             return busy || loud > 0.02f
+        }
+
+        private companion object {
+            const val X = 0
+            const val Y = 1
+            const val WIDTH = 2
+            const val HEIGHT = 3
+            const val FACE = 4
+            const val ROUND = 5
+            const val RING = 6
+            const val LIFT = 7
+            const val CORNERS = 8
+            const val ALL = 12
         }
     }
 
@@ -191,8 +253,9 @@ class Stage(private val ways: Ways = ::way) : Moves() {
     private var size = Size.Zero
     private var time = 0.0
 
-    /** Since when the pieces are where they are now, in seconds. They wait until the pictures have made room. */
-    private var since = 0f
+    /** The pieces wait until the pictures have made room; and whatever is on the pictures and beside them, until everybody has come. */
+    private val line = Later()
+    private val rest = Later()
 
     /** Nothing moves: whoever talks is only seen. */
     private var still = false
@@ -203,19 +266,28 @@ class Stage(private val ways: Ways = ::way) : Moves() {
 
     /**
      * Everybody has their place. [who], with their colours, goes by the core's
-     * numbers: the others, then you, then what's shared, if something is. With
-     * [still] all of it is there at once.
+     * numbers: the others, then you, then what's shared, if something is. Those
+     * who are new go on [from] where they were shown till now. With [still] all
+     * of it is there at once.
      */
-    fun set(size: Size, who: List<Pair<String, Hue>>, places: CallPanes, still: Boolean) {
+    fun set(size: Size, who: List<Pair<String, Hue>>, places: CallPanes, still: Boolean, from: Map<String, Spot> = emptyMap()) {
         val before = panes.associateBy { it.id }
-        val first = before.isEmpty()
+        val first = before.isEmpty() && from.isEmpty()
         this.size = size
         this.still = still
-        val all = who.zip(places.people + listOfNotNull(places.screen)) { (id, hue), place ->
+        val you = places.people.lastIndex
+        val all = who.zip(places.people + listOfNotNull(places.screen)).mapIndexed { at, (one, place) ->
+            val (id, hue) = one
             (before[id] ?: Pane(id, hue)).also {
                 it.hue = hue
-                it.belongs(place)
-                if (still || first) it.settle() else if (id !in before) it.settle(there = 0f)
+                it.belongs(place, size, small = if (at == you) 16f else 13f, shared = at > you)
+                val spot = from[id]
+                when {
+                    still || first -> it.settle()
+                    id in before -> {}
+                    spot != null -> it.begins(spot)
+                    else -> it.settle(there = 0f)
+                }
             }
         }
         val new = places.pieces.map { piece ->
@@ -225,13 +297,26 @@ class Stage(private val ways: Ways = ::way) : Moves() {
             )
         }
         val same = new.size == pieces.size && new.zip(pieces).all { (a, b) -> a.from == b.from && a.to == b.to }
-        if (still || first) since = COMES + WAITS else if (!same) since = 0f
+        if (still || first) line.atOnce() else if (!same) line.again()
+        if (still || first) rest.atOnce() else if (before.isEmpty()) rest.again()
         pieces = new
         knots = places.knots.map { Tied(Offset(it.x.toFloat(), it.y.toFloat()), it.upright, all[it.of.toInt()]) }
         strung = places.strung.map { all[it.toInt()] }
         beyond = places.beyond?.let { all[it.toInt()] }
         panes = all
     }
+
+    /** Nobody is there any more. */
+    fun clear() {
+        panes = emptyList()
+        pieces = emptyList()
+        knots = emptyList()
+        strung = emptyList()
+        beyond = null
+    }
+
+    /** Where everybody is, and what they look like there. */
+    fun spots(): Map<String, Spot> = panes.associate { it.id to it.spot }
 
     fun setLoud(id: String, loud: Float) {
         pane(id)?.louder = loud.coerceIn(0f, 1f)
@@ -255,14 +340,15 @@ class Stage(private val ways: Ways = ::way) : Moves() {
     public override fun step(passed: Float): Boolean {
         hears?.invoke()
         time += passed
-        since = min(since + passed, WAITS + COMES)
-        var busy = since < WAITS + COMES
+        var busy = line.step(passed)
+        busy = rest.step(passed) || busy
         for (pane in panes) busy = pane.step(passed) || busy
         return busy
     }
 
-    /** How much there's to see of what runs between the pictures. */
-    val come get() = ((since - WAITS) / COMES).coerceIn(0f, 1f)
+    /** How much there's to see of what runs between the pictures, and of what's on them and beside them. */
+    val come get() = line.come
+    val beside get() = rest.come
 
     /** What runs between the pictures that fill the display. It's in the colours of whoever talks beside it. */
     fun between(): List<Wire> = pieces.map { piece ->
@@ -285,23 +371,21 @@ class Stage(private val ways: Ways = ::way) : Moves() {
             val to = Offset(if (right) size.width + 3 else -3f, pane.home.center.y)
             // While you hold it, it hangs.
             val sag = Offset(0f, min((to - from).getDistance() * 0.12f, 26f))
-            Wire(from, to, sag, colours, pane.there, pane, beyond, time = time, still = still)
+            Wire(from, to, sag, colours, min(pane.there, beside), pane, beyond, time = time, still = still)
         } else {
             val there = next.place.center
             val side = if (there.x > middle.x) 0.5f else -0.5f
             val from = middle + Offset(side * pane.width, 0f)
             val to = there - Offset(side * next.width, 0f)
             val colours = ways(pane.hue, spot(from - middle), next.hue, spot(to - there))
-            Wire(from, to, Offset(0f, 4f), colours, min(pane.there, next.there), pane, next, time = time, still = still)
+            Wire(from, to, Offset(0f, 4f), colours, minOf(pane.there, next.there, beside), pane, next, time = time, still = still)
         }
     }
-
-    private companion object {
-        /** Seconds until the pieces come, and how long that takes. */
-        const val WAITS = 0.16f
-        const val COMES = 0.26f
-    }
 }
+
+/** How large somebody's face is in a picture of that size. A round one has a ring round it, and room between them. */
+fun faceIn(kind: PaneKind, picture: Size): Float =
+    max(if (kind == PaneKind.ROUND) picture.width - 9 else min(min(picture.width, picture.height) * 0.42f, 120f), 1f)
 
 /** What a stage's line is drawn with, kept from one picture to the next. All of it is to be used `inDp`. */
 class StageBrush(private val stage: Stage) {

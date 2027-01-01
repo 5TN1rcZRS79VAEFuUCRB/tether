@@ -7,8 +7,11 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -70,6 +73,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -295,6 +299,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
         onDispose { calls.setFullScreen(call, false) }
     }
     KeepScreenOn(pictures || others.any { it.video != null })
+    DisposableEffect(page) { onDispose { page.gone() } }
     // By now there are newer ones, if this isn't the first time that this page is there.
     LaunchedEffect(Unit) {
         delay(2000)
@@ -349,12 +354,27 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                     }
                 },
             ) { above, below ->
-                Crossfade(pictures, animationSpec = tween(250), label = "pictures") { pictured ->
-                    if (pictured) {
+                val way = if (pictures) Way.PICTURES else if (screen != null && room != null) Way.STRIP else Way.LINE
+                // Who has a place in there.
+                val you = mates.last().id
+                val others = when {
+                    way == Way.PICTURES && now.shapes.keys.none { it != you } -> setOf(you)
+                    way == Way.STRIP && sideways() -> emptySet()
+                    else -> mates.map { it.id }.toSet()
+                }
+                val order = remember { intArrayOf(0) }
+                // They go on from where they were. Everything else goes, over them.
+                AnimatedContent(
+                    way, Modifier.fillMaxSize().onPlaced { page.all = it },
+                    { ContentTransform(EnterTransition.None, fadeOut(tween(250)), targetContentZIndex = (--order[0]).toFloat(), sizeTransform = null) },
+                    label = "way",
+                ) { shown ->
+                    val shows = Shows(page, shown, goes = transition.targetState == EnterExitState.PostExit, others)
+                    if (shown == Way.PICTURES) {
                         val edge = edges().asPaddingValues().calculateBottomPadding()
                         UpTo(1.35f) {
                             CallPictures(
-                                tether, room, page.stage, mates, cameras, large?.id, screen, corner, above + if (quiet) 4.dp else 6.dp,
+                                tether, room, page, shows, mates, cameras, large?.id, screen, above + if (quiet) 4.dp else 6.dp,
                                 if (quiet) (edge - 8.dp).coerceAtLeast(12.dp) else below + 6.dp, quiet, nameless = call.dm, rings = waited != null, call::loudness,
                                 PictureActions({ controls = !controls }, show, sounds, volume, turn),
                             )
@@ -369,13 +389,20 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
                                 val everybody: @Composable (Modifier, Boolean) -> Unit = { modifier, low ->
                                     CallLine(
                                         tether, if (low) page.strip else page.line, mates, modifier, room, yours, low, rings = waited,
-                                        loudness = call::loudness, onVolume = volume, onTurn = turn,
+                                        loudness = call::loudness, onVolume = volume, onTurn = turn, shows = shows,
                                     )
                                 }
-                                if (screen != null && room != null) {
+                                if (shown == Way.STRIP) {
+                                    // It goes as it was.
+                                    val last = remember { arrayOf(screen) }
+                                    if (screen != null) last[0] = screen
+                                    val shared = last[0]
                                     // It gets the room. On a phone held sideways there's none left for anything else.
-                                    val owner = tiles.firstOrNull { it.key == screen.identity }?.name ?: screen.name
-                                    SharedScreen(tether, room, screen, owner, sounds(screen), rest, volume) { show(screen) }
+                                    if (shared != null && room != null) {
+                                        val owner = tiles.firstOrNull { it.key == shared.identity }?.name ?: shared.name
+                                        val comes = rest.graphicsLayer { alpha = page.strip.line.come }
+                                        SharedScreen(tether, room, shared, owner, sounds(shared), comes, volume) { show(shared) }
+                                    }
                                     if (!sideways()) everybody(Modifier.fillMaxWidth().height(122.dp), true)
                                 } else {
                                     everybody(rest, false)

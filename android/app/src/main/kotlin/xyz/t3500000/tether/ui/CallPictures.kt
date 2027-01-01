@@ -2,6 +2,7 @@ package xyz.t3500000.tether.ui
 
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
@@ -49,12 +50,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -62,15 +60,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -111,14 +113,16 @@ import xyz.t3500000.tether.core.PaneKind
 import xyz.t3500000.tether.core.callPanes
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Focused
-import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.Spot
 import xyz.t3500000.tether.look.Stage
 import xyz.t3500000.tether.look.StageBrush
 import xyz.t3500000.tether.look.beside
+import xyz.t3500000.tether.look.corner
+import xyz.t3500000.tether.look.faceIn
 import xyz.t3500000.tether.look.inDp
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.saysButton
@@ -217,6 +221,9 @@ internal class Corner {
     var low by mutableStateOf(true)
 }
 
+/** How everybody in a call is shown: their pictures all over the display, all of them on one line, or on one under a shared screen. */
+internal enum class Way { PICTURES, LINE, STRIP }
+
 /** What a call's page keeps while something else is there: the chat, or only the small window. */
 internal class CallPage {
     val eyes = Eyes()
@@ -225,7 +232,54 @@ internal class CallPage {
 
     /** Where everybody is, also once there's something else to see for a while. */
     val line = callLine()
-    val strip = callLine(thick = 3.2f)
+    val strip = callLine(thick = 3.2f, room = 2f)
+
+    /** What they're shown on. */
+    var all: LayoutCoordinates? = null
+
+    /** Whom you're calling, while you see yourself. */
+    var called: Pair<String, Spot>? = null
+
+    /** How they were shown until now. None: the page wasn't there. */
+    private var shown: Way? = null
+
+    /** They're shown like that from now on. Where everybody is just now who was shown otherwise, by their id. */
+    fun over(way: Way): Map<String, Spot> {
+        val before = shown
+        shown = way
+        if (before == null) return emptyMap()
+        val asked = listOfNotNull(called).toMap()
+        // Somebody you've called may have a place of their own from now on.
+        if (before == way) return if (way == Way.PICTURES) asked else emptyMap()
+        when (way) {
+            Way.PICTURES -> stage.clear()
+            Way.LINE -> line.line.clear()
+            Way.STRIP -> strip.line.clear()
+        }
+        return when (before) {
+            Way.PICTURES -> stage.spots() + asked
+            Way.LINE -> line.line.spots()
+            Way.STRIP -> strip.line.spots()
+        }
+    }
+
+    /** It's closed. */
+    fun gone() {
+        shown = null
+        called = null
+    }
+}
+
+/** One of the ways on a call's page: how everybody is shown now, or how they were until now, while that [goes]. */
+internal data class Shows(private val page: CallPage, private val way: Way, val goes: Boolean, private val others: Set<String>) {
+    /** From now on it's this one. Where everybody is just now who was shown otherwise. */
+    fun takesOver() = page.over(way)
+
+    /** They're shown in the new way already. */
+    fun taken(id: String) = goes && id in others
+
+    /** Where that is on the page, in pixels. */
+    fun onPage(what: LayoutCoordinates): Offset? = page.all?.takeIf { it.isAttached }?.localPositionOf(what, Offset.Zero)
 }
 
 /** Tells the second of two taps from one by itself, without letting that one wait. */
@@ -268,14 +322,14 @@ internal fun CallPictures(
     tether: Tether,
     /** None: you aren't in it yet. */
     room: Room?,
-    stage: Stage,
+    page: CallPage,
+    shows: Shows,
     mates: List<CallMate>,
     cameras: Cameras,
     /** Whose picture has the display, by their id. */
     large: String?,
     /** What somebody shares. */
     screen: Tile?,
-    corner: Corner,
     above: Dp,
     below: Dp,
     quiet: Boolean,
@@ -286,6 +340,8 @@ internal fun CallPictures(
     loudness: (Tile) -> Float,
     actions: PictureActions,
 ) {
+    val stage = page.stage
+    val corner = page.corner
     val still = Looks.still
     val aloud = readAloud()
     val you = mates.last()
@@ -298,7 +354,7 @@ internal fun CallPictures(
     Voices(stage, mates, loudness, stage::setLoud)
     // It's as it is, also where people read from right to left.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        BoxWithConstraints(Modifier.fillMaxSize().background(Shade.ground)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
             val size = Size(maxWidth.value, maxHeight.value)
             val density = LocalDensity.current
             val clear = edges()
@@ -317,11 +373,15 @@ internal fun CallPictures(
             val all = others + you
             val who = all.map { it.id to it.hue } + listOfNotNull(sharer?.let { SHARED to others[it].hue })
             // Before anything is drawn.
-            DisposableEffect(stage, who, places, still) {
-                stage.set(size, who, places, still)
-                stage.wake()
+            DisposableEffect(stage, who, places, still, shows.goes) {
+                if (!shows.goes) {
+                    stage.set(size, who, places, still, shows.takesOver())
+                    stage.wake()
+                }
                 onDispose {}
             }
+            // By now they have a place of their own.
+            LaunchedEffect(waits) { if (!waits) page.called = null }
 
             val scope = rememberCoroutineScope()
             val act by rememberUpdatedState(actions)
@@ -354,8 +414,8 @@ internal fun CallPictures(
                                 }
                             }
                         }
-                        Picture(tether, room, stage, mate, place, cameras.shapes[mate.id], size, zoom.takeIf { at == alone }, touch) {
-                            if (mate.you) {
+                        Picture(tether, room, stage, mate, place, cameras.shapes[mate.id], zoom.takeIf { at == alone }, touch, shows.taken(mate.id)) {
+                            if (mate.you) Box(Modifier.fillMaxSize().beside(stage)) {
                                 val turns = actions.onTurn.takeIf { mate.id in cameras.shapes }
                                 when (place.kind) {
                                     PaneKind.WHOLE -> YourSigns(null, quiet, turns, Modifier.align(Alignment.BottomEnd).padding(end = 7.dp, bottom = below))
@@ -376,7 +436,7 @@ internal fun CallPictures(
                 }
                 val brush = remember(stage) { StageBrush(stage) }
                 Box(Modifier.zIndex(2f).fillMaxSize().drawBehind { stage.picture; inDp { brush.between(this, Shade.ground) } })
-                Shades(!quiet, above, below, Modifier.zIndex(3f))
+                Shades(!quiet, above, below, Modifier.zIndex(3f).beside(stage))
                 Box(Modifier.zIndex(6f).fillMaxSize().drawBehind { stage.picture; inDp { brush.small(this, Shade.ground) } })
                 others.forEachIndexed { at, mate ->
                     key(mate.id) {
@@ -389,7 +449,14 @@ internal fun CallPictures(
                 }
                 val yours = places.people.last()
                 if (!waits && yours.kind == PaneKind.FILLING) Name(stage, you, yours, quiet, nameless = false, corner, size, display, null)
-                if (waits) Waiting(tether, mates.first(), rings, Modifier.align(Alignment.TopCenter).padding(top = above))
+                if (waits) {
+                    val called = mates.first()
+                    Waiting(tether, called, rings, shows.taken(called.id), Modifier.align(Alignment.TopCenter).padding(top = above).beside(stage)) { face ->
+                        val at = shows.takeIf { !it.goes }?.onPage(face) ?: return@Waiting
+                        val across = face.size.width / density.density
+                        page.called = called.id to Spot(Rect(at / density.density, Size(across, across)), 86f, 3.5f, 1f, corner(across))
+                    }
+                }
             }
         }
     }
@@ -397,6 +464,9 @@ internal fun CallPictures(
 
 /** The shared screen's id among everybody's. */
 private const val SHARED = "/shared"
+
+/** Something on the pictures or beside them: when those have just come from elsewhere, it comes after them. */
+private fun Modifier.beside(stage: Stage) = graphicsLayer { alpha = stage.beside }
 
 /** How far each is in front of the others. The line runs between the first two and the rest. */
 private fun depth(kind: PaneKind, yours: Boolean) = when (kind) {
@@ -421,24 +491,31 @@ private fun Modifier.follows(stage: Stage, id: String) = layout { measurable, ro
 private const val LONGEST = 1600f
 
 /**
- * A video as large as fills its picture. It's laid out for where that belongs,
- * and only drawn larger or smaller on the way there.
+ * All of a video, as large as fills its picture: what's cut off of it here may
+ * be seen where it's shown next. It's laid out for where that picture belongs,
+ * its [home], and only drawn larger or smaller on the way there, as it is
+ * [now]. Both are in dp.
  */
-private fun Modifier.covers(stage: Stage, id: String, shape: Float) = layout { measurable, room ->
-    val pane = stage.pane(id)
-    val home = covering(shape, (pane?.home?.size ?: Size(1f, 1f)) * density)
-    val part = min(LONGEST / max(home.width, home.height), 1f)
-    val video = measurable.measure(Constraints.fixed(max((home.width * part).roundToInt(), 1), max((home.height * part).roundToInt(), 1)))
+internal fun Modifier.covers(shape: Float, home: () -> Size, now: () -> Rect) = layout { measurable, room ->
+    val whole = covering(shape, home() * density)
+    val part = min(LONGEST / max(whole.width, whole.height), 1f)
+    val video = measurable.measure(Constraints.fixed(max((whole.width * part).roundToInt(), 1), max((whole.height * part).roundToInt(), 1)))
     layout(room.maxWidth, room.maxHeight) {
         video.placeWithLayer(0, 0) {
-            val now = covering(shape, Size((pane?.width ?: 1f) * density, (pane?.height ?: 1f) * density))
+            val window = now()
+            val all = covering(shape, window.size * density)
             transformOrigin = TransformOrigin(0f, 0f)
-            scaleX = now.width / video.width
-            scaleY = now.height / video.height
-            translationX = now.left
-            translationY = now.top
+            scaleX = all.width / video.width
+            scaleY = all.height / video.height
+            translationX = window.left * density + all.left
+            translationY = window.top * density + all.top
         }
     }
+}
+
+private fun Modifier.covers(stage: Stage, id: String, shape: Float): Modifier {
+    fun pane() = stage.pane(id)
+    return covers(shape, { pane()?.home?.size ?: Size(1f, 1f) }, { Rect(Offset.Zero, Size(pane()?.width ?: 1f, pane()?.height ?: 1f)) })
 }
 
 /** How much larger than it's laid out a video is to be seen. */
@@ -464,15 +541,14 @@ private fun Picture(
     mate: CallMate,
     place: CallPane,
     shape: Float?,
-    size: Size,
     zoom: Zoom?,
     modifier: Modifier,
+    /** They're shown in another way already. */
+    taken: Boolean,
     over: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current.density
     val round = place.kind == PaneKind.ROUND
-    val corner = if (mate.you) 16f else 13f
-    val edge = if (round) CircleShape else RoundedCornerShape(corner.dp)
     val video = mate.tile?.video?.takeIf { room != null && shape != null && !round }
     // Elsewhere there may be a picture of it already.
     var come by remember(video) { mutableStateOf(video != null && Shown.has(video)) }
@@ -482,18 +558,13 @@ private fun Picture(
         value = false
     }
     Box(
-        Modifier.zIndex(depth(place.kind, mate.you)).follows(stage, mate.id).graphicsLayer { alpha = stage.pane(mate.id)?.there ?: 0f }
-            .then(modifier).semantics(mergeDescendants = true) {
+        Modifier.zIndex(depth(place.kind, mate.you)).follows(stage, mate.id)
+            .graphicsLayer { alpha = if (taken) 0f else stage.pane(mate.id)?.there ?: 0f }.then(modifier).semantics(mergeDescendants = true) {
                 contentDescription = mate.name
                 stateDescription = mate.state
             },
     ) {
-        Box(
-            Modifier.fillMaxSize().then(if (round) Modifier.shines(stage, mate.id, mate.hue) else Modifier).then(
-                if (round || place.kind == PaneKind.SMALL) Modifier.shadow(8.dp, edge).clip(edge).framed(mate.hue, round, corner)
-                else Modifier.clipToBounds().corners(stage, mate.id, size),
-            ),
-        ) {
+        Box(Modifier.fillMaxSize().shines(stage, mate.id).edged(stage, mate.id)) {
             if (room != null && video != null && shape != null) {
                 zoom?.shape = 1 / shape
                 zoom?.covers = true
@@ -505,11 +576,21 @@ private fun Picture(
                     )
                 }
             }
-            if (video == null || !come) {
-                Box(Modifier.fillMaxSize().background(if (round) Shade.ground else mate.hue.low), Alignment.Center) {
-                    // A round one has a ring round it, and room between them.
-                    val across = if (round) place.width - 9 else min(min(place.width, place.height) * 0.42, 120.0)
-                    if (round || !soon) Avatar(mate.called, max(across, 1.0).dp, rememberPicture(tether, mate.picture))
+            AnimatedVisibility(video == null || !come, Modifier.fillMaxSize(), enter = EnterTransition.None, exit = fadeOut(tween(200))) {
+                Box(
+                    Modifier.fillMaxSize().drawBehind { drawRect(lerp(mate.hue.low, Shade.ground, stage.pane(mate.id)?.round ?: 0f)) }, Alignment.Center,
+                ) {
+                    val across = faceIn(place.kind, Size(place.width.toFloat(), place.height.toFloat()))
+                    if (round || !soon) {
+                        Avatar(
+                            mate.called, across.dp, rememberPicture(tether, mate.picture),
+                            Modifier.graphicsLayer {
+                                val now = (stage.pane(mate.id)?.face ?: across) / across
+                                scaleX = now
+                                scaleY = now
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -518,46 +599,50 @@ private fun Picture(
 }
 
 /** A shine round somebody while they talk. */
-private fun Modifier.shines(stage: Stage, id: String, hue: Hue) = drawBehind {
+private fun Modifier.shines(stage: Stage, id: String) = drawBehind {
     stage.picture
-    val loud = stage.pane(id)?.let(stage::loud) ?: return@drawBehind
-    if (loud > 0.02f) drawCircle(hue.ring, size.minDimension / 2 + loud * 7 * density, alpha = 0.28f)
+    val pane = stage.pane(id) ?: return@drawBehind
+    val out = stage.loud(pane) * 7 * density
+    if (out < 0.14f * density || pane.round == 0f) return@drawBehind
+    val round = CornerRadius(pane.corner(0) * density + out)
+    drawRoundRect(pane.hue.ring, Offset(-out, -out), Size(size.width + 2 * out, size.height + 2 * out), round, alpha = 0.28f * pane.round)
 }
 
-/** The edge of a small one, in their colours. */
-private fun Modifier.framed(hue: Hue, round: Boolean, corner: Float) = drawWithContent {
-    drawContent()
-    val thick = 2.5f * density
-    val from = Offset(thick / 2, thick / 2)
-    val inner = Size(size.width - thick, size.height - thick)
-    if (round) drawOval(hue.ring, from, inner, style = Stroke(thick))
-    else drawRoundRect(hue.ring, from, inner, CornerRadius(corner * density - thick / 2), style = Stroke(thick))
-}
-
-/** Its corners are round where they aren't at the edge of the display. */
-private fun Modifier.corners(stage: Stage, id: String, display: Size) = drawWithCache {
-    val round = 20 * density
-    // What's beside the bow, in the colour of the ground.
+/**
+ * With corners as round as they are just now; and while it lies above others,
+ * with a shadow, and a ring in their colours. A large one has round corners
+ * where they aren't at the edge of the display.
+ */
+private fun Modifier.edged(stage: Stage, id: String) = graphicsLayer {
+    val pane = stage.pane(id) ?: return@graphicsLayer
+    shadowElevation = pane.lift * density
+    clip = true
+    shape = if (pane.large) RectangleShape else RoundedCornerShape(
+        pane.corner(0) * density, pane.corner(1) * density, pane.corner(2) * density, pane.corner(3) * density,
+    )
+}.drawWithCache {
+    // What's beside the bow in a corner that's round, in the colour of the ground: for a large one that's less work than cutting it off.
     val beside = Path().apply {
-        lineTo(round, 0f)
-        arcTo(Rect(0f, 0f, 2 * round, 2 * round), 270f, -90f, false)
+        lineTo(1f, 0f)
+        arcTo(Rect(0f, 0f, 2f, 2f), 270f, -90f, false)
         close()
     }
     onDrawWithContent {
         drawContent()
-        val home = stage.pane(id)?.home ?: return@onDrawWithContent
-        val left = home.left > 1
-        val top = home.top > 1
-        val right = home.right < display.width - 1
-        val bottom = home.bottom < display.height - 1
-        fun corner(x: Float, y: Float) = withTransform({
-            translate(x, y)
-            scale(if (x > 0) -1f else 1f, if (y > 0) -1f else 1f, Offset.Zero)
-        }) { drawPath(beside, Shade.ground) }
-        if (left && top) corner(0f, 0f)
-        if (right && top) corner(size.width, 0f)
-        if (left && bottom) corner(0f, size.height)
-        if (right && bottom) corner(size.width, size.height)
+        val pane = stage.pane(id) ?: return@onDrawWithContent
+        if (pane.large) {
+            for (which in 0 until 4) {
+                val round = pane.corner(which) * density
+                if (round > 0) withTransform({
+                    translate(if (which == 1 || which == 2) size.width else 0f, if (which >= 2) size.height else 0f)
+                    scale(if (which == 1 || which == 2) -round else round, if (which >= 2) -round else round, Offset.Zero)
+                }) { drawPath(beside, Shade.ground) }
+            }
+        } else if (pane.ring > 0) {
+            val thick = pane.ring * density
+            val round = CornerRadius(max(pane.corner(0) * density - thick / 2, 0f))
+            drawRoundRect(pane.hue.ring, Offset(thick / 2, thick / 2), Size(size.width - thick, size.height - thick), round, style = Stroke(thick))
+        }
     }
 }
 
@@ -718,7 +803,7 @@ private fun Name(
                 }
                 name.place(((at.x - out) * density).roundToInt(), ((at.y - out) * density).roundToInt())
             }
-        }.clearAndSetSemantics {},
+        }.beside(stage).clearAndSetSemantics {},
         enter = fadeIn(tween(250)), exit = fadeOut(tween(250)),
     ) {
         Row(
@@ -793,7 +878,7 @@ private fun TheirVolume(
                 button.place((at.x * density).roundToInt(), (at.y * density).roundToInt())
             }
             // Whoever has it read out does that with the picture.
-        }.clearAndSetSemantics {},
+        }.beside(stage).clearAndSetSemantics {},
         enter = fadeIn(tween(200)), exit = fadeOut(tween(200)),
     ) { VolumeButton(last[0], onVolume, VOLUME.dp, room.dp) }
 }
@@ -810,9 +895,7 @@ private fun Shared(
     room: Room?, stage: Stage, tile: Tile, kind: PaneKind, shape: Float, below: Dp, quiet: Boolean, actions: PictureActions, onTap: () -> Unit,
 ) {
     val density = LocalDensity.current.density
-    val hue = stage.pane(SHARED)?.hue
     val small = kind == PaneKind.SMALL
-    val edge = RoundedCornerShape(13.dp)
     val video = tile.video
     val sounds = actions.sounds(tile)
     var at by remember { mutableStateOf(Offset.Zero) }
@@ -831,11 +914,7 @@ private fun Shared(
                 onLongClickLabel = "change the volume", onLongClick = volume.takeIf { sounds.isNotEmpty() },
             ) { if (small) actions.onLarge(null) else onTap() }.semantics(mergeDescendants = true) { contentDescription = tile.name },
     ) {
-        Box(
-            Modifier.fillMaxSize()
-                .then(if (small && hue != null) Modifier.shadow(8.dp, edge).clip(edge).framed(hue, false, 13f) else Modifier.clipToBounds())
-                .background(Color.Black),
-        ) {
+        Box(Modifier.fillMaxSize().edged(stage, SHARED).background(Color.Black)) {
             if (room != null && video != null && !tile.undecryptable) {
                 VideoView(
                     room, video, false, fit = false, Modifier.covers(stage, SHARED, 1 / shape), 1 / shape,
@@ -858,7 +937,7 @@ private fun Shared(
                     min((place.bottom * density).roundToInt(), all.maxHeight - below.roundToPx()) - edge - buttons.height,
                 )
             }
-        },
+        }.beside(stage),
         enter = fadeIn(tween(200)), exit = fadeOut(tween(200)),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -890,7 +969,14 @@ private fun BoxScope.Shades(shown: Boolean, above: Dp, below: Dp, modifier: Modi
 
 /** Whom you're calling, while you see yourself. */
 @Composable
-private fun Waiting(tether: Tether, mate: CallMate, rings: Boolean, modifier: Modifier) {
+private fun Waiting(
+    tether: Tether, mate: CallMate, rings: Boolean,
+    /** They're shown in another way already. */
+    taken: Boolean,
+    modifier: Modifier,
+    /** Their face is there. */
+    onPlaced: (LayoutCoordinates) -> Unit,
+) {
     val still = Looks.still
     val pull = remember { Animatable(0f) }
     LaunchedEffect(still, rings) {
@@ -915,7 +1001,7 @@ private fun Waiting(tether: Tether, mate: CallMate, rings: Boolean, modifier: Mo
     ) {
         Box(
             // Only drawn there: a screen reader would be told of every step otherwise.
-            Modifier.drawWithContent { translate(top = pull.value * density) { this@drawWithContent.drawContent() } }.size(99.dp)
+            Modifier.onPlaced(onPlaced).drawWithContent { if (!taken) translate(top = pull.value * density) { this@drawWithContent.drawContent() } }.size(99.dp)
                 .background(Shade.ground, CircleShape)
                 .drawBehind { drawCircle(mate.hue.ring, size.minDimension / 2 - 1.75f * density, style = Stroke(3.5f * density)) },
             Alignment.Center,

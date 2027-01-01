@@ -100,14 +100,14 @@ fun PeopleLine(mates: List<Mate>, modifier: Modifier = Modifier, there: Boolean 
                                 }.semantics { contentDescription = if (mate.typing) "${mate.name}, typing" else mate.name },
                             contentAlignment = Alignment.TopCenter,
                         ) {
-                            val across = Seats.ACROSS - 2 * line.thick - 4
+                            val across = line.face(seat.width)
                             Avatar(
                                 mate.name, across.dp, mate.picture,
-                                Modifier.offset(y = (seat.at.y - across / 2).dp).goesWith(motion, mate.id, seat.at, picture = true),
+                                Modifier.offset(y = (seat.at.y - across / 2).dp).faceOf(motion, mate.id, seat.at, across),
                             )
                             Text(
                                 mate.name,
-                                Modifier.offset(y = (seat.at.y + Seats.ACROSS / 2 + 5).dp).goesWith(motion, mate.id, seat.at, picture = false)
+                                Modifier.offset(y = (seat.at.y + Seats.ACROSS / 2 + 5).dp).wordsOf(motion, mate.id, seat.at)
                                     .widthIn(max = (Seats.APART - 6).dp).clearAndSetSemantics {},
                                 style = nameWords.beside(mate.hue), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )

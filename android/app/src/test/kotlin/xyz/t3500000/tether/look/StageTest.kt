@@ -287,6 +287,61 @@ class StageTest {
         assertTrue("$by", by.x in -15f..-6f && by.y in 4f..10f)
     }
 
+    /** They were on the line: that's where they begin. */
+    @Test
+    fun everybodyGoesOnFromWhereTheyWereShown() {
+        val bob = Spot(Rect(155f, 200f, 245f, 290f), face = 72f, ring = 5f, round = 1f, corner = 15f)
+        val you = Spot(Rect(305f, 560f, 375f, 665f), face = 29f, ring = 4f, round = 0f, corner = 16f)
+        val stage = Stage(::straight)
+        stage.set(display, who("bob", "robin", "you"), three, still = false, from = mapOf("bob" to bob, "you" to you))
+        assertAt(bob.place, stage.at("bob"))
+        assertEquals(mapOf("bob" to bob, "you" to you), stage.spots() - "robin")
+        stage.pane("bob")!!.let {
+            assertEquals("round", 45f, it.corner(0))
+            assertFalse(it.large)
+            assertEquals("they've been there all the while", 1f, it.there)
+        }
+        assertEquals("whoever wasn't shown comes", 0f, stage.pane("robin")!!.there)
+        assertEquals("names and signs wait", 0f, stage.beside)
+
+        // The ring opens, and gets thinner.
+        val rounds = mutableListOf<Float>()
+        repeat(20) {
+            stage.step(1 / 60f)
+            rounds += stage.pane("bob")!!.round
+        }
+        assertTrue("$rounds", rounds.zipWithNext().all { (a, b) -> b <= a } && rounds.any { it in 0.2f..0.8f })
+        assertTrue(stage.pane("bob")!!.corner(0) < 20)
+
+        stage.run(3.0)
+        assertAt(Rect(0f, 0f, 400f, 396f), stage.at("bob"))
+        stage.pane("bob")!!.let {
+            assertTrue("nothing is left of the ring", it.large)
+            assertEquals(0f, it.corner(0))
+            assertEquals(120f, it.face)
+        }
+        stage.pane("you")!!.let {
+            assertEquals(16f, it.corner(2))
+            assertEquals(2.5f, it.ring)
+            assertEquals(8f, it.lift)
+        }
+        assertEquals(1f, stage.beside)
+
+        // Nobody begins anew whose picture is there already.
+        stage.set(display, who("bob", "robin", "you"), three, still = false, from = mapOf("bob" to bob))
+        assertAt(Rect(0f, 0f, 400f, 396f), stage.at("bob"))
+        // Once they're shown elsewhere, they do.
+        stage.clear()
+        assertTrue(stage.spots().isEmpty())
+        stage.set(display, who("bob", "robin", "you"), three, still = false, from = mapOf("bob" to bob))
+        assertAt(bob.place, stage.at("bob"))
+        // With movement switched off everybody is there at once.
+        stage.clear()
+        stage.set(display, who("bob", "robin", "you"), three, still = true, from = mapOf("bob" to bob))
+        assertAt(Rect(0f, 0f, 400f, 396f), stage.at("bob"))
+        assertEquals(1f, stage.beside)
+    }
+
     @Test
     fun nothingMovesWhenItMayNot() {
         val stage = stage(two, "bob", "you", still = true)

@@ -8,11 +8,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -23,6 +27,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.toPath
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -30,6 +35,7 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import kotlinx.coroutines.channels.Channel
 
 /** Two colours that are closer than this, in degrees, look like one that hardly changes. */
@@ -85,8 +91,16 @@ class LineBrush(private val line: Line) {
         val brush = tilt(size).let { Brush.linearGradient(hue.both, -it, it) }
     }
 
+    /** What's in somebody's picture as long as that has corners: the same as among the pictures. */
+    fun inside(scope: DrawScope, knot: Line.Knot, hue: Hue) {
+        if (knot.round == 1f) return
+        val half = Offset(knot.width, knot.height) / 2f * knot.scale
+        scope.drawRoundRect(hue.low, knot.at - half, Size(half.x * 2, half.y * 2), CornerRadius(knot.corner), alpha = 1 - knot.round)
+    }
+
     /** The pieces of the line, and the knots round what they're tied to, on that ground. */
     fun draw(scope: DrawScope, ground: Color) {
+        if (line.come == 0f) return
         for (at in line.links.indices) scope.piece(at)
         for (at in line.links.indices) {
             scope.knot(at, at, ground)
@@ -97,14 +111,14 @@ class LineBrush(private val line: Line) {
     /** The ring round somebody, or the frame of a moving picture, and a shine `most` wide while they talk. */
     fun ring(scope: DrawScope, knot: Line.Knot, hue: Hue, most: Float) {
         val scale = knot.scale
-        val half = Offset(knot.seat.width, knot.seat.high) / 2f * scale
+        val size = Size(knot.width, knot.height)
+        val half = Offset(size.width, size.height) / 2f * scale
         val loud = line.loud(knot)
         val shine = loud * most
-        val size = Size(knot.seat.width, knot.seat.high)
         val colours = (rings[hue]?.takeIf { it.size == size } ?: Ring(size, hue).also { rings[hue] = it }).brush
         if (loud > 0.01f) scope.edge(knot, half, shine / 2, colours, Stroke(shine), 0.28f)
-        val thick = (if (knot.seat.height == null) line.thick else min(line.thick, 4f)) * scale
-        if (min(half.x, half.y) * 2 <= thick) return
+        val thick = knot.ring * scale
+        if (thick < 0.1f || min(half.x, half.y) * 2 <= thick) return
         if (knot.who.away) {
             val dots = PathEffect.dashPathEffect(floatArrayOf(0.1f, thick * 2.2f))
             scope.edge(knot, half, -thick / 2, colours, Stroke(thick * 0.8f, cap = StrokeCap.Round, pathEffect = dots), 0.6f)
@@ -118,9 +132,8 @@ class LineBrush(private val line: Line) {
         translate(knot.at.x, knot.at.y) {
             val from = -half - Offset(out, out)
             val size = Size(2 * (half.x + out), 2 * (half.y + out))
-            val height = knot.seat.height
-            if (height == null) drawOval(colours, from, size, alpha, stroke)
-            else drawRoundRect(colours, from, size, CornerRadius(max(corner(height) + out, 0f)), alpha, stroke)
+            if (knot.round == 1f) drawOval(colours, from, size, alpha, stroke)
+            else drawRoundRect(colours, from, size, CornerRadius(max(knot.corner + out, 0f)), alpha, stroke)
         }
 
     /** From the colour of the ring that a piece is tied to where it begins to that where it ends. */
@@ -165,7 +178,7 @@ class LineBrush(private val line: Line) {
         val away = a.who.away || b.who.away
         val colours = colours(at)
         val brush = colours.singleOrNull()?.let(::SolidColor) ?: Brush.linearGradient(colours, from, to)
-        drawPath(path, brush, if (away) 0.5f else 1f, if (away) cord.dots else cord.whole)
+        drawPath(path, brush, (if (away) 0.5f else 1f) * line.come, if (away) cord.dots else cord.whole)
     }
 
     /** Where a piece meets somebody, it's tied to the ring round them. */
@@ -174,9 +187,10 @@ class LineBrush(private val line: Line) {
         val hue = knot.who.hue ?: return
         if (knot.end || knot.who.away || knot.grown < 0.75f) return
         val at = if (link == who) line.from(link) else line.to(link)
-        val off = if (knot.seat.height == null) at - knot.at else if (link == who) knot.seat.out else knot.seat.into
+        val off = if (knot.round > 0.5f) at - knot.at else if (link == who) knot.seat.out else knot.seat.into
         val way = off / max(off.getDistance(), 0.001f)
-        cord.tie(this, at - way * (cord.thick / 2), atan2(off.y, off.x), hue.at(spot(off)), ground, grown = min((knot.grown - 0.75f) * 4, 1f))
+        val grown = min((knot.grown - 0.75f) * 4, 1f)
+        cord.tie(this, at - way * (cord.thick / 2), atan2(off.y, off.x), hue.at(spot(off)), ground, grown, alpha = line.come)
     }
 }
 
@@ -231,7 +245,8 @@ abstract class Moves {
 
     /** Goes on until then. Whether anything still moves. */
     private fun until(now: Long): Boolean {
-        val passed = if (last == 0L) 1 / 60f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
+        // When a picture takes long, because a lot is new, they go on from where they were seen last, and don't make up for it.
+        val passed = if (last == 0L) 1 / 60f else ((now - last) / 1e9f).coerceIn(0f, 0.035f)
         last = now
         // In small steps, also where the screen is slower.
         val steps = max(ceil(passed / 0.02f).toInt(), 1)
@@ -275,27 +290,52 @@ class Motion(
 }
 
 /**
- * Drawn where [id] is on the line just now: beside [seat], where it's laid
- * out. A picture grows with them. Words come with them, [edge] from their
- * middle: as far from the edge of the picture as ever.
+ * Somebody's face, laid out [across] wide where they belong on the line, at
+ * [seat]: drawn where they are just now, and as large as it is there.
  *
  * It isn't a layer that moves, as each move of one is reported to screen
  * readers and to whatever else helps people with the phone. With everybody
  * swaying, a screen reader falls behind by seconds.
  */
-fun Modifier.goesWith(motion: Motion, id: String, seat: Offset, picture: Boolean, edge: Float = 0f): Modifier = drawWithContent {
+fun Modifier.faceOf(motion: Motion, id: String, seat: Offset, across: Float) =
+    goesWith(motion, id, seat, { it.scale * it.face / across }).graphicsLayer { /* What's in it is drawn once. */ }
+
+/** Words beside them, [edge] from their middle: as far from the edge of the picture as ever. */
+fun Modifier.wordsOf(motion: Motion, id: String, seat: Offset, edge: Float = 0f) =
+    goesWith(motion, id, seat, { 1f }) { if (edge == 0f) 0f else sign(edge) * it.height / 2 * it.scale - edge }.graphicsLayer {
+        motion.picture
+        alpha = min(motion.line.knot(id)?.scale ?: 1f, 1f) * motion.line.come
+    }
+
+/** A moving picture of theirs, beside their [seat]: nothing of it is seen outside the [window] it has. */
+fun Modifier.filmOf(motion: Motion, id: String, seat: Line.Seat) = goesWith(motion, id, seat.at, { it.scale }).graphicsLayer {
+    val window = motion.window(id, seat)
+    shape = Window(Rect(window.topLeft * density, window.size * density), (motion.line.knot(id)?.corner ?: 0f) * density)
+    clip = true
+}
+
+/** How large they are just now, in the middle of their [seat]. */
+fun Motion.window(id: String, seat: Line.Seat): Rect {
+    picture
+    val size = line.knot(id)?.run { Size(width, height) } ?: Size(seat.width, seat.high)
+    return Rect(Offset(seat.width - size.width, seat.high - size.height) / 2f, size)
+}
+
+/** That much of something, or beyond it, with round corners. */
+private data class Window(val part: Rect, val corner: Float) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density) =
+        Outline.Rounded(RoundRect(part, CornerRadius(corner)))
+}
+
+/** Laid out beside [seat], and drawn where [id] is on the line just now: that much larger, and that much further down. */
+private fun Modifier.goesWith(
+    motion: Motion, id: String, seat: Offset, larger: (Line.Knot) -> Float, down: (Line.Knot) -> Float = { 0f },
+) = drawWithContent {
     motion.picture
     val knot = motion.line.knot(id)
-    val scale = knot?.scale ?: 1f
-    val beside = ((knot?.at ?: seat) - seat + Offset(0f, (scale - 1) * edge)) * density
+    val beside = if (knot == null) Offset.Zero else (knot.at - seat + Offset(0f, down(knot))) * density
     withTransform({
         translate(beside.x, beside.y)
-        if (picture) scale(scale)
+        if (knot != null) scale(larger(knot))
     }) { this@drawWithContent.drawContent() }
-}.graphicsLayer {
-    // What's in it is drawn once.
-    if (!picture) {
-        motion.picture
-        alpha = min(motion.line.knot(id)?.scale ?: 1f, 1f)
-    }
 }
