@@ -26,6 +26,8 @@ struct ChatView: View {
     @State private var typing: [String] = []
     @State private var error: String?
     @State private var replyingTo: Message?
+    /// How often one was to be answered.
+    @State private var replies = 0
     @State private var editing: Message?
     /// Where something was being written when that began.
     @State private var wrote: GrowingTextView?
@@ -422,7 +424,7 @@ struct ChatView: View {
             Composer(
                 client: client, id: id, to: conversation?.title,
                 people: conversation?.kind == .group ? conversation?.members ?? [] : [], begun: !messages.isEmpty, place: place,
-                replyingTo: $replyingTo, error: $error, onSay: say, onLost: lost, onNew: make
+                replyingTo: $replyingTo, replies: replies, error: $error, onSay: say, onLost: lost, onNew: make
             ) {
                 if let last = messages.last(where: \.editable) {
                     replyingTo = nil
@@ -463,6 +465,7 @@ struct ChatView: View {
         case .reply:
             if editing != nil { change(nil) }
             replyingTo = message
+            replies += 1
         case .edit:
             replyingTo = nil
             guard message.isHigh else { return change(message) }
@@ -1798,8 +1801,10 @@ private struct PullToReply: ViewModifier {
                     // Slower the further it goes.
                     pulled = distance < Self.far ? distance : Self.far + (distance - Self.far) / 4
                 } onEnd: {
-                    if pulled >= Self.far { onReply() }
-                    withAnimation(.snappy(duration: 0.25)) { pulled = 0 }
+                    let answers = pulled >= Self.far
+                    withAnimation(.snappy(duration: 0.2)) { pulled = 0 }
+                    // All but back by then. The keyboard takes a moment to come, and would hold it up.
+                    if answers { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: onReply) }
                 })
         } else {
             content
@@ -2166,6 +2171,8 @@ private struct Composer: View {
     /// Where the chat over it is.
     let place: ListPlace
     @Binding var replyingTo: Message?
+    /// That goes up with each one that's to be answered.
+    let replies: Int
     @Binding var error: String?
     /// That goes. It's in the chat from then on, by the ids that are returned.
     let onSay: (Going) -> [String]
@@ -2258,10 +2265,9 @@ private struct Composer: View {
             .onChange(of: wanted, initial: true) { was, now in withAnimation(was == now ? nil : .box) { over = now } }
             .onChange(of: replyingTo?.id) {
                 keepDraft()
-                guard replyingTo != nil else { return }
-                gone = nil
-                if answered == nil { draft.focus() }
+                if replyingTo != nil { gone = nil }
             }
+            .onChange(of: replies) { draft.focus() }
             .onAppear(perform: goOnWriting)
             .onChange(of: id, goOnWriting)
             .task(id: answered) { await findAnswered() }
@@ -2564,8 +2570,6 @@ private struct Composer: View {
         let (client, id) = (client, id)
         let found = try? await offMain { try client.message(conversationId: id, messageId: message) }
         if replyingTo == nil, let found, found.body != .deleted { replyingTo = found }
-        // Once the change above has been seen: only choosing Reply brings up the keyboard.
-        try? await Task.sleep(for: .milliseconds(50))
         answered = nil
         keepDraft()
     }
