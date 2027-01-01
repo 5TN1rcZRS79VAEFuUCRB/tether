@@ -15,12 +15,14 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -351,9 +353,12 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
             },
             buttons = {
                 Column {
-                    val missing = call.others
-                    if (rows && missing != null) {
-                        UpTo(1.35f) { AwayRow(tether, missing, away, over = pictures, Modifier.padding(bottom = 18.dp), calls::ring) }
+                    // It goes as it was, and whoever has come gets its room at once.
+                    val row = lasting(call.others?.takeIf { rows }?.let { Triple(it, away, pictures) })
+                    Softly(rows, Modifier.roomy(rows)) {
+                        row?.let { (others, away, over) ->
+                            UpTo(1.35f) { AwayRow(tether, others, away, over, Modifier.padding(bottom = 18.dp), calls::ring) }
+                        }
                     }
                     buttons(!sideways())
                 }
@@ -509,6 +514,12 @@ private fun Around(
     }
 }
 
+/** It takes room only as long as it's [there]. While it still goes, it's above whatever is there now. */
+private fun Modifier.roomy(there: Boolean) = layout { measurable, room ->
+    val what = measurable.measure(room)
+    layout(what.width, if (there) what.height else 0) { what.place(0, if (there) 0 else -what.height) }
+}
+
 /** Whom it's with, and how long it's been. */
 @Composable
 private fun Head(
@@ -531,30 +542,54 @@ private fun Head(
         Alignment.CenterVertically,
     ) {
         SignButton("Back to Chat", Sign.ArrowLeft, tint = if (over) Shade.ink else Shade.dim, onClick = onHide)
-        Column(Modifier.weight(1f)) {
-            if (!titled) return@Column
-            Text(
-                call.title, Modifier.semantics { heading() }, style = look(16.5, FontWeight.Bold), maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val lasts = callLasts(call)
-            val people = tiles.count { !it.screen }.takeIf { it > 2 }?.let { "$it people" }
-            val says = listOfNotNull(lasts?.let(::minutesSoFar)?.let { "$it so far" }, people, "End-to-end encrypted").joinToString()
-            Row(
-                Modifier.clearAndSetSemantics { contentDescription = says }, Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
-            ) {
-                Icon(Sign.LockKeyhole, null, tint = dim, across = 13.dp)
+        Box(Modifier.weight(1f)) { Softly(titled) { Title(call, tiles, dim) } }
+        Softly(onTurn) { HeadButton("Switch Camera", Sign.SwitchCamera, over, onClick = it) }
+        Softly(onBell) { HeadButton("Ring Somebody", Sign.Bell, over, Hues.of(call.title).middle.takeIf { belling }, it) }
+        HeadButton("Message ${call.title}", Sign.MessageSquare, over, onClick = onMessage)
+    }
+}
+
+@Composable
+private fun Title(call: Call, tiles: List<Tile>, dim: Color) {
+    val lasts = callLasts(call)
+    val people = tiles.count { !it.screen }.takeIf { it > 2 }?.let { "$it people" }
+    val says = listOfNotNull(lasts?.let(::minutesSoFar)?.let { "$it so far" }, people, "End-to-end encrypted").joinToString()
+    Column {
+        Text(
+            call.title, Modifier.semantics { heading() }, style = look(16.5, FontWeight.Bold), maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+            Modifier.clearAndSetSemantics { contentDescription = says }, Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
+        ) {
+            Icon(Sign.LockKeyhole, null, tint = dim, across = 13.dp)
+            AnimatedContent(lasts != null, transitionSpec = { fadesIn togetherWith fadesOut using null }, label = "lasts") { runs ->
+                val time = lasting(lasts)?.takeIf { runs }?.let(::clock)
                 Text(
-                    listOfNotNull(lasts?.let(::clock) ?: if (call.dm) "Encrypted" else "End-to-end encrypted", people).joinToString(" · "), color = dim,
+                    listOfNotNull(time ?: if (call.dm) "Encrypted" else "End-to-end encrypted", people).joinToString(" · "), color = dim,
                     style = look(13.0).copy(fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        if (onTurn != null) HeadButton("Switch Camera", Sign.SwitchCamera, over, onClick = onTurn)
-        if (onBell != null) HeadButton("Ring Somebody", Sign.Bell, over, Hues.of(call.title).middle.takeIf { belling }, onBell)
-        HeadButton("Message ${call.title}", Sign.MessageSquare, over, onClick = onMessage)
     }
 }
+
+/** A button that's there as long as there's something for it to do. Before and after that there's no gap for it either. */
+@Composable
+private fun RowScope.Softly(onClick: (() -> Unit)?, button: @Composable (() -> Unit) -> Unit) {
+    val there = remember { MutableTransitionState(onClick != null) }.apply { targetState = onClick != null }
+    val last = lasting(onClick)
+    if (last != null && (there.currentState || there.targetState)) AnimatedVisibility(there, enter = fadesIn, exit = fadesOut) { button(last) }
+}
+
+/** It comes and goes where it is. */
+@Composable
+internal fun Softly(there: Boolean, modifier: Modifier = Modifier, what: @Composable () -> Unit) {
+    AnimatedVisibility(there, modifier, enter = fadesIn, exit = fadesOut) { what() }
+}
+
+internal val fadesIn = fadeIn(tween(200))
+internal val fadesOut = fadeOut(tween(200))
 
 /** Less important words over a picture. */
 private val soft = Color(0xFFE2DBCF)

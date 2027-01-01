@@ -127,6 +127,59 @@ class StageTest {
         assertAt(Rect(0f, 0f, 400f, 800f), stage.at("bob"))
     }
 
+    private fun Stage.depths(vararg ids: String) = ids.map { depth(pane(it)!!) }
+
+    /** You filled the display until somebody answers. Whichever of you is smaller is in front: both are to be seen all the time. */
+    @Test
+    fun whoeverComesOutOverYouIsSeenFromTheStart() {
+        val stage = stage(places(pane(PaneKind.WHOLE, 0, 0, 400, 800), beyond = 0u), "you")
+        val called = Spot(Rect(150f, 110f, 249f, 209f), 86f, 3.5f, 1f, 49.5f)
+        stage.set(display, who("bob", "you"), two, false, mapOf("bob" to called))
+        val front = (0..120).map {
+            val (bob, you) = stage.depths("bob", "you")
+            val theirs = bob > you
+            assertEquals(stage.at("bob").run { width * height } < stage.at("you").run { width * height }, theirs)
+            stage.step(1 / 60f)
+            theirs
+        }
+        assertEquals("they change places once", front.sortedDescending(), front)
+        assertEquals(listOf(true, false), front.distinct())
+    }
+
+    /** Small ones aren't covered by somebody who's only getting there. */
+    @Test
+    fun aSmallOneStaysInFrontOfWhoGetsSmall() {
+        val stage = stage(three, "bob", "robin", "you")
+        stage.set(display, who("bob", "robin", "you"), large, false)
+        repeat(60) {
+            val depths = stage.depths("bob", "robin", "you")
+            assertEquals(depths.distinct().sorted(), depths)
+            stage.step(1 / 60f)
+        }
+        // Everybody is large again: who was small comes out over who had it all.
+        stage.set(display, who("bob", "robin", "you"), three, false)
+        val depths = stage.depths("bob", "robin", "you")
+        assertEquals(depths.distinct().sorted(), depths)
+        assertTrue("$depths", depths[0] < 0)
+        stage.run(2.0)
+        assertEquals(stage.depths("bob"), stage.depths("robin"))
+    }
+
+    /** Whoever leaves is behind the others like them: those spread out over them. A small one still lies on a large one. */
+    @Test
+    fun whoeverLeavesIsBehindTheOthers() {
+        val halves = stage(three, "bob", "robin", "you")
+        halves.set(display, who("robin", "you"), two, false)
+        assertTrue(halves.depths("bob", "robin", "you").let { it.distinct().sorted() == it })
+        // Somebody else has the display from now on, and nobody is small any more.
+        val small = stage(large, "bob", "robin", "you")
+        small.set(display, who("bob", "you"), two, false)
+        assertTrue(small.depths("bob", "robin", "you").let { it.distinct().sorted() == it })
+        // Or another small one gets their place.
+        small.set(display, who("bob", "sam", "you"), large, false)
+        assertTrue(small.depths("bob", "robin", "sam", "you").let { it.distinct().sorted() == it })
+    }
+
     /** Somebody's camera goes off a moment before they do. */
     @Test
     fun whoeverWasAboutToGoSomewhereElseFadesWhereTheyAre() {

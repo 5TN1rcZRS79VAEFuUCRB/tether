@@ -1,10 +1,12 @@
 package xyz.t3500000.tether.ui
 
 import android.os.SystemClock
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
@@ -12,6 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -438,6 +441,7 @@ internal fun CallPictures(
                 if (second) twice()
             }
             val itself = places.beyond?.toInt() ?: all.lastIndex.takeIf { waits }
+            val low = animateDpAsState(below, tween(200), label = "low")
             val framed = all.mapIndexed { at, mate -> Framed(mate, places.people[at], cameras.shapes[mate.id], at == itself, shows.last(mate.id)) }
             val left = leaving(framed, { it.mate.id }, stage) { stage.pane(it) != null }
             Box(
@@ -466,7 +470,10 @@ internal fun CallPictures(
                             if (mate.you) Box(Modifier.fillMaxSize().beside(stage)) {
                                 val turns = actions.onTurn.takeIf { mate.id in cameras.shapes }
                                 when (place.kind) {
-                                    PaneKind.WHOLE -> YourSigns(null, quiet, turns, Modifier.align(Alignment.BottomEnd).padding(end = 7.dp, bottom = below))
+                                    PaneKind.WHOLE -> YourSigns(
+                                        null, quiet, turns,
+                                        Modifier.align(Alignment.BottomEnd).padding(end = 7.dp).offset { IntOffset(0, -low.value.roundToPx()) },
+                                    )
                                     // Under the head, if it's up there. Whether you're muted is said beside your name.
                                     PaneKind.FILLING -> YourSigns(
                                         null, quiet, turns,
@@ -507,11 +514,16 @@ internal fun CallPictures(
                     waits, Modifier.zIndex(7f).align(Alignment.TopCenter).padding(top = above).beside(stage), enter = fadeIn(tween(250)),
                     exit = fadeOut(tween(150)),
                 ) {
-                    // Once there's a picture of them, that has gone on from their face.
-                    if (called != null) Waiting(tether, called, rings, !waits || shows.taken(called.id)) { face ->
-                        val at = shows.takeIf { waits && !it.goes }?.onPage(face) ?: return@Waiting
-                        val across = face.size.width / density.density
-                        page.called = called.id to Spot(Rect(at / density.density, Size(across, across)), 86f, 3.5f, 1f, corner(across))
+                    // In a group it's the group first, and then whoever comes.
+                    if (called != null) AnimatedContent(
+                        called, transitionSpec = { fadesIn togetherWith fadesOut using null }, contentKey = { it.id }, label = "called",
+                    ) { mate ->
+                        // Once there's a picture of them, that has gone on from their face.
+                        Waiting(tether, mate, rings, !waits || shows.taken(mate.id)) { face ->
+                            val at = shows.takeIf { waits && !it.goes && mate.id == called.id }?.onPage(face) ?: return@Waiting
+                            val across = face.size.width / density.density
+                            page.called = mate.id to Spot(Rect(at / density.density, Size(across, across)), 86f, 3.5f, 1f, corner(across))
+                        }
                     }
                 }
             }
@@ -538,13 +550,6 @@ private fun Modifier.beside(stage: Stage, id: String? = null) = graphicsLayer {
     alpha = stage.beside * if (id == null) 1f else stage.pane(id)?.there ?: 0f
 }
 
-/** How far each is in front of the others. The line runs between the first two and the rest. Over whoever [leaves], the others spread out. */
-private fun depth(kind: PaneKind, yours: Boolean = false, leaves: Boolean = false) = when (kind) {
-    PaneKind.WHOLE -> if (leaves) -1f else 0f
-    PaneKind.FILLING -> if (leaves) -1f else 1f
-    else -> if (yours) 5f else 4f
-}
-
 /** All of it is under the buttons: as long as those are there, there's no room on it for anything else. */
 internal fun CallPane.buried(size: Size, display: CallDisplay) = kind == PaneKind.FILLING && y + 38 > size.height - display.foot
 
@@ -557,7 +562,7 @@ private fun Stage.whoIsSmall() = panes.mapNotNull {
     }
 }
 
-/** Where it is on the stage just now; and as much of it to be [seen] as there is, unless it's [taken]. */
+/** Where it is on the stage just now, and as far in front of the others; and as much of it to be [seen] as there is, unless it's [taken]. */
 private fun Modifier.follows(stage: Stage, id: String, kind: PaneKind, taken: Boolean, seen: () -> Float = { 1f }): Modifier {
     // What fades is cut off at its edges: there has to be room for the shadow of a small one.
     val out = if (kind == PaneKind.SMALL || kind == PaneKind.ROUND) 16.dp else 0.dp
@@ -570,7 +575,7 @@ private fun Modifier.follows(stage: Stage, id: String, kind: PaneKind, taken: Bo
         val wide = (place.right * density).roundToInt() - left
         val high = (place.bottom * density).roundToInt() - top
         val picture = measurable.measure(Constraints.fixed(max(wide, 1) + 2 * more, max(high, 1) + 2 * more))
-        layout(room.maxWidth, room.maxHeight) { picture.place(left - more, top - more, if (out == 0.dp && stage.pane(id)?.shrinks == true) -0.5f else 0f) }
+        layout(room.maxWidth, room.maxHeight) { picture.place(left - more, top - more, stage.pane(id)?.let(stage::depth) ?: 0f) }
     }.graphicsLayer { alpha = if (taken) 0f else (stage.pane(id)?.there ?: 0f) * seen() }.padding(out)
 }
 
@@ -648,13 +653,13 @@ private fun Picture(
         value = false
     }
     Box(
-        Modifier.zIndex(depth(place.kind, mate.you, leaves)).follows(stage, mate.id, place.kind, taken).then(modifier).then(
-                if (leaves) Modifier.clearAndSetSemantics {}
-                else Modifier.semantics(mergeDescendants = true) {
-                    contentDescription = mate.name
-                    stateDescription = mate.state
-                },
-            ),
+        Modifier.follows(stage, mate.id, place.kind, taken).then(modifier).then(
+            if (leaves) Modifier.clearAndSetSemantics {}
+            else Modifier.semantics(mergeDescendants = true) {
+                contentDescription = mate.name
+                stateDescription = mate.state
+            },
+        ),
     ) {
         Box(Modifier.fillMaxSize().shines(stage, mate.id).edged(stage, mate.id)) {
             if (room != null && video != null && shape != null) {
@@ -1036,7 +1041,7 @@ private fun Shared(
             onLongClickLabel = "change the volume", onLongClick = volume.takeIf { sounds.isNotEmpty() },
         ) { if (small) actions.onLarge(null) else onTap() }.semantics(mergeDescendants = true) { contentDescription = tile.name }
     }
-    Box(Modifier.zIndex(depth(kind, leaves = !there)).follows(stage, SCREEN, kind, taken) { seen }.then(touch)) {
+    Box(Modifier.follows(stage, SCREEN, kind, taken) { seen }.then(touch)) {
         Box(Modifier.fillMaxSize().edged(stage, SCREEN).background(Color.Black)) {
             if (room != null && video != null && !tile.undecryptable) {
                 val whole = shape ?: 1f
@@ -1133,6 +1138,7 @@ private fun Waiting(
             mate.name, Modifier.padding(top = 8.dp), style = look(25.0, FontWeight.Bold), textAlign = TextAlign.Center, maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        mate.said?.let { Text(it, color = Shade.ink, style = look(16.0), textAlign = TextAlign.Center) }
+        val said = lasting(mate.said)
+        Softly(mate.said != null) { Text(said.orEmpty(), color = Shade.ink, style = look(16.0), textAlign = TextAlign.Center) }
     }
 }

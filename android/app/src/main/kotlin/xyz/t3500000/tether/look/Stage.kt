@@ -59,6 +59,7 @@ class Stage(private val ways: Ways = ::way) : Moves() {
         var there by mutableFloatStateOf(0f)
             private set
         private var goes = false
+        private var yours = false
 
         /** How loud they are, from 0 to 1, and what that's going towards. */
         var loud = 0f
@@ -97,8 +98,26 @@ class Stage(private val ways: Ways = ::way) : Moves() {
         /** It's a large one, and looks like it: nothing is left of a small one's ring, shadow or shape. */
         val large get() = round == 0f && ring == 0f && lift == 0f
 
-        /** It's still larger than where it belongs: whoever gets that room comes out over it. */
-        val shrinks get() = width * height > 1.1f * home.width * home.height
+        /** How much room it takes just now. It's still larger than where it belongs: whoever gets that room comes out over it. */
+        private val room get() = width * height
+        val shrinks get() = room > 1.1f * home.width * home.height
+
+        /** It lies over the large ones, which the line runs between. */
+        val small get() = kind == PaneKind.ROUND || kind == PaneKind.SMALL
+
+        /**
+         * How far it's in front of the others. Small ones are in front of large
+         * ones, and whoever leaves or makes room is behind the others like them.
+         * But whoever gets small goes behind everybody, until nobody large is
+         * smaller than they are.
+         */
+        internal fun depth(among: List<Pane>) = when {
+            !small -> if (goes) -1f else if (shrinks) -0.5f else if (kind == PaneKind.FILLING) 1f else 0f
+            goes -> 3.8f
+            !shrinks -> if (yours) 5f else 4f
+            among.any { !it.small && it.room < room } -> -0.6f
+            else -> 3.9f
+        }
 
         private fun looks(which: Int): Float {
             turned
@@ -108,25 +127,24 @@ class Stage(private val ways: Ways = ::way) : Moves() {
         /** So that not all of them tremble alike. */
         internal val seed = id.length * 2.3f + id.sumOf { it.code } % 50
 
-        /** [small]: how round its corners are when it's a small one. */
-        internal fun belongs(pane: CallPane, display: Size, small: Float, shared: Boolean) {
+        internal fun belongs(pane: CallPane, display: Size, yours: Boolean, shared: Boolean) {
             goes = false
+            this.yours = yours
             home = Rect(Offset(pane.x.toFloat(), pane.y.toFloat()), Size(pane.width.toFloat(), pane.height.toFloat()))
             kind = pane.kind
-            val above = kind == PaneKind.ROUND || kind == PaneKind.SMALL
             goals[X] = home.left
             goals[Y] = home.top
             goals[WIDTH] = home.width
             goals[HEIGHT] = home.height
             goals[FACE] = faceIn(kind, home.size)
             goals[ROUND] = if (kind == PaneKind.ROUND) 100f else 0f
-            goals[RING] = if (above) 2.5f else 0f
-            goals[LIFT] = if (above) 8f else 0f
+            goals[RING] = if (small) 2.5f else 0f
+            goals[LIFT] = if (small) 8f else 0f
             // Those of a large one are round where they aren't at the edge of the display.
             val (left, top) = (home.left > 1) to (home.top > 1)
             val (right, bottom) = (home.right < display.width - 1) to (home.bottom < display.height - 1)
             listOf(left && top, right && top, right && bottom, left && bottom).forEachIndexed { at, inside ->
-                goals[CORNERS + at] = if (above) small else if (inside && !shared) 20f else 0f
+                goals[CORNERS + at] = if (small) (if (yours) 16f else 13f) else if (inside && !shared) 20f else 0f
             }
         }
 
@@ -307,6 +325,9 @@ class Stage(private val ways: Ways = ::way) : Moves() {
 
     fun pane(id: String): Pane? = panes.firstOrNull { it.id == id } ?: left.firstOrNull { it.id == id }
 
+    /** How far somebody is in front of the others just now. */
+    fun depth(pane: Pane) = pane.depth(panes)
+
     /**
      * Everybody has their place. [who], with their colours, goes by the core's
      * numbers: the others, then you, then what's shared, if something is. Those
@@ -323,7 +344,7 @@ class Stage(private val ways: Ways = ::way) : Moves() {
             val (id, hue) = one
             (before[id] ?: Pane(id, hue)).also {
                 it.hue = hue
-                it.belongs(place, size, small = if (at == you) 16f else 13f, shared = at > you)
+                it.belongs(place, size, yours = at == you, shared = at > you)
                 val spot = from[id]
                 when {
                     atOnce -> it.settle()
