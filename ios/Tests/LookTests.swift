@@ -30,7 +30,7 @@ final class LookTests: XCTestCase {
             seat.width = 100
             return (Line.Tied(id: "\(at)"), seat)
         }
-        line.set(size: Spot(900, 500), people: people)
+        line.set(sides: 0...900, people: people)
         return line
     }
 
@@ -50,8 +50,8 @@ final class LookTests: XCTestCase {
         let line = onALine(5)
         XCTAssertFalse(run(line, 8), "it never stops")
         for (id, home) in [("0", Spot(150, 125)), ("2", Spot(750, 125)), ("3", Spot(750, 375)), ("4", Spot(450, 375))] {
-            assertNear(line.place(id)?.at, home)
-            XCTAssertEqual(line.place(id)?.scale, 1)
+            assertNear(line.knot(id)?.at, home)
+            XCTAssertEqual(line.knot(id)?.scale, 1)
         }
         // It hangs down between two next to each other.
         XCTAssertGreaterThan(line.points(0, count: 2)[1].y, 135)
@@ -64,7 +64,7 @@ final class LookTests: XCTestCase {
         func middle(_ deepest: Double) -> Double {
             let line = Line(thick: 3.2, slack: 1.2, deepest: deepest)
             let seats = [Line.Seat(at: Spot(60, 50), width: 56), Line.Seat(at: Spot(760, 50), width: 56)]
-            line.set(size: Spot(820, 104), people: seats.enumerated().map { (Line.Tied(id: "\($0)"), $1) }, calm: true)
+            line.set(sides: 0...820, people: seats.enumerated().map { (Line.Tied(id: "\($0)"), $1) }, calm: true)
             return line.points(0, count: 2)[1].y - 50
         }
         XCTAssertEqual(middle(18), 18, accuracy: 1)
@@ -76,12 +76,12 @@ final class LookTests: XCTestCase {
         run(line, 8)
         line.hold("2", at: Spot(880, 480))
         run(line, 3)
-        XCTAssertGreaterThan(line.place("2")!.at.y, 380)
-        let next = line.place("1")!.at
+        XCTAssertGreaterThan(line.knot("2")!.at.y, 380)
+        let next = line.knot("1")!.at
         XCTAssert(next.x > 455 && next.y > 255, "\(next)")
         line.hold("2", at: nil)
         XCTAssertFalse(run(line, 8))
-        assertNear(line.place("2")?.at, Spot(750, 250))
+        assertNear(line.knot("2")?.at, Spot(750, 250))
     }
 
     /// The line is there with a voice, and goes a little after it.
@@ -91,30 +91,30 @@ final class LookTests: XCTestCase {
         let straight = line.points(0, count: 40)
         line.setLoud("1", 1)
         run(line, 0.05)
-        XCTAssertGreaterThan(line.place("1")!.loud, 0.8)
+        XCTAssertGreaterThan(line.knot("1")!.loud, 0.8)
         XCTAssertGreaterThan(zip(line.points(0, count: 40), straight).map { ($0 - $1).long }.max()!, 3)
         line.setLoud("1", 0)
         run(line, 0.05)
-        XCTAssertGreaterThan(line.place("1")!.loud, 0.4)
+        XCTAssertGreaterThan(line.knot("1")!.loud, 0.4)
         run(line, 0.4)
-        XCTAssertLessThan(line.place("1")!.loud, 0.02)
+        XCTAssertLessThan(line.knot("1")!.loud, 0.02)
     }
 
     /// For whoever doesn't want anything to move, whoever talks only has a shine around them.
     func testNothingTremblesWhenItMayNotMove() {
         let line = Line(thick: 5, slack: 1.1)
         let people = [Line.Seat(at: Spot(100, 100), width: 90), Line.Seat(at: Spot(400, 100), width: 90)].enumerated()
-        func set(calm: Bool) { line.set(size: Spot(500, 200), people: people.map { (Line.Tied(id: "\($0)"), $1) }, calm: calm) }
+        func set(calm: Bool) { line.set(sides: 0...500, people: people.map { (Line.Tied(id: "\($0)"), $1) }, calm: calm) }
         set(calm: false)
         line.setLoud("0", 1)
         run(line, 1)
-        XCTAssertGreaterThan(line.place("0")!.scale, 1)
+        XCTAssertGreaterThan(line.knot("0")!.scale, 1)
         set(calm: true)
-        XCTAssertEqual(line.place("0")!.loud, 1)
-        XCTAssertEqual(line.place("0")!.scale, 1)
+        XCTAssertEqual(line.loud(line.knot("0")!), 1)
+        XCTAssertEqual(line.knot("0")!.scale, 1)
         let hanging = line.points(0, count: 40)
         line.setLoud("0", 0)
-        XCTAssertEqual(line.place("0")!.loud, 0)
+        XCTAssertEqual(line.loud(line.knot("0")!), 0)
         XCTAssertEqual(line.points(0, count: 40), hanging)
     }
 
@@ -122,7 +122,7 @@ final class LookTests: XCTestCase {
         let line = Line(thick: 5, slack: 1.1)
         let above = Line.Seat(at: Spot(600, 100), width: 100)
         let below = Line.Seat(at: Spot(600, 380), width: 320, height: 180, into: Spot(1, 0))
-        line.set(size: Spot(800, 500), people: [(Line.Tied(id: "a"), above), (Line.Tied(id: "b"), below)], calm: true)
+        line.set(sides: 0...800, people: [(Line.Tied(id: "a"), above), (Line.Tied(id: "b"), below)], calm: true)
         for spot in line.points(0, count: 40) where spot.y > 380 - 90 {
             XCTAssertGreaterThanOrEqual(spot.x, 600 + 160 - 0.01, "over the tile at \(spot)")
         }
@@ -132,7 +132,7 @@ final class LookTests: XCTestCase {
         let line = onALine(6)
         for _ in 0..<600 { line.step(2, sway: 1) }
         for id in 0..<6 {
-            let at = line.place("\(id)")!.at
+            let at = line.knot("\(id)")!.at
             XCTAssert((0..<900).contains(at.x) && (0..<500).contains(at.y), "\(at)")
         }
     }
@@ -142,17 +142,17 @@ final class LookTests: XCTestCase {
         let line = onALine(3)
         line.settle()
         let seats = ToAndFro(per: 3).seats(3, 900, 700).seats
-        line.set(size: Spot(900, 700), people: [("0", 0), ("new", 1), ("2", 2)].map { id, at in
+        line.set(sides: 0...900, people: [("0", 0), ("new", 1), ("2", 2)].map { id, at in
             var seat = seats[at]
             seat.width = 100
             return (Line.Tied(id: id), seat)
         })
-        assertNear(line.place("0")?.at, Spot(150, 250), 0.01)
-        XCTAssertEqual(line.place("new")?.scale, 0)
-        XCTAssertNil(line.place("1"))
+        assertNear(line.knot("0")?.at, Spot(150, 250), 0.01)
+        XCTAssertEqual(line.knot("new")?.scale, 0)
+        XCTAssertNil(line.knot("1"))
         run(line, 8)
-        assertNear(line.place("0")?.at, Spot(150, 350))
-        XCTAssertEqual(line.place("new")?.scale, 1)
+        assertNear(line.knot("0")?.at, Spot(150, 350))
+        XCTAssertEqual(line.knot("new")?.scale, 1)
     }
 
     func testRowsGoToAndFro() {

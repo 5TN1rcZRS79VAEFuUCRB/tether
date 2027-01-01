@@ -189,22 +189,22 @@ final class CamerasTests: XCTestCase {
     func testWhatsUnderTheFingersStaysThere() {
         var zoom = Zoom()
         let fingers = Spot(200, -300)
-        zoom.to(2, at: fingers, shape: 2, box: screen)
+        zoom.to(2, at: fingers, picture: covering(2, screen), box: screen)
         let there = fingers * zoom.scale + zoom.offset
         assertAt(200, -300, there)
         // Further in, elsewhere: what's there now is under them then too.
         let others = Spot(-100, 400)
         let under = (others - zoom.offset) / zoom.scale
-        zoom.to(3, at: others, shape: 2, box: screen)
+        zoom.to(3, at: others, picture: covering(2, screen), box: screen)
         assertAt(-100, 400, under * zoom.scale + zoom.offset)
     }
 
     func testItGoesAlongWithTheFingersUntilItsEdge() {
         var zoom = Zoom()
-        zoom.to(2, at: .zero, shape: 2, box: screen)
-        zoom.to(2, at: .zero, shape: 2, box: screen, pan: Spot(120, -40))
+        zoom.to(2, at: .zero, picture: covering(2, screen), box: screen)
+        zoom.to(2, at: .zero, picture: covering(2, screen), box: screen, pan: Spot(120, -40))
         assertAt(120, -40, zoom.offset)
-        zoom.to(2, at: .zero, shape: 2, box: screen, pan: Spot(5000, -5000))
+        zoom.to(2, at: .zero, picture: covering(2, screen), box: screen, pan: Spot(5000, -5000))
         assertAt(500, -1000, zoom.offset)
     }
 
@@ -212,18 +212,52 @@ final class CamerasTests: XCTestCase {
     func testWhatsCutOffComesIntoViewLittleByLittle() {
         // As high as the screen, 1250 wide: 125 are cut off on each side.
         var zoom = Zoom()
-        zoom.to(1, at: .zero, shape: 1.6, box: screen, pan: Spot(5000, 5000))
+        zoom.to(1, at: .zero, picture: covering(1.6, screen), box: screen, pan: Spot(5000, 5000))
         assertAt(0, 0, zoom.offset)
-        zoom.to(1.5, at: .zero, shape: 1.6, box: screen, pan: Spot(5000, 0))
+        zoom.to(1.5, at: .zero, picture: covering(1.6, screen), box: screen, pan: Spot(5000, 0))
         XCTAssertEqual(zoom.offset.x, 562.5 * 1.5 - 500, accuracy: 0.01)
-        zoom.to(2, at: .zero, shape: 1.6, box: screen, pan: Spot(5000, 5000))
+        zoom.to(2, at: .zero, picture: covering(1.6, screen), box: screen, pan: Spot(5000, 5000))
         assertAt(750, 1000, zoom.offset)
         // As wide as the screen, 2500 high: 200 are cut off at the top, and 300 at the bottom.
         var high = Zoom()
-        high.to(2, at: .zero, shape: 2.5, box: screen, pan: Spot(0, 5000))
+        high.to(2, at: .zero, picture: covering(2.5, screen), box: screen, pan: Spot(0, 5000))
         assertAt(0, 1200 * 2 - 1000, high.offset)
-        high.to(2, at: .zero, shape: 2.5, box: screen, pan: Spot(0, -10000))
+        high.to(2, at: .zero, picture: covering(2.5, screen), box: screen, pan: Spot(0, -10000))
         assertAt(0, 1000 - 1300 * 2, high.offset)
+    }
+
+    /// A shared screen is smaller than the display: there's room over it and under it, or beside it.
+    func testNothingButThePictureComesIntoView() {
+        // As wide as the screen and 500 high: three times that is still less than the screen's height.
+        let all = CGRect(origin: .zero, size: screen)
+        var wide = Zoom()
+        wide.to(3, at: Spot(0, 100), picture: fitting(0.5, all), box: screen, pan: Spot(5000, 5000))
+        assertAt(1000, 0, wide.offset)
+        // Six times isn't: 3000 high, and 500 of that on each side of the screen.
+        wide.to(6, at: .zero, picture: fitting(0.5, all), box: screen, pan: Spot(0, 5000))
+        XCTAssertEqual(wide.offset.y, 500, accuracy: 0.01)
+        // As high as the screen and 200 wide.
+        var high = Zoom()
+        high.to(4, at: .zero, picture: fitting(10, all), box: screen, pan: Spot(5000, 5000))
+        assertAt(0, 3000, high.offset)
+    }
+
+    /// It lies in the middle of its box, as large as there's room for it.
+    func testAllOfAPictureFitsIntoItsBox() {
+        let box = CGRect(x: 8, y: 100, width: 400, height: 300)
+        XCTAssertEqual(fitting(0.5, box), CGRect(x: 8, y: 150, width: 400, height: 200))
+        XCTAssertEqual(fitting(2, box), CGRect(x: 133, y: 100, width: 150, height: 300))
+        XCTAssertEqual(fitting(0.75, box), box)
+    }
+
+    /// It goes on from there when it's shown in another way.
+    func testItsPlaceIsWhereItIsSeen() {
+        let place = CGRect(x: 0, y: 300, width: 400, height: 200)
+        var zoom = Zoom()
+        XCTAssertEqual(zoom.of(place), place)
+        zoom.to(2, at: .zero, picture: CGRect(x: 0, y: 300, width: 400, height: 200), box: CGSize(width: 400, height: 800), pan: Spot(100, 0))
+        XCTAssertEqual(zoom.of(place), CGRect(x: -100, y: 200, width: 800, height: 400))
+        XCTAssertEqual(zoom.undone(CGRect(x: -100, y: 200, width: 800, height: 400)), place, "and back")
     }
 
     func testFacesStayInSight() {
@@ -234,16 +268,16 @@ final class CamerasTests: XCTestCase {
 
     func testItsNeverSmallerThanTheWholeNorEndlesslyLarge() {
         var zoom = Zoom()
-        zoom.to(4, at: Spot(400, 400), shape: 2, box: screen)
+        zoom.to(4, at: Spot(400, 400), picture: covering(2, screen), box: screen)
         XCTAssert(zoom.zoomed)
-        zoom.to(0.2, at: Spot(400, 400), shape: 2, box: screen)
+        zoom.to(0.2, at: Spot(400, 400), picture: covering(2, screen), box: screen)
         XCTAssertFalse(zoom.zoomed)
         assertAt(0, 0, zoom.offset)
-        zoom.to(100, at: .zero, shape: 2, box: screen)
+        zoom.to(100, at: .zero, picture: covering(2, screen), box: screen)
         XCTAssertEqual(zoom.scale, 8)
-        zoom.twice(at: .zero, shape: 2, box: screen)
+        zoom.twice(at: .zero, picture: covering(2, screen), box: screen)
         XCTAssertFalse(zoom.zoomed)
-        zoom.twice(at: Spot(100, 200), shape: 2, box: screen)
+        zoom.twice(at: Spot(100, 200), picture: covering(2, screen), box: screen)
         XCTAssertEqual(zoom.scale, 2.5)
         assertAt(-150, -300, zoom.offset)
     }

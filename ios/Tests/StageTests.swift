@@ -469,12 +469,12 @@ final class StageTests: XCTestCase {
         let motion = StageMotion()
         var now = Date(timeIntervalSince1970: 1000)
         func go(_ seconds: Double) -> (places: Int, line: Int) {
-            let before = (motion.places, motion.line)
+            let before = (motion.places, motion.pictures)
             for _ in 0..<Int((seconds * 60).rounded()) {
                 now += 1 / 60
                 motion.step(to: now)
             }
-            return (motion.places - before.0, motion.line - before.1)
+            return (motion.places - before.0, motion.pictures - before.1)
         }
         motion.stage.set(size: display, who: who(["bob", "you"]), places: two, still: false)
         XCTAssertFalse(motion.awake)
@@ -497,7 +497,10 @@ final class StageTests: XCTestCase {
         XCTAssertEqual(go(1).line, 0)
         // A voice only moves the line.
         var loud = 0.8
-        motion.hears = { motion.stage.setLoud("bob", loud) }
+        motion.hears = {
+            motion.stage.setLoud("bob", loud)
+            return loud > 0
+        }
         motion.wake()
         _ = go(0.1)
         let voice = go(2)
@@ -512,25 +515,30 @@ final class StageTests: XCTestCase {
         motion.step(to: now)
         now += 5
         motion.step(to: now)
-        XCTAssertGreaterThan(motion.stage.pane("you")!.place.minY, 130)
+        XCTAssertGreaterThan(motion.stage.pane("you")!.place.minY, 300)
     }
 
-    /// Whatever the screen is like: nobody is elsewhere without being drawn there, and it takes as long as anywhere.
+    /// Whatever the screen is like: nobody is elsewhere without being drawn there, and it takes as long as anywhere. Only
+    /// when its pictures are very far apart they don't make up for it, as that would look like jumps.
     @MainActor
     func testItKeepsTimeOnAnyScreen() {
         let screens: [Double] = [1 / 120, 1 / 60, 1 / 30, 0.1]
         for apart in screens {
+            let each = min(apart, 0.035)
+            var (passed, last) = (0.0, 0.0)
             let motion = StageMotion()
             motion.stage.set(size: display, who: who(["bob", "you"]), places: two, still: false)
             motion.stage.set(size: display, who: who(["bob", "robin", "you"]), places: three, still: false)
             motion.wake()
             let robin = motion.stage.pane("robin")!
             let bob = motion.stage.pane("bob")!
-            for at in 0...Int((3 / apart).rounded()) {
+            for at in 0...Int((3 / each).rounded()) {
                 let before = (motion.places, bob.place)
                 motion.step(to: Date(timeIntervalSince1970: 1000 + Double(at) * apart))
                 if bob.place != before.1 { XCTAssertNotEqual(motion.places, before.0, "\(bob.place), and nobody sees it") }
-                let passed = 1 / 60 + Double(at) * apart
+                // On a slow one it takes some pictures until they're as far apart.
+                last = at == 0 ? 1 / 60 : min(each, last * 1.25)
+                passed += last
                 if passed < 0.25 { XCTAssertEqual(robin.there, passed * 4, accuracy: 0.001) }
             }
             XCTAssertFalse(motion.awake)
@@ -549,13 +557,161 @@ final class StageTests: XCTestCase {
         XCTAssertLessThan(motion.stage.pane("bob")!.place.height, before.height)
     }
 
+    /// The picture in which a lot is new takes long. Nobody is twice as far on their way in the next one.
+    @MainActor
+    func testAfterASlowPictureNobodyJumps() {
+        func far(_ slow: Double) -> [Double] {
+            let motion = StageMotion()
+            motion.stage.set(size: display, who: who(["bob", "you"]), places: two, still: false)
+            motion.stage.set(size: display, who: who(["bob", "robin", "you"]), places: three, still: false)
+            motion.wake()
+            return [0, 1 / 60, 1 / 60 + slow, 2 / 60 + slow, 3 / 60 + slow].map { at in
+                let before = motion.stage.pane("bob")!.place.height
+                motion.step(to: Date(timeIntervalSince1970: 1000 + at))
+                return before - motion.stage.pane("bob")!.place.height
+            }
+        }
+        let (even, slow) = (far(1 / 60), far(0.2))
+        for (at, way) in slow.enumerated() {
+            XCTAssertGreaterThan(way, 0)
+            XCTAssertLessThan(way, even[at] * 1.35, "picture \(at)")
+        }
+    }
+
+    /// They were on the line: that's where they begin.
+    func testEverybodyGoesOnFromWhereTheyWereShown() {
+        let bob = Pose(place: CGRect(x: 155, y: 200, width: 90, height: 90), face: 72, ring: 5, round: 1, corners: SIMD4(repeating: 15))
+        let you = Pose(place: CGRect(x: 305, y: 560, width: 70, height: 105), face: 29, ring: 4, corners: SIMD4(repeating: 16))
+        let stage = Stage()
+        func set(still: Bool = false, _ from: [String: Pose]) {
+            stage.set(size: display, who: who(["bob", "robin", "you"]), places: three, still: still, from: from)
+        }
+        set(["bob": bob, "you": you])
+        assertAt(bob.place, stage.pane("bob"))
+        XCTAssertEqual(stage.poses().filter { $0.key != "robin" }, ["bob": bob, "you": you])
+        XCTAssertEqual(stage.pane("bob")!.pose.cut, SIMD4(repeating: 45), "round")
+        XCTAssertFalse(stage.pane("bob")!.pose.large)
+        XCTAssertEqual(stage.pane("bob")!.there, 1, "they've been there all the while")
+        XCTAssertEqual(stage.pane("robin")!.there, 0, "whoever wasn't shown comes")
+        XCTAssertEqual(stage.beside, 0, "names and signs wait")
+        XCTAssertEqual(stage.come, 0, "and so does the line")
+
+        // The ring opens, and gets thinner.
+        var rounds: [Double] = []
+        for _ in 0..<20 {
+            stage.step(1 / 60)
+            rounds.append(stage.pane("bob")!.pose.round)
+        }
+        XCTAssert(zip(rounds, rounds.dropFirst()).allSatisfy { $1 <= $0 } && rounds.contains { (0.2...0.8).contains($0) }, "\(rounds)")
+        XCTAssertLessThan(stage.pane("bob")!.pose.cut[0], 20)
+
+        XCTAssertFalse(run(stage, 3))
+        let (large, small) = (stage.pane("bob")!.pose, stage.pane("you")!.pose)
+        assertAt(CGRect(x: 0, y: 0, width: 400, height: 396), stage.pane("bob"))
+        XCTAssert(large.large, "nothing is left of the ring")
+        XCTAssertEqual(large.cut, .zero)
+        XCTAssertEqual(large.face, 120)
+        XCTAssertEqual([small.cut[2], small.ring, small.lift], [16, 2.5, 8])
+        XCTAssertEqual(stage.beside, 1)
+
+        // Nobody begins anew whose picture is there already.
+        set(["bob": bob])
+        assertAt(CGRect(x: 0, y: 0, width: 400, height: 396), stage.pane("bob"))
+        // Once they're shown elsewhere, they do.
+        stage.clear()
+        XCTAssert(stage.poses().isEmpty)
+        set(["bob": bob])
+        assertAt(bob.place, stage.pane("bob"))
+        // With movement switched off everybody is there at once.
+        stage.clear()
+        set(still: true, ["bob": bob])
+        assertAt(CGRect(x: 0, y: 0, width: 400, height: 396), stage.pane("bob"))
+        XCTAssertEqual(stage.beside, 1)
+    }
+
+    /// While it rings you see yourself, and a small round picture of whom you're calling, which the core doesn't know of.
+    func testWhomYouCallIsOverYourPicture() {
+        let stage = Stage()
+        let called = Pose(place: CGRect(x: 150, y: 110, width: 99, height: 99), face: 86, ring: 3.5, round: 1)
+        let alone = places([pane(.whole, 0, 0, 400, 800)], beyond: 0)
+        stage.set(
+            size: display, who: who(["you"]), places: alone, called: .init(id: "bob", hue: hues["bob"]!, home: called), still: false
+        )
+        assertAt(called.place, stage.pane("bob"))
+        XCTAssertEqual(stage.pane("bob")?.kind, .round)
+        XCTAssertEqual(stage.under(Spot(200, 150))?.id, "bob")
+        XCTAssertEqual(stage.under(Spot(200, 400))?.id, "you")
+        XCTAssertFalse(run(stage, 1))
+        // They come, and their picture grows from there, while you get smaller.
+        stage.set(size: display, who: who(["bob", "you"]), places: two, still: false)
+        assertAt(called.place, stage.pane("bob"))
+        assertAt(CGRect(x: 0, y: 0, width: 400, height: 800), stage.pane("you"))
+        XCTAssertEqual(stage.beside, 0, "their name waits")
+        XCTAssertFalse(run(stage, 3))
+        assertAt(CGRect(x: 0, y: 0, width: 400, height: 800), stage.pane("bob"))
+        XCTAssertEqual(stage.beside, 1)
+    }
+
+    /// Places are counted from somewhere else: everybody goes on from there, as fast as they just went, and so does a name.
+    func testPlacesCanBeCountedFromSomewhereElse() {
+        let way = Spot(-30, 200)
+        let (one, other) = (stage(two, ["bob", "you"]), stage(two, ["bob", "you"]))
+        for stage in [one, other] {
+            run(stage, 1)
+            stage.set(size: display, who: who(["bob", "robin", "you"]), places: three, low: 500, still: false)
+            run(stage, 0.1)
+            stage.hold("robin", at: Spot(50, 60))
+        }
+        other.shift(way)
+        XCTAssertEqual(other.low, one.low + 200, accuracy: 0.001)
+        for _ in 0..<2 {
+            for pane in one.panes {
+                assertAt(pane.place.offsetBy(dx: way.x, dy: way.y), other.pane(pane.id))
+                XCTAssertEqual(other.pane(pane.id)!.home, pane.home.offsetBy(dx: way.x, dy: way.y))
+            }
+            run(one, 0.1)
+            run(other, 0.1)
+        }
+    }
+
+    /// Whoever is rung wobbles in their place, and is where they belong afterwards.
+    func testARungOneWobbles() {
+        let stage = stage(two, ["bob", "you"])
+        run(stage, 1)
+        stage.pull(at: "you")
+        var ways: [Double] = []
+        for _ in 0..<41 {
+            XCTAssert(stage.step(1 / 60))
+            ways.append(stage.pane("you")!.pose.place.minY - 660)
+        }
+        XCTAssertGreaterThan(ways.max()!, 4)
+        XCTAssertLessThan(ways.min()!, -3)
+        XCTAssertLessThan(zip(ways, ways.dropFirst()).map { abs($1 - $0) }.max()!, 2.2, "it doesn't jump")
+        XCTAssertFalse(run(stage, 0.1))
+        XCTAssertEqual(stage.pane("you")!.pose.place.minY, 660)
+    }
+
+    /// Large pictures have round corners where they meet others, and none at the edge of the display.
+    func testLargeOnesHaveCornersWhereTheyMeet() {
+        let four = places([
+            pane(.filling, 0, 0, 196, 396), pane(.filling, 204, 0, 196, 396), pane(.filling, 0, 404, 196, 396), pane(.filling, 204, 404, 196, 396),
+        ])
+        let stage = stage(four, ["bob", "robin", "sam", "you"])
+        func corners(_ id: String) -> [Double] { (0..<4).map { stage.pane(id)!.pose.cut[$0] } }
+        // The upper left one, and on from there to the right.
+        XCTAssertEqual(corners("bob"), [0, 0, 20, 0])
+        XCTAssertEqual(corners("robin"), [0, 0, 0, 20])
+        XCTAssertEqual(corners("sam"), [0, 20, 0, 0])
+        XCTAssertEqual(corners("you"), [20, 0, 0, 0])
+    }
+
     @MainActor
     func testNothingGoesOnWhenItMayNot() {
         let motion = StageMotion()
         motion.stage.set(size: display, who: who(["bob", "you"]), places: two, still: true)
         motion.wake(still: true)
         XCTAssertEqual(motion.places, 1)
-        XCTAssertEqual(motion.line, 1)
+        XCTAssertEqual(motion.pictures, 1)
         XCTAssertFalse(motion.awake)
         // It has just been switched off, while something was moving.
         motion.wake()

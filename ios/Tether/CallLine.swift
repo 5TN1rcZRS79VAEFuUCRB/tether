@@ -1,4 +1,3 @@
-import LiveKit
 import SwiftUI
 
 /// Somebody in a call, as they're on its page.
@@ -87,24 +86,6 @@ extension Tile {
     var shape: Double? { undecryptable ? nil : size.map { $0.height / $0.width } }
 }
 
-/// What a call's page keeps while something else is there: the chat, or only the small window.
-@MainActor @Observable
-final class CallPage {
-    /// Everybody's pictures; everybody on one line; and that line under a shared screen.
-    @ObservationIgnored let pictures = StageMotion()
-    @ObservationIgnored let line = Motion(Line(thick: 5, slack: 1.09), sways: 0.7, lasts: 12)
-    @ObservationIgnored let strip = Motion(Line(thick: 3.2, slack: 1.09), sways: 0.7, lasts: 12)
-    /// The corner you're in, and whoever has no camera on beside you.
-    var right = true
-    var low = true
-    /// Whose picture is large, by their tile.
-    var large: String?
-    /// How many things are open over it: the buttons stay for as long.
-    var open = 0
-    /// Somebody's volume is being set.
-    var asked: Asked?
-}
-
 /// Whose voice moves whom on a call's page.
 @MainActor
 final class Voices {
@@ -156,190 +137,61 @@ final class Voices {
     }
 }
 
-/// Everybody in a call, on one line that ends with you. Whoever isn't there yet hangs on dots. Nobody but you has a
-/// camera on: with others' pictures a call looks different (CallPictures).
-struct CallLine: View {
-    let call: Call
+/// Everybody in a call is on one line that ends with you, and whoever isn't there yet hangs on dots. This is that line, and
+/// what's beside the pictures on it, over those. Nobody but you has a camera on: with others' pictures a call looks
+/// different (CallPictures.swift).
+struct LineLayer: View {
     let motion: Motion
-    let mates: [CallMate]
-    /// How high your own picture is for its width, if it moves.
-    var mine: Double?
-    /// In one row, under a shared screen.
-    var strip = false
+    let shown: Everybody.Now
+    let display: Display
     /// Film with the other camera.
     let onTurn: () -> Void
-    @Environment(\.still) private var still
-    @Environment(\.scenePhase) private var phase
-    @State private var awake = true
-    /// Goes up to draw it once more although it rests.
-    @State private var drawn = 0
-    @State private var here = Here()
-    /// Who's being pulled at, and where a finger holds them.
-    @State private var held: (id: String, off: Spot)?
-    @State private var voices = Voices()
-
-    /// Where on the display all of it is. Nothing is drawn again for that.
-    private final class Here { var at = CGPoint.zero }
 
     private var line: Line { motion.line }
-    /// The ring round a picture, and the room between them.
-    private var ring: Double { strip ? 5.2 : 9 }
+    /// In one row, under a shared screen.
+    private var strip: Bool { shown.way == .strip }
 
     var body: some View {
-        GeometryReader { geometry in
-            let size = Spot(geometry.size.width, geometry.size.height)
-            let seats = strip ? Seats.strip(mates.count, mine: mine, size: size) : Seats.inCall(mates.count, mine: mine, size: size)
-            TimelineView(.animation(minimumInterval: 1 / 60, paused: !awake)) { timeline in
-                let _ = step(to: timeline.date)
-                // They're told the time, as only what's given something new is drawn again.
-                ZStack(alignment: .topLeading) {
-                    ForEach(mates) { person($0, timeline.date) }
-                    lines(seats, size, timeline.date)
-                }
-            }
-            .coordinateSpace(.named("line"))
-            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { [here] in here.at = $0 }
-            .onChange(of: Asked(mates: mates, seats: seats, still: still), initial: true) { before, asked in
-                seat(asked, size, new: before.mates)
+        // It's given the number of the picture, as only what's given something new is drawn again.
+        Drawing(display: display, size: shown.size) { [picture = motion.pictures] in draw($0, picture) } symbols: {
+            ForEach(Array(zip(shown.mates, shown.seats)), id: \.0.id) { mate, seat in
+                NameTag(mate: mate, small: strip, most: room(seat)).tag(mate.id)
             }
         }
-        .task(id: Voices.Hearing(call: ObjectIdentifier(call), still: still, hidden: phase == .background)) {
-            // While the line moves, it asks before each picture.
-            while phase != .background, (try? await Task.sleep(for: .milliseconds(30))) != nil {
-                if still {
-                    if voices.shine(call, line.setLoud) { drawn += 1 }
-                } else if !awake, voices.hear(call, line.setLoud) { wake() }
-            }
-        }
-        .task(id: mates.first(where: \.rings)?.id) {
-            while let rung = mates.first(where: \.rings), (try? await Task.sleep(for: .seconds(1.5))) != nil {
-                pluck(rung, 210)
+        .overlay(alignment: .topLeading) {
+            if !strip, let you = shown.mates.last(where: films), let pose = place(you) {
+                OnYourPicture(mate: you, place: pose.place, kind: .small, turns: true, onTurn: onTurn).opacity(line.come)
             }
         }
     }
 
-    /// The line itself, the rings and the names, over the pictures.
-    private func lines(_ seats: [Line.Seat], _ size: Spot, _ now: Date) -> some View {
-        Canvas { [drawn] context, size in draw(context, size, now, drawn) } symbols: {
-            ForEach(Array(zip(mates, seats)), id: \.0.id) { mate, seat in
-                NameTag(mate: mate, small: strip, most: room(seat, size)).tag(mate.id)
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    private func place(_ you: CallMate) -> Pose? {
+        let places = motion.places
+        return places >= 0 ? line.knot(you.id)?.pose.drawn : nil
     }
 
     /// How wide a name can be there.
-    private func room(_ seat: Line.Seat, _ size: Spot) -> Double {
-        strip ? Seats.nameInStrip(seat.at.x, mates.count, size.x) : mates.count == 2 ? 260 : seat.width * 1.45
+    private func room(_ seat: Line.Seat) -> Double {
+        let count = shown.mates.count
+        return strip ? Seats.nameInStrip(seat.at.x - shown.room.minX, count, shown.room.width) : count == 2 ? 260 : seat.width * 1.45
     }
-
-    /// What decides where everybody belongs.
-    private struct Asked: Equatable {
-        let mates: [CallMate]
-        let seats: [Line.Seat]
-        let still: Bool
-    }
-
-    private func seat(_ asked: Asked, _ size: Spot, new before: [CallMate]) {
-        let people = zip(asked.mates, asked.seats).map { (Line.Tied(id: $0.id, hue: $0.hue, away: $0.away), $1) }
-        line.set(size: size, people: people, calm: asked.still)
-        // Somebody has just come.
-        for mate in asked.mates where !mate.away && !mate.you {
-            if before.first(where: { $0.id == mate.id })?.away != false, !before.isEmpty { line.pluck(mate.id, power: 330) }
-        }
-        voices.follow(asked.mates, still: asked.still, line.setLoud)
-        wake()
-    }
-
-    // MARK: Moving
-
-    private func wake() {
-        motion.wake()
-        awake = !still
-        if still { drawn += 1 }
-    }
-
-    private func step(to now: Date) {
-        guard awake else { return }
-        if voices.hear(call, line.setLoud) { motion.stay() }
-        if !motion.step(to: now) { Task { awake = false } }
-    }
-
-    private func pluck(_ mate: CallMate, _ power: Double) {
-        line.pluck(mate.id, power: power)
-        wake()
-    }
-
-    /// Whoever's pulled at comes along, and takes the others with them.
-    private func pull(_ mate: CallMate) -> some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .named("line"))
-            .onChanged { drag in
-                guard !still, let place = line.place(mate.id) else { return }
-                if held?.id != mate.id { held = (mate.id, place.at - Spot(drag.startLocation)) }
-                line.hold(mate.id, at: Spot(drag.location) + (held?.off ?? .zero))
-                wake()
-            }
-            .onEnded { _ in
-                held = nil
-                line.hold(mate.id, at: nil)
-                wake()
-            }
-    }
-
-    // MARK: What there's to see
 
     /// Your camera, instead of your picture.
-    private func films(_ mate: CallMate) -> Bool { mate.you && mine != nil }
+    private func films(_ mate: CallMate) -> Bool { mate.you && shown.shapes[mate.eye] != nil }
 
-    @ViewBuilder
-    private func person(_ mate: CallMate, _: Date) -> some View {
-        if let place = line.place(mate.id) {
-            let size = CGSize(width: place.width, height: place.height)
-            MatePicture(mate: mate, films: films(mate), size: size, ring: ring)
-                .equatable()
-                .frame(width: size.width, height: size.height)
-                .contentShape(.rect)
-                .onTapGesture { tap(mate) }
-                .onLongPressGesture { ask(mate) }
-                .gesture(pull(mate))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(mate.name)
-                .accessibilityValue(mate.state)
-                .accessibilityAddTraits(mate.away || mate.you ? [] : .isButton)
-                .accessibilityAction { tap(mate) }
-                .accessibilityActions { if mate.tile?.sound == true { Button("Volume") { ask(mate) } } }
-                .overlay {
-                    if films(mate), !strip { YourSigns(mate: mate, onTurn: onTurn) }
-                }
-                .scaleEffect(place.scale)
-                .position(place.at.point)
+    private func draw(_ context: GraphicsContext, _: Int) {
+        for mate in shown.mates {
+            if let knot = line.knot(mate.id) { line.drawShine(context, knot, mate.hue, most: strip ? 6 : 9) }
         }
-    }
-
-    private func tap(_ mate: CallMate) {
-        pluck(mate, 330)
-        ask(mate)
-    }
-
-    /// How loud they are can be set for everybody.
-    private func ask(_ mate: CallMate) {
-        guard let tile = mate.tile, tile.sound, let place = line.place(mate.id) else { return }
-        let corner = CGPoint(x: here.at.x + place.at.x - place.width / 2, y: here.at.y + place.at.y - place.height / 2)
-        call.page.ask(tile, beside: CGRect(origin: corner, size: CGSize(width: place.width, height: place.height)))
-    }
-
-    private func draw(_ context: GraphicsContext, _ size: CGSize, _: Date, _: Int) {
-        for mate in mates { line.drawRing(context, mate.id, mate.hue, shine: strip ? 6 : 9) }
         line.draw(context, ground: .ground)
-        let crowded = strip && Seats.crowded(mates.count, size.width)
-        for (at, mate) in mates.enumerated() where strip || !films(mate) {
-            guard let place = line.place(mate.id), let name = context.resolveSymbol(id: mate.id) else { continue }
+        let crowded = strip && Seats.crowded(shown.mates.count, shown.room.width)
+        for (at, mate) in shown.mates.enumerated() where strip || !films(mate) {
+            guard let knot = line.knot(mate.id), let name = context.resolveSymbol(id: mate.id) else { continue }
             var here = context
-            here.translateBy(x: place.at.x, y: place.at.y)
-            here.opacity = min(place.scale, 1)
-            let down = place.height / 2 * place.scale
-            if crowded ? at % 2 == 0 : !strip && place.upright && at == 0 {
+            here.translateBy(x: knot.at.x, y: knot.at.y)
+            here.opacity = min(knot.scale, 1) * line.come
+            let down = knot.pose.drawn.place.height / 2
+            if crowded ? at % 2 == 0 : !strip && knot.seat.out.y > 0 && at == 0 {
                 // The line goes on under it, or the names beside it are there.
                 here.draw(name, at: CGPoint(x: 0, y: -down - (strip ? 5 : 9)), anchor: .bottom)
             } else {
@@ -349,38 +201,41 @@ struct CallLine: View {
     }
 }
 
-/// Somebody's picture, or what your camera sees.
-private struct MatePicture: View, Equatable {
-    let mate: CallMate
-    let films: Bool
-    let size: CGSize
-    let ring: Double
+/// Whose screen that is, how loud it is and the way to the whole display: under it, or on it where there's nobody beside it.
+struct BesideScreen: View {
+    let call: Call
+    let tile: Tile
+    /// Where the screen belongs, and how wide the room is.
+    let home: CGRect
+    let room: CGRect
+    let alone: Bool
+    let onFull: () -> Void
+    @Environment(AppModel.self) private var model
+
+    private var page: CallPage { call.page }
 
     var body: some View {
-        if films {
-            ZStack {
-                mate.hue.low
-                if mate.tile?.shows == true { moving } else {
-                    Avatar(name: mate.called, size: min(size.width, size.height) * 0.6, picture: mate.picture)
+        // It goes along with that, and comes after it.
+        let picture = page.screen.pictures
+        let off = page.screen.below(home)
+        HStack(spacing: 6) {
+            if alone {
+                VolumeButton(page: page, tiles: call.tiles.sounds(from: tile, everybody: true), everybody: true)
+            } else {
+                let name = call.tiles.first { $0.identity == tile.identity && !$0.screen }?.name ?? tile.name
+                HStack(spacing: 9) {
+                    Avatar(name: name, size: 24, picture: model.picture(tile.userId))
+                    Text("\(name) is sharing").font(.look(14, .semibold, like: .subheadline)).foregroundStyle(.ink).lineLimit(1)
                 }
+                Spacer(minLength: 8)
+                VolumeButton(page: page, tiles: call.tiles.sounds(from: tile))
             }
-            .frame(width: size.width, height: size.height)
-            .clipShape(.rect(cornerRadius: Line.corner(size.height)))
-        } else {
-            Avatar(name: mate.called, size: max(size.width - 2 * ring, 1), picture: mate.picture)
-                .saturation(mate.pale ? 0.15 : 1)
-                .opacity(mate.pale ? 0.5 : 1)
+            FullScreenButton(action: onFull)
         }
-    }
-
-    @ViewBuilder
-    private var moving: some View {
-        #if DEBUG
-        if let still = mate.tile?.still { Image(uiImage: still).resizable().scaledToFill() }
-        #endif
-        if let video = mate.tile?.video {
-            SwiftUIVideoView(video, layoutMode: .fill, mirrorMode: .auto).shows(video, fit: false)
-        }
+        .frame(width: alone ? home.width - 16 : room.width - 24, height: Everybody.Now.row, alignment: .trailing)
+        .dynamicTypeSize(...CallView.fits)
+        .opacity(picture >= 0 ? page.screen.beside : 1)
+        .offset(x: (alone ? home.minX + 8 : room.minX + 12) + off.x, y: (alone ? home.maxY - Everybody.Now.row - 8 : home.maxY + 9) + off.y)
     }
 }
 

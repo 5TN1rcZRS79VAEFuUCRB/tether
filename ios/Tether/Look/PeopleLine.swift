@@ -24,7 +24,6 @@ struct PeopleLine: View {
     let around: Around
     let onTap: (Mate) -> Void
     @State private var motion = Motion(Line(thick: 3.2, slack: 1.2, deepest: 18), sways: 0.4, lasts: 12)
-    @State private var awake = true
     @Environment(\.still) private var still
     @ScaledMetric(relativeTo: .footnote) private var letters = 13.0
 
@@ -35,12 +34,10 @@ struct PeopleLine: View {
         GeometryReader { geometry in
             let size = Spot(max(geometry.size.width, Double(mates.count) * Seats.apart + 10), high)
             ScrollView(.horizontal, showsIndicators: false) {
-                TimelineView(.animation(minimumInterval: 1 / 60, paused: !awake || around.scrolls || around.covered)) { timeline in
-                    let _ = step(to: timeline.date)
-                    // It's told the time, as only what's given something new is drawn again.
-                    Canvas { context, _ in draw(context, timeline.date) } symbols: { symbols }
-                }
-                .accessibilityHidden(true)
+                // It's given the number of the picture, as only what's given something new is drawn again.
+                Canvas { [picture = motion.pictures] context, _ in draw(context, picture) } symbols: { symbols }
+                    .background { Clock(moves: [motion], waits: around.scrolls || around.covered) }
+                    .accessibilityHidden(true)
                 .overlay(alignment: .topLeading) { buttons }
                 .frame(width: size.x, height: size.y)
             }
@@ -65,34 +62,25 @@ struct PeopleLine: View {
         let ends = [(seats.first, -12.0), (seats.last, asked.size.x + 12)].map { seat, x in
             seat.map { Line.End(at: Spot(x, $0.at.y)) }
         }
-        line.set(size: asked.size, people: people, start: ends[0], end: ends[1], calm: asked.still)
+        line.set(sides: 0...asked.size.x, people: people, start: ends[0], end: ends[1], calm: asked.still)
         for mate in asked.mates { line.setLoud(mate.id, mate.typing ? 0.5 : 0) }
-        wake()
+        motion.wake(still: asked.still)
     }
 
-    private func wake() {
-        motion.wake()
-        awake = !still
-    }
-
-    private func step(to now: Date) {
-        guard awake, !motion.step(to: now) else { return }
-        Task { awake = false }
-    }
-
-    private func draw(_ context: GraphicsContext, _: Date) {
+    private func draw(_ context: GraphicsContext, _: Int) {
         for mate in mates {
-            guard let place = line.place(mate.id) else { continue }
+            guard let knot = line.knot(mate.id) else { continue }
             var here = context
-            here.translateBy(x: place.at.x, y: place.at.y)
+            here.translateBy(x: knot.at.x, y: knot.at.y)
             if let name = here.resolveSymbol(id: Drawn.name(mate.id)) {
-                here.opacity = min(place.scale, 1)
-                here.draw(name, at: CGPoint(x: 0, y: place.width / 2 + 5), anchor: .top)
+                here.opacity = min(knot.scale, 1)
+                here.draw(name, at: CGPoint(x: 0, y: Seats.across / 2 + 5), anchor: .top)
                 here.opacity = 1
             }
-            here.scaleBy(x: place.scale, y: place.scale)
+            here.scaleBy(x: knot.scale, y: knot.scale)
             if let picture = here.resolveSymbol(id: Drawn.picture(mate.id)) { here.draw(picture, at: .zero) }
-            line.drawRing(context, mate.id, mate.hue, shine: 7)
+            line.drawShine(context, knot, mate.hue, most: 7)
+            line.drawRing(context, knot, mate.hue)
         }
         line.draw(context, ground: .side)
     }
@@ -102,7 +90,7 @@ struct PeopleLine: View {
     @ViewBuilder
     private var symbols: some View {
         ForEach(mates) { mate in
-            Avatar(name: mate.name, size: Seats.across - 2 * line.thick - 4, picture: mate.picture).tag(Drawn.picture(mate.id))
+            Avatar(name: mate.name, size: line.face(Seats.across), picture: mate.picture).tag(Drawn.picture(mate.id))
             Text(mate.name)
                 .font(.look(13, .medium, like: .footnote))
                 .foregroundStyle(mate.hue.pale)
@@ -117,7 +105,7 @@ struct PeopleLine: View {
         ForEach(Array(zip(mates, Seats.besideEachOther(mates.count))), id: \.0.id) { mate, seat in
             Button {
                 line.pluck(mate.id, power: 260)
-                wake()
+                motion.wake(still: still)
                 onTap(mate)
             } label: {
                 Color.clear.contentShape(.rect)

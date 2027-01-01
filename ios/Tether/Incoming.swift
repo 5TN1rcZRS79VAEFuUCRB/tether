@@ -100,28 +100,31 @@ final class Measuring: NSObject, VideoRenderer, @unchecked Sendable {
 private struct Showing: ViewModifier {
     let video: any VideoTrack
     let fit: Bool
+    let told: Bool
     @Environment(\.displayScale) private var scale
     @Environment(\.enlarged) private var enlarged
     @State private var id = UUID()
     @State private var size = CGSize.zero
 
-    private var place: Shown.Place {
-        Shown.Place(video: ObjectIdentifier(video), size: CGSize(width: size.width * scale * enlarged, height: size.height * scale * enlarged), fit: fit)
+    private var place: Shown.Place? {
+        guard told else { return nil }
+        let size = CGSize(width: size.width * scale * enlarged, height: size.height * scale * enlarged)
+        return Shown.Place(video: ObjectIdentifier(video), size: size, fit: fit)
     }
 
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .onChange(of: place) { Shown.places[id] = $1 }
-            .onAppear { Shown.places[id] = place }
+            .onAppear { if told { Shown.places[id] = place } }
             .onDisappear { Shown.places[id] = nil }
     }
 }
 
 extension View {
-    /// This shows a video of the call, which is asked for no bigger than that.
-    func shows(_ video: any VideoTrack, fit: Bool) -> some View {
-        modifier(Showing(video: video, fit: fit))
+    /// This shows a video of the call, which is asked for no bigger than that; or isn't `told`, as it isn't to be seen yet.
+    func shows(_ video: any VideoTrack, fit: Bool, told: Bool = true) -> some View {
+        modifier(Showing(video: video, fit: fit, told: told))
     }
 }
 

@@ -2,10 +2,9 @@ import SwiftUI
 
 @MainActor
 extension Stage {
-    /// What runs between the pictures that fill the display, on that ground. Their corners are round where they aren't
-    /// at its edge.
-    func drawBetween(_ context: GraphicsContext, _ size: CGSize, ground: Color) {
-        for pane in panes where pane.kind == .filling { drawCorners(context, pane, size, ground) }
+    /// What runs between the pictures that fill the display, on that ground, and their corners.
+    func drawBetween(_ context: GraphicsContext, ground: Color) {
+        for pane in panes where pane.kind == .filling { drawCorners(context, pane.pose, ground) }
         guard come > 0 else { return }
         for wire in between() { draw(context, wire, 5) }
         var context = context
@@ -66,13 +65,12 @@ extension Stage {
         )
     }
 
-    /// What's beside the bow, in the colour of the ground.
-    private func drawCorners(_ context: GraphicsContext, _ pane: Pane, _ size: CGSize, _ ground: Color) {
-        let (place, home) = (pane.place, pane.home)
-        let round = 20.0
-        let left = home.minX > 1, right = home.maxX < size.width - 1
-        let top = home.minY > 1, bottom = home.maxY < size.height - 1
-        func corner(_ x: Double, _ y: Double, _ across: Double, _ down: Double) {
+    /// What's beside the bow, in the colour of the ground. Those of a small one aren't drawn: it's cut out.
+    private func drawCorners(_ context: GraphicsContext, _ pose: Pose, _ ground: Color) {
+        guard pose.large else { return }
+        let place = pose.place
+        func corner(_ round: Double, _ x: Double, _ y: Double, _ across: Double, _ down: Double) {
+            if round < 0.5 { return }
             var path = Path()
             // A little further out than the picture goes.
             path.move(to: CGPoint(x: x - across, y: y - down))
@@ -81,11 +79,13 @@ extension Stage {
             path.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: x, y: y + down * round), radius: round)
             path.addLine(to: CGPoint(x: x - across, y: y + down * round))
             path.closeSubpath()
+            var context = context
+            context.opacity = pose.there
             context.fill(path, with: .color(ground))
         }
-        if left, top { corner(place.minX, place.minY, 1, 1) }
-        if right, top { corner(place.maxX, place.minY, -1, 1) }
-        if left, bottom { corner(place.minX, place.maxY, 1, -1) }
-        if right, bottom { corner(place.maxX, place.maxY, -1, -1) }
+        corner(pose.corners[0], place.minX, place.minY, 1, 1)
+        corner(pose.corners[1], place.maxX, place.minY, -1, 1)
+        corner(pose.corners[2], place.maxX, place.maxY, -1, -1)
+        corner(pose.corners[3], place.minX, place.maxY, 1, -1)
     }
 }

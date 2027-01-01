@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 /// Where everybody's picture is in a video call just now. The core says where each belongs (its call::panes), and they
 /// glide there. The line runs between those that fill the display, and from one small one to the next, up to the edge.
@@ -8,8 +7,7 @@ final class Stage {
     /// Somebody's picture, or a shared screen.
     final class Pane {
         let id: String
-        /// Where it belongs, and what it is there.
-        private(set) var home = CGRect.zero
+        /// What it is where it belongs.
         private(set) var kind = PaneKind.filling
         /// Whose it is.
         fileprivate(set) var hue: Hue
@@ -20,9 +18,9 @@ final class Stage {
         fileprivate var louder = 0.0
         /// Where a finger holds its upper left corner.
         fileprivate var held: Spot?
-        /// Where it is, how wide and how high, and how fast each of those changes.
-        private var at = SIMD4<Double>.zero
-        private var speed = SIMD4<Double>.zero
+        private var springs = Springs()
+        /// How long ago somebody pulled at it.
+        fileprivate var since = Double.infinity
         /// So that not all of them tremble alike.
         fileprivate let seed: Double
 
@@ -31,49 +29,92 @@ final class Stage {
             seed = Double(id.count) * 2.3 + Double(id.unicodeScalars.reduce(0) { $0 + Int($1.value) } % 50)
         }
 
-        var place: CGRect { CGRect(x: at.x, y: at.y, width: max(at.z, 1), height: max(at.w, 1)) }
+        /// Where it is, and where it belongs.
+        var place: CGRect { springs.place }
+        var home: CGRect { goal.place }
 
-        fileprivate func belongs(_ pane: CallPane) {
-            home = CGRect(x: pane.x, y: pane.y, width: pane.width, height: pane.height)
+        /// What it looks like just now, and what it should.
+        var pose: Pose {
+            var pose = springs.now
+            pose.there = there
+            pose.place.origin.y += Self.wobble(since)
+            return pose
+        }
+
+        /// How far whoever was pulled at is off their place after so many seconds: to and fro, and less each time.
+        static func wobble(_ since: Double) -> Double {
+            let (times, places) = ([0, 0.12, 0.24, 0.36, 0.48, 0.675], [0.0, 5, -4, 2, -1, 0])
+            guard let next = times.firstIndex(where: { $0 > since }), next > 0 else { return 0 }
+            let part = (since - times[next - 1]) / (times[next] - times[next - 1])
+            return places[next - 1] + (places[next] - places[next - 1]) * part * part * (3 - 2 * part)
+        }
+
+        var goal: Pose { springs.home }
+
+        /// How round its corners are when it's a small one is up to who it is.
+        fileprivate func belongs(_ pane: CallPane, in display: Spot, corner: Double) {
             kind = pane.kind
+            let home = CGRect(x: pane.x, y: pane.y, width: pane.width, height: pane.height)
+            var pose = Pose(place: home, face: faceIn(kind, home.size))
+            if kind == .round || kind == .small {
+                (pose.ring, pose.lift, pose.round, pose.corners) = (2.5, 8, kind == .round ? 1 : 0, SIMD4(repeating: corner))
+            } else {
+                // Those of a large one are round where they aren't at the edge of the display.
+                let (left, right) = (home.minX > 1, home.maxX < display.x - 1)
+                let (top, bottom) = (home.minY > 1, home.maxY < display.y - 1)
+                let inside = [left && top, right && top, right && bottom, left && bottom]
+                for (which, inside) in inside.enumerated() where inside { pose.corners[which] = Self.round }
+            }
+            springs.home = pose
         }
 
-        private var goal: SIMD4<Double> {
-            SIMD4(held?.x ?? home.minX, held?.y ?? home.minY, home.width, home.height)
-        }
+        /// How round the corners of a large one are.
+        static let round = 20.0
+
+        fileprivate func belongs(_ called: Called) { (kind, springs.home) = (.round, called.home) }
 
         /// It's where it belongs, at once.
         fileprivate func settle(there: Double = 1) {
             held = nil
-            (at, speed, self.there) = (goal, .zero, there)
+            springs.settle()
+            self.there = there
+        }
+
+        /// They go on from where they were shown till now.
+        fileprivate func begins(_ pose: Pose) {
+            settle()
+            springs.begins(pose)
+        }
+
+        fileprivate func lies(_ place: CGRect) { springs.lies(place) }
+
+        fileprivate func shift(_ way: Spot) {
+            springs.shift(way)
+            held = held.map { $0 + way }
         }
 
         /// Let go, at this speed.
         fileprivate func thrown(_ way: Spot) {
             held = nil
-            (speed.x, speed.y) = (way.x, way.y)
+            springs.push(way)
         }
 
         /// Whether it's still on its way.
         fileprivate func step(_ passed: Double) -> Bool {
-            let pull = held == nil ? 190.0 : 700
-            let brake = 2 * pull.squareRoot() * (held == nil ? 0.86 : 1)
-            var busy = held != nil || there < 1
-            let left = goal - at
-            for which in 0..<4 {
-                if abs(left[which]) < 0.05, abs(speed[which]) < 1 {
-                    at[which] += left[which]
-                    speed[which] = 0
-                } else {
-                    speed[which] += (left[which] * pull - speed[which] * brake) * passed
-                    at[which] += speed[which] * passed
-                    busy = true
-                }
-            }
+            let moves = springs.step(passed, held: held)
+            since += passed
+            let busy = moves || held != nil || there < 1 || since < 0.7
             there = min(there + passed * 4, 1)
             loud += (louder - loud) * min(passed * (louder > loud ? 40 : 9), 1)
             return busy
         }
+    }
+
+    /// Whom you're calling, while you see yourself: the core doesn't know of them yet.
+    struct Called {
+        let id: String
+        let hue: Hue
+        let home: Pose
     }
 
     /// Where one piece of the line ends at another, and is tied round it.
@@ -146,20 +187,18 @@ final class Stage {
     private var pieces: [Piece] = []
     private var strung: [Pane] = []
     private var beyond: Pane?
+    private var called: String?
     private var size = Spot.zero
     private var time = 0.0
-    /// Since when the pieces are where they are now, in seconds. They wait until the pictures have made room.
-    private var since = 0.0
+    /// The pieces wait until the pictures have made room; and whatever is on the pictures and beside them, until everybody has come.
+    private var line = Later()
+    private var rest = Later()
     /// Nothing moves: whoever talks is only seen.
     private var still = false
     /// How far down the names can be: whatever is over the pictures there comes and goes, and they glide out of its way.
     private(set) var low = 0.0
     private var lowest = 0.0
     private var sinks = 0.0
-
-    /// Seconds until the pieces come, and how long that takes.
-    private static let waits = 0.16
-    private static let comes = 0.26
 
     func pane(_ id: String) -> Pane? { panes.first { $0.id == id } }
 
@@ -172,20 +211,28 @@ final class Stage {
     }
 
     /// Everybody has their place. `who`, with their colours, goes by the core's numbers: the others, then you, then
-    /// what's shared, if something is. All of it is there `atOnce`, or gets there, unless nothing is to move at all.
+    /// what's shared, if something is. Those who are new go on `from` where they were shown till now. All of it is there
+    /// `atOnce`, or gets there, unless nothing is to move at all.
     func set(
-        size: Spot, who: [(id: String, hue: Hue)], places: CallPanes, low lowest: Double = 0, still: Bool, atOnce: Bool = false
+        size: Spot, who: [(id: String, hue: Hue)], places: CallPanes, called: Called? = nil, low lowest: Double = 0, still: Bool,
+        atOnce: Bool = false, from: [String: Pose] = [:]
     ) {
         let before = Dictionary(panes.map { ($0.id, $0) }) { one, _ in one }
-        let first = before.isEmpty || atOnce
+        let first = still || atOnce || before.isEmpty && from.isEmpty
         (self.size, self.still, self.lowest) = (size, still, lowest)
-        if still || first { (low, sinks) = (lowest, 0) }
-        let all = zip(who, places.people + [places.screen].compactMap { $0 }).map { who, place in
-            let pane = before[who.id] ?? Pane(id: who.id, hue: who.hue)
-            pane.hue = who.hue
-            pane.belongs(place)
-            if still || first { pane.settle() } else if before[who.id] == nil { pane.settle(there: 0) }
+        if first || before.isEmpty { (low, sinks) = (lowest, 0) }
+        func known(_ id: String, _ hue: Hue, _ belongs: (Pane) -> Void) -> Pane {
+            let pane = before[id] ?? Pane(id: id, hue: hue)
+            pane.hue = hue
+            belongs(pane)
+            if first { pane.settle() } else if before[id] == nil {
+                if let pose = from[id] { pane.begins(pose) } else { pane.settle(there: 0) }
+            }
             return pane
+        }
+        let you = places.people.count - 1
+        let all = zip(who, places.people + [places.screen].compactMap { $0 }).enumerated().map { at, one in
+            known(one.0.id, one.0.hue) { $0.belongs(one.1, in: size, corner: at == you ? 16 : 13) }
         }
         let new = places.pieces.map { piece in
             Piece(
@@ -194,15 +241,36 @@ final class Stage {
             )
         }
         let same = new.elementsEqual(pieces) { $0.from == $1.from && $0.to == $1.to }
-        if still || first { since = Self.waits + Self.comes } else if !same { since = 0 }
+        if first { line.atOnce() } else if !same { line.again() }
+        // Whoever has been called is there, and with them everybody's names.
+        if first { rest.atOnce() } else if before.isEmpty || self.called != nil && called == nil { rest.again() }
         pieces = new
         knots = places.knots.map { Tied(at: Spot($0.x, $0.y), upright: $0.upright, by: all[Int($0.of)]) }
         strung = places.strung.map { all[Int($0)] }
         beyond = places.beyond.map { all[Int($0)] }
-        panes = all
+        panes = all + [called].compactMap { $0 }.map { called in known(called.id, called.hue) { $0.belongs(called) } }
+        self.called = called?.id
     }
 
+    /// That's where somebody is to be seen now.
+    func lies(_ id: String, _ place: CGRect) { pane(id)?.lies(place) }
+
+    /// Places are counted from somewhere else now.
+    func shift(_ way: Spot) {
+        for pane in panes { pane.shift(way) }
+        low += way.y
+    }
+
+    /// Nobody is there any more.
+    func clear() { (panes, pieces, knots, strung, beyond, called) = ([], [], [], [], nil, nil) }
+
+    /// Where everybody is, and what they look like there.
+    func poses() -> [String: Pose] { Dictionary(panes.map { ($0.id, $0.pose) }) { one, _ in one } }
+
     func setLoud(_ id: String, _ loud: Double) { pane(id)?.louder = min(max(loud, 0), 1) }
+
+    /// It wobbles a little.
+    func pull(at id: String) { pane(id)?.since = 0 }
 
     /// How loud somebody looks.
     func loud(_ pane: Pane) -> Double { still ? pane.louder : pane.loud }
@@ -222,8 +290,8 @@ final class Stage {
     @discardableResult
     func step(_ passed: Double) -> Bool {
         time += passed
-        since = min(since + passed, Self.waits + Self.comes)
-        gliding = false
+        let comes = line.step(passed)
+        gliding = rest.step(passed)
         for pane in panes where pane.step(passed) { gliding = true }
         if abs(lowest - low) < 0.05, abs(sinks) < 1 {
             (low, sinks) = (lowest, 0)
@@ -232,11 +300,12 @@ final class Stage {
             low += sinks * passed
             gliding = true
         }
-        return gliding || since < Self.waits + Self.comes || panes.contains { $0.loud > 0.02 }
+        return gliding || comes || panes.contains { $0.loud > 0.02 }
     }
 
-    /// How much there's to see of what runs between the pictures.
-    var come: Double { min(max((since - Self.waits) / Self.comes, 0), 1) }
+    /// How much there's to see of what runs between the pictures, and of what's on them and beside them.
+    var come: Double { line.come }
+    var beside: Double { rest.come }
 
     /// What runs between the pictures that fill the display. It's in the colours of whoever talks beside it.
     func between() -> [Wire] {
@@ -267,7 +336,9 @@ final class Stage {
                 let way = Way.from(pane.hue, leaves, to: (beyond ?? pane).hue, beyond == nil ? leaves : 1 - leaves)
                 // While you hold it, it hangs.
                 let sag = Spot(0, min((to - from).long * 0.12, 26))
-                return Wire(from, to, sag: sag, way.tones, there: pane.there, begins: pane, ends: beyond, time: time, still: still)
+                return Wire(
+                    from, to, sag: sag, way.tones, there: min(pane.there, beside), begins: pane, ends: beyond, time: time, still: still
+                )
             }
             let next = strung[at + 1]
             let other = next.place
@@ -275,10 +346,16 @@ final class Stage {
             let (from, to) = (Spot(right ? place.maxX : place.minX, middle.y), Spot(right ? other.minX : other.maxX, other.midY))
             let way = Way.from(pane.hue, Hue.spot(from - middle), to: next.hue, Hue.spot(to - Spot(other.midX, other.midY)))
             return Wire(
-                from, to, sag: Spot(0, 4), way.tones, there: min(pane.there, next.there), begins: pane, ends: next, time: time, still: still
+                from, to, sag: Spot(0, 4), way.tones, there: min(pane.there, next.there, beside), begins: pane, ends: next, time: time,
+                still: still
             )
         }
     }
+}
+
+/// How large somebody's face is in a picture of that size. A round one has a ring round it, and room between them.
+func faceIn(_ kind: PaneKind, _ picture: CGSize) -> Double {
+    max(kind == .round ? picture.width - 9 : min(min(picture.width, picture.height) * 0.42, 120), 1)
 }
 
 /// Where somebody's name goes on their picture, as large as it turns out to be; or under it, when that's a small round one.
@@ -353,42 +430,12 @@ func loudness(_ place: CGRect, above: Double, left: Double, small: [CGRect]) -> 
     return free(there) || !free(across) ? there : across
 }
 
-/// Lets the stage move for as long as something on it does. Whatever shows a part of it reads one of the numbers, and is
-/// drawn again once that's another one.
-@MainActor @Observable
-final class StageMotion {
-    @ObservationIgnored let stage = Stage()
-    /// Another one whenever somebody is elsewhere.
-    private(set) var places = 0
-    /// Another one whenever the line runs differently.
-    private(set) var line = 0
-    /// Something is still on its way.
-    private(set) var awake = false
-    /// Asked before each step: everybody is as loud as they talk.
-    @ObservationIgnored var hears: () -> Void = {}
-    @ObservationIgnored private var last: Date?
-
-    /// Something is new. With `still`, that's all there is to see of it.
-    func wake(still: Bool = false) {
-        places += 1
-        line += 1
-        if still { awake = false } else if !awake { (awake, last) = (true, nil) }
-    }
-
-    /// Goes on until then.
-    func step(to now: Date) {
-        guard awake else { return }
-        let passed = last.map { min(max(now.timeIntervalSince($0), 0), 0.1) } ?? 1 / 60
-        last = now
-        hears()
-        let glided = stage.gliding
-        // In small steps, also where the screen is slower.
-        let steps = max(Int((passed / 0.02).rounded(.up)), 1)
-        for _ in 0..<steps { awake = stage.step(passed / Double(steps)) }
-        // The last bit of the way as well.
-        if stage.gliding || glided { places += 1 }
-        line += 1
-    }
+/// Lets the stage move for as long as something on it does.
+@MainActor
+final class StageMotion: Moves {
+    let stage = Stage()
+    override var gliding: Bool { stage.gliding }
+    override func move(_ passed: Double) -> Bool { stage.step(passed) }
 }
 
 extension Tone {

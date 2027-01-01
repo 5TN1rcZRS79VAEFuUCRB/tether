@@ -149,7 +149,9 @@ colours of everybody it passes. The rest is dark and the same for everyone, in
 In a video call on a phone the line runs between the pictures. Where each of
 them belongs, on any display and with whoever is there, the core says
 (`core/src/call/panes.rs`), so that it's the same on both kinds of phones;
-`Stage` in the folders above moves them there.
+`Stage` in the folders above moves them there. When everybody goes on to the
+line, or a shared screen onto the whole display, `CallPage` has them go on from
+where they were (`ios/Tether/CallPage.swift`, `ui/CallPictures.kt`).
 
 On computers, `desktop/src/look/moving.rs` paints whatever moves. GTK keeps the
 shape of every path it has drawn for half a minute and longer, so a line that

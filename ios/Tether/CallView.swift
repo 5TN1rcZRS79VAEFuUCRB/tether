@@ -95,28 +95,25 @@ struct CallView: View {
         GeometryReader { area in
             let clear = edges.clear(area)
             ZStack {
-                (fullScreen ? Color.black : .ground).ignoresSafeArea()
+                Everybody(
+                    call: call, mates: mates, screen: full ?? screen, full: fullScreen,
+                    around: Everybody.Around(
+                        clear: clear, head: clear.top + heights.head, notes: heights.notes, foot: clear.bottom + heights.buttons
+                    ),
+                    quiet: quiet, onTap: tapped, onFull: setFullScreen, onTurn: calls.switchCamera
+                )
+                .ignoresSafeArea()
+                .accessibilityElement(children: .contain)
+                .accessibilitySortPriority(1)
                 if let full {
-                    fullDisplay(full)
+                    fullScreenButtons(full).transition(.follows)
                 } else {
-                    if pictures {
-                        CallPictures(
-                            call: call, cameras: call.cameras, mates: mates, screen: screen,
-                            around: CallPictures.Around(
-                                clear: clear, head: clear.top + heights.head, notes: heights.notes, foot: clear.bottom + heights.buttons
-                            ),
-                            quiet: quiet, onTap: { controls.toggle() }, onFull: setFullScreen, onTurn: calls.switchCamera
-                        )
-                        .ignoresSafeArea()
-                        .transition(.opacity)
-                        .accessibilityElement(children: .contain)
-                        .accessibilitySortPriority(1)
-                    }
-                    around(mates, screen, row: others.isEmpty && !missing.isEmpty && high != .compact && area.size.height >= 500)
+                    around(row: others.isEmpty && !missing.isEmpty && high != .compact && area.size.height >= 500)
+                        .animation(.easeInOut(duration: 0.25), value: pictures)
+                        .transition(.follows)
                 }
                 if let asked = call.page.asked { volumes(asked, area) }
             }
-            .animation(.easeInOut(duration: 0.25), value: pictures)
             // What it's about is somewhere else then.
             .onChange(of: area.size) { call.page.asked = nil }
         }
@@ -158,7 +155,14 @@ struct CallView: View {
             Awake.stay(false, for: ObjectIdentifier(call))
             if fullScreen { setFullScreen(nil) }
             call.page.asked = nil
+            call.page.gone()
         }
+    }
+
+    /// The buttons come and go with it. By itself the shared screen gets what lands beside the way out of there.
+    private func tapped(_ spot: Spot) {
+        if !fullScreen { return controls.toggle() }
+        if exitFrame.insetBy(dx: -24, dy: -24).contains(spot.point) { setFullScreen(nil) } else { withAnimation { controls.toggle() } }
     }
 
     /// How loud somebody is comes out of what it's about.
@@ -173,7 +177,7 @@ struct CallView: View {
     // MARK: Around the pictures, or the line
 
     /// The head and the buttons get out of the way of pictures. What's worth knowing stays.
-    private func around(_ mates: [CallMate], _ screen: Tile?, row: Bool) -> some View {
+    private func around(row: Bool) -> some View {
         VStack(spacing: 0) {
             head(bell: !row && !missing.isEmpty)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.head = $0 }
@@ -185,10 +189,7 @@ struct CallView: View {
                 .offset(y: quiet ? 4 - heights.head : 0)
                 .accessibilityElement(children: .contain)
                 .accessibilitySortPriority(2)
-            ZStack {
-                if !pictures { everybody(mates, screen).transition(.opacity) }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Spacer(minLength: 0)
             VStack(spacing: 18) {
                 if row, let others = call.others { MissingRow(others: others, over: pictures, onRing: calls.ring).dynamicTypeSize(...Self.fits) }
                 buttons(captions: high != .compact)
@@ -210,25 +211,6 @@ struct CallView: View {
 
         func body(content: Content) -> some View {
             content.offset(y: gone && !still ? by : 0).opacity(gone ? 0 : 1).allowsHitTesting(!gone).leftOut(while: gone)
-        }
-    }
-
-    /// Without anybody else's camera: everybody on the line, or what's shared with the line under it.
-    @ViewBuilder
-    private func everybody(_ mates: [CallMate], _ screen: Tile?) -> some View {
-        let yours = call.cameras.shapes[CallMate.yours]
-        if let screen {
-            VStack(spacing: 0) {
-                // It gets the room.
-                sharedScreen(screen)
-                // On a phone that's on its side there's none left for anything else.
-                if high != .compact {
-                    CallLine(call: call, motion: call.page.strip, mates: mates, mine: yours, strip: true, onTurn: calls.switchCamera)
-                        .frame(height: 122)
-                }
-            }
-        } else {
-            CallLine(call: call, motion: call.page.line, mates: mates, mine: yours, onTurn: calls.switchCamera)
         }
     }
 
@@ -322,71 +304,7 @@ struct CallView: View {
             .background(.up, in: .rect(cornerRadius: 11))
     }
 
-    // MARK: A shared screen
-
-    private func sharedScreen(_ screen: Tile) -> some View {
-        let owner = call.tiles.first { $0.identity == screen.identity && !$0.screen }
-        let name = owner?.name ?? screen.name
-        let button = FullScreenButton { setFullScreen(screen) }
-        return VStack(spacing: 9) {
-            zoomable(screen)
-                .aspectRatio(screen.size ?? CGSize(width: 16, height: 9), contentMode: .fit)
-                .clipShape(.rect(cornerRadius: 14))
-                .overlay(alignment: .bottomTrailing) {
-                    // Nobody is beside it then.
-                    if high == .compact {
-                        HStack(spacing: 6) {
-                            VolumeButton(page: call.page, tiles: call.tiles.sounds(from: screen, everybody: true), everybody: true)
-                            button
-                        }
-                        .padding(8)
-                    }
-                }
-            if high != .compact {
-                HStack(spacing: 6) {
-                    HStack(spacing: 9) {
-                        Avatar(name: name, size: 24, picture: model.picture(screen.userId))
-                        Text("\(name) is sharing").font(.look(14, .semibold, like: .subheadline)).foregroundStyle(.ink).lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    VolumeButton(page: call.page, tiles: call.tiles.sounds(from: screen))
-                    button
-                }
-                .padding(.horizontal, 4)
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .dynamicTypeSize(...Self.fits)
-    }
-
-    /// A shared screen that can be zoomed into; in full screen a tap shows or hides the buttons.
-    private func zoomable(_ screen: Tile) -> some View {
-        Zoomable { place, _ in
-            guard fullScreen else { return }
-            // It gets what lands beside the exit.
-            if exitFrame.insetBy(dx: -24, dy: -24).contains(place) {
-                setFullScreen(nil)
-            } else {
-                withAnimation { controls.toggle() }
-            }
-        } onSwipeDown: {
-            if fullScreen { setFullScreen(nil) }
-        } content: {
-            // The video would keep the touches to itself.
-            TileView(tile: screen).allowsHitTesting(false)
-        }
-    }
-
     // MARK: On the whole display
-
-    private func fullDisplay(_ screen: Tile) -> some View {
-        ZStack {
-            // The picture fills the display; its buttons keep clear of the edges.
-            zoomable(screen).ignoresSafeArea()
-            fullScreenButtons(screen)
-        }
-    }
 
     /// The way out is always there; it only gets out of the way a little.
     private func fullScreenButtons(_ screen: Tile) -> some View {
@@ -712,89 +630,35 @@ struct WatchedView: View {
     }
 }
 
-/// A shared screen or somebody's camera, by itself.
+/// A shared screen or somebody's camera, small over something else, in a frame in their colours.
 private struct TileView: View {
     let tile: Tile
-    /// All of it, or as large as fills the room.
-    var fit = true
-    /// A frame in those colours, for a small one over something else.
-    var edge: Hue?
+    let edge: Hue
     @Environment(AppModel.self) private var model
 
     var body: some View {
         ZStack {
-            edge == nil ? Color.black : .up
+            Color.up
             #if DEBUG
-            if let still = tile.still { Image(uiImage: still).resizable().aspectRatio(contentMode: fit ? .fit : .fill) }
+            if let still = tile.still { Image(uiImage: still).resizable().aspectRatio(contentMode: .fit) }
             #endif
             if let video = tile.video, !tile.undecryptable {
-                SwiftUIVideoView(video, layoutMode: fit ? .fit : .fill, mirrorMode: tile.local && !tile.screen ? .auto : .off)
-                    .shows(video, fit: fit)
+                SwiftUIVideoView(video, layoutMode: .fit, mirrorMode: tile.local && !tile.screen ? .auto : .off).shows(video, fit: true)
             } else if !tile.shows {
                 VStack(spacing: 10) {
-                    Avatar(name: tile.name, size: edge == nil ? 72 : 40, picture: model.picture(tile.userId))
+                    Avatar(name: tile.name, size: 40, picture: model.picture(tile.userId))
                     if tile.undecryptable { Text("Can't decrypt").font(.look(13, .semibold, like: .footnote)).foregroundStyle(.bad) }
                 }
             }
         }
-        .clipShape(.rect(cornerRadius: edge == nil ? 0 : 14))
-        .overlay {
-            if let edge { RoundedRectangle(cornerRadius: 14).strokeBorder(edge.ring, lineWidth: 2.5).allowsHitTesting(false) }
-        }
+        .clipShape(.rect(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(edge.ring, lineWidth: 2.5).allowsHitTesting(false) }
     }
 }
 
-/// Pinch or double-tap to zoom, drag to look around, tap for the buttons,
-/// swipe down (when not zoomed in) to leave.
-struct Zoomable<Content: View>: View {
-    /// With where on the display, and the size of the area.
-    let onTap: (CGPoint, CGSize) -> Void
-    let onSwipeDown: () -> Void
-    @ViewBuilder let content: Content
-    @State private var scale = 1.0
-    @State private var offset = CGSize.zero
-    @GestureState private var pinch = 1.0
-    @GestureState private var drag = CGSize.zero
-
-    var body: some View {
-        GeometryReader { area in
-            let zoom = min(max(scale * pinch, 1), 8)
-            content
-                .environment(\.enlarged, zoom)
-                .frame(width: area.size.width, height: area.size.height)
-                .scaleEffect(zoom)
-                .offset(within(area.size, zoom, drag))
-                .contentShape(.rect)
-                .gesture(
-                    MagnifyGesture().updating($pinch) { value, pinch, _ in pinch = value.magnification }
-                        .onEnded { value in
-                            scale = min(max(scale * value.magnification, 1), 8)
-                            offset = within(area.size, scale, .zero)
-                        }
-                        .simultaneously(with: DragGesture().updating($drag) { value, drag, _ in drag = value.translation }
-                            .onEnded {
-                                let (across, down) = ($0.translation.width, $0.translation.height)
-                                if scale == 1, down > 80, down > abs(across) * 2 { return onSwipeDown() }
-                                offset = within(area.size, scale, $0.translation)
-                            })
-                )
-                .onTapGesture(count: 2) {
-                    withAnimation {
-                        scale = scale > 1 ? 1 : 2.5
-                        offset = .zero
-                    }
-                }
-                .onTapGesture(coordinateSpace: .global) { onTap($0, area.size) }
-        }
-        .clipped()
-    }
-
-    /// Kept within the picture's edges.
-    private func within(_ size: CGSize, _ zoom: Double, _ drag: CGSize) -> CGSize {
-        let (x, y) = (size.width * (zoom - 1) / 2, size.height * (zoom - 1) / 2)
-        return CGSize(
-            width: min(max(offset.width + drag.width, -x), x),
-            height: min(max(offset.height + drag.height, -y), y)
-        )
+private extension AnyTransition {
+    /// The buttons of one way go at once, and those of the other one come after them.
+    static var follows: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(.easeIn(duration: 0.2).delay(0.12)), removal: .opacity.animation(.easeOut(duration: 0.15)))
     }
 }

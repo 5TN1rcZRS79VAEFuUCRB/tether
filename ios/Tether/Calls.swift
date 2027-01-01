@@ -1337,58 +1337,138 @@ extension Call {
     /// Looks like a call with whoever is in the chat, for tests and pictures. "ring": nobody is there yet; "talk" and
     /// "share": all of them are, and in the second one the first of them shares a screen. After that, whose cameras are
     /// on, with yours at the end: "talk uw-u" (upright, wide, not at all, upright). At last who of a group isn't there,
-    /// or is even being rung: "talk --- -theo,priya". "1" is what most tests are about: a shared screen, or if it's a
-    /// video call, all of your cameras.
-    fileprivate static func pretended(_ scene: String, _ conversation: Conversation, video: Bool) -> Call {
+    /// or is even being rung: "talk --- -theo,priya". With a capital letter it's no still picture but a video, in which
+    /// something moves: "Share Uw". "1" is what most tests are about: a shared screen, or if it's a video call, all of
+    /// your cameras.
+    ///
+    /// More of them, with "|" in between, come one after the other, again and again, for three seconds each or for as long
+    /// as they say: "talk uu|0.5 share uu".
+    static func pretended(_ scenes: String, _ conversation: Conversation, video: Bool) -> Call {
         let call = Call(uuid: UUID(), conversation: conversation, callId: nil, video: false)
-        let words = (scene == "1" ? video ? "talk uu" : "share" : scene).split(separator: " ")
-        let films = words.count > 1 ? Array(words[1]) : []
-        let away = words.count > 2 ? words[2].split(separator: ",").map(String.init) : []
-        let there = words.first == "ring" ? [] : conversation.members.filter { !away.contains($0.username) && !away.contains("-" + $0.username) }
-        func tile(_ id: String, _ name: String, _ film: Character?, loud: Double = 0, muted: Bool = false) -> Tile {
-            let still = switch film {
-            case "u": still(name, 720, 1280)
-            case "w": still(name, 1280, 720)
-            default: nil as UIImage?
-            }
-            return Tile(
-                id: id, identity: id, name: id == "you" ? "You" : name, local: id == "you", screen: false, on: still != nil, size: still?.size,
-                muted: muted, undecryptable: false, sound: id != "you", loud: loud, still: still
-            )
+        let all = scenes.split(separator: "|").map { scene in
+            let words = scene.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true).map(String.init)
+            return words.count > 1 ? Double(words[0]).map { ($0, words[1]) } ?? (3, String(scene)) : (3, String(scene))
         }
-        call.camera = films.last.map { $0 != "-" } ?? false
-        call.tiles = [tile("you", "you", films.last)]
-        if words.first == "ring" {
-            call.status = call.dm ? "Ringing…" : waiting
+        // To make a video takes a moment.
+        for (_, scene) in all { _ = pretended(scene, conversation.members, loud: 0) }
+        if scenes == "1" {
+            call.pretend(video ? "talk uu" : "share", conversation.members, loud: 0)
         } else {
-            call.status = nil
-            call.since = .now.addingTimeInterval(-83)
-            for (at, person) in there.enumerated().reversed() {
-                if at == 0, words.first == "share" {
-                    let still = still("screen", 1280, 720)
-                    call.tiles.insert(Tile(
-                        id: person.userId + "/screen", identity: person.userId, name: "\(person.username)'s screen", local: false, screen: true,
-                        on: true, size: still.size, muted: false, undecryptable: false, sound: true, still: still
-                    ), at: 0)
+            call.pretend(all[0].1, conversation.members)
+        }
+        if all.count > 1 {
+            Task { [weak call] in
+                var at = 0
+                while (try? await Task.sleep(for: .seconds(all[at].0))) != nil, let call {
+                    at = (at + 1) % all.count
+                    call.pretend(all[at].1, conversation.members)
                 }
-                let film = films.dropLast().dropFirst(at).first
-                call.tiles.insert(tile(person.userId, person.username, film, loud: at == 0 && scene != "1" ? 0.7 : 0, muted: at == 2), at: 0)
             }
         }
-        call.small.show(call.tiles)
-        call.look()
-        call.others?.look(there: Set(there.map(\.userId)))
-        for person in conversation.members where away.contains(person.username) { _ = call.others?.ring(person.userId, fromHere: true) }
         return call
     }
 
-    /// What a camera would show: a picture that's there for it, or only a ground.
-    private static func still(_ name: String, _ wide: CGFloat, _ high: CGFloat) -> UIImage {
-        let folder = ProcessInfo.processInfo.environment["TETHER_TEST_PICTURES"] ?? ""
-        if let picture = UIImage(contentsOfFile: "\(folder)/\(name).png") { return picture }
-        return UIGraphicsImageRenderer(size: CGSize(width: wide, height: high)).image { context in
-            UIColor(Hues.of(name).high).setFill()
-            context.fill(CGRect(x: 0, y: 0, width: wide, height: high))
+    /// It looks like that from now on.
+    func pretend(_ scene: String, _ members: [Person], loud: Double = 0.7) {
+        let (rings, away, now) = Self.pretended(scene, members, loud: loud)
+        camera = now.last?.on == true
+        (status, since) = rings ? (dm ? "Ringing…" : Self.waiting, nil) : (nil, since ?? .now.addingTimeInterval(-83))
+        tiles = now
+        small.show(tiles)
+        look()
+        others?.look(there: Set(tiles.filter { !$0.local }.map(\.userId)))
+        for person in members where away.contains(person.username) { _ = others?.ring(person.userId, fromHere: true) }
+    }
+
+    /// Whether nobody is there yet, who of them is being rung or isn't there, and everybody's tiles, with yours at the end.
+    private static func pretended(_ scene: String, _ members: [Person], loud: Double) -> (rings: Bool, away: [String], tiles: [Tile]) {
+        let words = scene.split(separator: " ").map(String.init)
+        let (way, films) = (words[0].lowercased(), words.count > 1 ? Array(words[1]) : [])
+        let away = words.count > 2 ? words[2].split(separator: ",").map(String.init) : []
+        let there = way == "ring" ? [] : members.filter { !away.contains($0.username) && !away.contains("-" + $0.username) }
+        func tile(_ id: String, _ name: String, _ film: Character?, loud: Double = 0, muted: Bool = false) -> Tile {
+            let size: CGSize? = switch film?.lowercased() {
+            case "u": CGSize(width: 720, height: 1280)
+            case "w": CGSize(width: 1280, height: 720)
+            default: nil
+            }
+            let moves = film?.isUppercase == true
+            return Tile(
+                id: id, identity: id, name: id == "you" ? "You" : name, local: id == "you", screen: false,
+                video: moves ? size.map { Reel.of(name, $0).track } : nil, on: size != nil, size: size, muted: muted, undecryptable: false,
+                sound: id != "you", loud: loud, still: moves ? nil : size.map { Reel.still(name, $0) }
+            )
+        }
+        var tiles: [Tile] = []
+        for (at, person) in there.enumerated() {
+            tiles.append(tile(person.userId, person.username, films.dropLast().dropFirst(at).first, loud: at == 0 ? loud : 0, muted: at == 2))
+            guard at == 0, way == "share" else { continue }
+            let (size, moves) = (CGSize(width: 1280, height: 720), words[0] != way)
+            tiles.append(Tile(
+                id: person.userId + "/screen", identity: person.userId, name: "\(person.username)'s screen", local: false, screen: true,
+                video: moves ? Reel.of("screen", size).track : nil, on: true, size: size, muted: false, undecryptable: false, sound: true,
+                still: moves ? nil : Reel.still("screen", size)
+            ))
+        }
+        return (way == "ring", away, tiles + [tile("you", "you", films.last)])
+    }
+
+    /// What a camera or a screen would show: a picture that's there for it, or only a ground; and as a video a bar goes
+    /// across it, again and again.
+    @MainActor
+    private final class Reel {
+        private static var reels: [String: Reel] = [:]
+        private static var stills: [String: UIImage] = [:]
+        let track: LocalVideoTrack
+
+        /// The same one each time.
+        static func of(_ name: String, _ size: CGSize) -> Reel {
+            let id = "\(name) \(size)"
+            if let reel = reels[id] { return reel }
+            let reel = Reel(still(name, size), size)
+            reels[id] = reel
+            return reel
+        }
+
+        static func still(_ name: String, _ size: CGSize) -> UIImage {
+            let id = "\(name) \(size)"
+            if let still = stills[id] { return still }
+            let folder = ProcessInfo.processInfo.environment["TETHER_TEST_PICTURES"] ?? ""
+            let made = UIImage(contentsOfFile: "\(folder)/\(name).png") ?? UIGraphicsImageRenderer(size: size).image { context in
+                UIColor(Hues.of(name).high).setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+            stills[id] = made
+            return made
+        }
+
+        private init(_ still: UIImage, _ size: CGSize) {
+            track = LocalVideoTrack.createBufferTrack(source: .camera)
+            guard let capturer = track.capturer as? BufferCapturer, let picture = still.cgImage else { return }
+            let (wide, high) = (Int(size.width), Int(size.height))
+            Task.detached {
+                _ = try? await capturer.startCapture()
+                let began = Date.now
+                while true {
+                    var made: CVPixelBuffer?
+                    CVPixelBufferCreate(nil, wide, high, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &made)
+                    if let made {
+                        CVPixelBufferLockBaseAddress(made, [])
+                        let context = CGContext(
+                            data: CVPixelBufferGetBaseAddress(made), width: wide, height: high, bitsPerComponent: 8,
+                            bytesPerRow: CVPixelBufferGetBytesPerRow(made), space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                        )
+                        context?.draw(picture, in: CGRect(x: 0, y: 0, width: wide, height: high))
+                        context?.setFillColor(CGColor(gray: 1, alpha: 0.5))
+                        let part = (Date.now.timeIntervalSince(began) / 2).truncatingRemainder(dividingBy: 1)
+                        context?.fill(CGRect(x: part * Double(wide), y: 0, width: 24, height: Double(high)))
+                        CVPixelBufferUnlockBaseAddress(made, [])
+                        capturer.capture(made)
+                    }
+                    try? await Task.sleep(for: .milliseconds(33))
+                }
+            }
         }
     }
 }

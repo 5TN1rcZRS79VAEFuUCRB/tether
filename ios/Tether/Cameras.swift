@@ -98,7 +98,13 @@ func covering(_ shape: Double, _ box: CGSize) -> CGRect {
     return CGRect(x: (box.width - wide) / 2, y: (box.height - high) * 0.4, width: wide, height: high)
 }
 
-/// How far somebody's picture is zoomed into, and how far it's been moved for that.
+/// Where a picture lies when all of it is seen, as large as there's room for it in the box.
+func fitting(_ shape: Double, _ box: CGRect) -> CGRect {
+    let wide = min(box.width, box.height / shape)
+    return CGRect(x: box.midX - wide / 2, y: box.midY - wide * shape / 2, width: wide, height: wide * shape)
+}
+
+/// How far a picture is zoomed into, and how far it's been moved for that.
 struct Zoom: Equatable {
     static let most = 8.0
     static let usual = 2.5
@@ -109,17 +115,19 @@ struct Zoom: Equatable {
     var zoomed: Bool { scale > 1 }
 
     /// That far, with what's at this point (from the middle) staying there, or moving along. Never past the edges of the
-    /// picture, which is as large as fills the box.
-    mutating func to(_ next: Double, at: Spot, shape: Double, box: CGSize, pan: Spot = .zero) {
+    /// picture, which lies there in the box.
+    mutating func to(_ next: Double, at: Spot, picture: CGRect, box: CGSize, pan: Spot = .zero) {
         let goal = min(max(next, 1), Self.most)
         let moved = at + pan - (at - offset) * (goal / scale)
-        let picture = covering(shape, box).offsetBy(dx: -box.width / 2, dy: -box.height / 2)
+        let picture = picture.offsetBy(dx: -box.width / 2, dy: -box.height / 2)
         // What's beyond the box comes into sight little by little: at first there's nothing to look around in.
         let more = min(goal - 1, 1)
         func within(_ place: Double, _ first: Double, _ last: Double, _ half: Double) -> Double {
-            let from = min(first + half, 0) * more - half
-            let to = max(last - half, 0) * more + half
-            return min(max(place, half - to * goal), -half - from * goal)
+            let from = first < -half ? (first + half) * more - half : first
+            let to = last > half ? (last - half) * more + half : last
+            let (least, most) = (half - to * goal, -half - from * goal)
+            // Beside a picture that isn't as large as the box yet there's room on both sides.
+            return least < most ? min(max(place, least), most) : (least + most) / 2
         }
         offset = Spot(
             within(moved.x, picture.minX, picture.maxX, box.width / 2), within(moved.y, picture.minY, picture.maxY, box.height / 2)
@@ -128,5 +136,16 @@ struct Zoom: Equatable {
     }
 
     /// With two taps, or back again.
-    mutating func twice(at: Spot, shape: Double, box: CGSize) { to(zoomed ? 1 : Self.usual, at: at, shape: shape, box: box) }
+    mutating func twice(at: Spot, picture: CGRect, box: CGSize) { to(zoomed ? 1 : Self.usual, at: at, picture: picture, box: box) }
+
+    /// Where what's there is seen then.
+    func of(_ place: CGRect) -> CGRect {
+        place.insetBy(dx: place.width * (1 - scale) / 2, dy: place.height * (1 - scale) / 2).offsetBy(dx: offset.x, dy: offset.y)
+    }
+
+    /// Where it has to be to be seen there.
+    func undone(_ seen: CGRect) -> CGRect {
+        let (across, down) = (seen.width * (1 - 1 / scale) / 2, seen.height * (1 - 1 / scale) / 2)
+        return seen.offsetBy(dx: -offset.x, dy: -offset.y).insetBy(dx: across, dy: down)
+    }
 }

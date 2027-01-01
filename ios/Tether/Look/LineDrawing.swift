@@ -50,46 +50,42 @@ struct Cord {
 extension Line {
     /// The pieces of the line, and the knots round what they're tied to, on that ground.
     func draw(_ context: GraphicsContext, ground: Color) {
+        guard come > 0 else { return }
+        var context = context
+        context.opacity = come
         for at in links.indices { drawPiece(context, at) }
         for at in links.indices {
             for who in [at, at + 1] { drawKnot(context, link: at, who: who, ground) }
         }
     }
 
-    /// The ring round somebody, or the frame of a moving picture, in both their colours, and a shine while they talk.
-    func drawRing(_ context: GraphicsContext, _ id: String, _ hue: Hue, shine: Double) {
-        guard let place = place(id) else { return }
-        let half = Spot(place.width, place.height) / 2 * place.scale
-        let tilt = Hue.tilt(Spot(place.width, place.height))
-        let colours = GraphicsContext.Shading.linearGradient(
-            hue.both, startPoint: (place.at - tilt).point, endPoint: (place.at + tilt).point
-        )
-        /// That far outside its edge.
-        func edge(_ out: Double) -> Path {
-            let area = CGRect(
-                x: place.at.x - half.x - out, y: place.at.y - half.y - out, width: 2 * (half.x + out), height: 2 * (half.y + out)
-            )
-            return place.round ? Path(ellipseIn: area) : Path(roundedRect: area, cornerRadius: max(Self.corner(place.height) + out, 0))
-        }
-        let shine = place.loud * shine
-        var faint = context
-        if place.loud > 0.01 {
-            faint.opacity = context.opacity * 0.28
-            faint.stroke(edge(shine / 2), with: colours, lineWidth: shine)
-        }
-        let thick = (place.round ? thick : min(thick, 4)) * place.scale
-        guard min(half.x, half.y) * 2 > thick else { return }
-        if place.away {
-            let dots = StrokeStyle(lineWidth: thick * 0.8, lineCap: .round, dash: [0.1, thick * 2.2])
-            faint.opacity = context.opacity * 0.6
-            faint.stroke(edge(-thick / 2), with: colours, style: dots)
-        } else {
-            context.stroke(edge(-thick / 2), with: colours, lineWidth: thick)
-        }
+    /// The ring round somebody, or the frame of a moving picture, in both their colours.
+    func drawRing(_ context: GraphicsContext, _ knot: Knot, _ hue: Hue) {
+        let pose = knot.pose.drawn
+        guard min(pose.place.width, pose.place.height) > pose.ring else { return }
+        context.stroke(edge(pose, -pose.ring / 2), with: colours(pose, hue), lineWidth: pose.ring)
     }
 
-    /// How round the corners of a moving picture are, by how high it is.
-    static func corner(_ high: Double) -> Double { min(high * 0.17, 16) }
+    /// A shine round them while they talk, `most` wide.
+    func drawShine(_ context: GraphicsContext, _ knot: Knot, _ hue: Hue, most: Double) {
+        let loud = loud(knot)
+        guard loud > 0.01 else { return }
+        let pose = knot.pose.drawn
+        var context = context
+        context.opacity = 0.28
+        context.stroke(edge(pose, loud * most / 2), with: colours(pose, hue), lineWidth: loud * most)
+    }
+
+    private func colours(_ pose: Pose, _ hue: Hue) -> GraphicsContext.Shading {
+        let (middle, tilt) = (Spot(pose.place.midX, pose.place.midY), Hue.tilt(Spot(pose.place.width, pose.place.height)))
+        return .linearGradient(hue.both, startPoint: (middle - tilt).point, endPoint: (middle + tilt).point)
+    }
+
+    /// Round somebody, that far outside their edge.
+    private func edge(_ pose: Pose, _ out: Double) -> Path {
+        let area = pose.place.insetBy(dx: -out, dy: -out)
+        return pose.round == 1 ? Path(ellipseIn: area) : Path(roundedRect: area, cornerRadius: max(pose.cut[0] + out, 0))
+    }
 
     /// From the colour of the ring that a piece is tied to where it begins to that where it ends.
     private func colours(_ at: Int) -> Gradient {
@@ -128,7 +124,7 @@ extension Line {
         }
         let away = a.who.away || b.who.away
         var context = context
-        if away { context.opacity = 0.5 }
+        if away { context.opacity *= 0.5 }
         context.stroke(
             path, with: .linearGradient(colours(at), startPoint: from.point, endPoint: to.point),
             style: StrokeStyle(lineWidth: thick, lineCap: .round, lineJoin: .round, dash: away ? [0.1, thick * 2.6] : [])
@@ -141,7 +137,7 @@ extension Line {
         guard !knot.end, !knot.who.away, knot.grown >= 0.75, let hue = knot.who.hue else { return }
         let (from, to) = tips(link)
         let (at, side) = link == who ? (from, knot.seat.out) : (to, knot.seat.into)
-        let off = knot.seat.height == nil ? at - knot.at : side
+        let off = knot.round > 0.5 ? at - knot.at : side
         let angle = atan2(off.y, off.x)
         Cord.of(thick).tie(
             context, at: at - Spot(cos(angle), sin(angle)) * (thick / 2), angle: angle, colour: hue.at(Hue.spot(off)).color, ground: ground,
@@ -152,33 +148,44 @@ extension Line {
 
 /// Lets a line move for as long as something on it does.
 @MainActor
-final class Motion {
+final class Motion: Moves {
     let line: Line
     /// How much everybody sways by themselves, and for how long after somebody looked at them. All the time would be
     /// nice to look at, but would keep the phone busy.
     private let sways: Double
     private let lasts: Double
     private var alone = 0.0
-    private var last: Date?
 
     init(_ line: Line, sways: Double, lasts: Double) { (self.line, self.sways, self.lasts) = (line, sways, lasts) }
 
-    func wake() { (alone, last) = (0, nil) }
+    override func wake(still: Bool = false) {
+        alone = 0
+        super.wake(still: still)
+    }
 
-    /// Somebody still has something to do with it.
-    func stay() { alone = 0 }
+    override func heard() { alone = 0 }
 
-    /// Goes on until then. Whether anything still moves.
-    func step(to now: Date) -> Bool {
-        let passed = last.map { min(max(now.timeIntervalSince($0), 0), 0.1) } ?? 1 / 60
-        last = now
+    override func move(_ passed: Double) -> Bool {
         alone += passed
         // The last seconds of it, less and less.
         let left = min(max((lasts - alone) / 5, 0), 1)
-        // In small steps, also where the screen is slower.
-        let steps = max(Int((passed / 0.02).rounded(.up)), 1)
-        var busy = false
-        for _ in 0..<steps { busy = line.step(passed / Double(steps), sway: sways * left * left * (3 - 2 * left)) }
-        return busy
+        return line.step(passed, sway: sways * left * left * (3 - 2 * left))
+    }
+}
+
+/// Moves something on with each picture there is, for as long as it has to move, and may.
+struct Clock: View {
+    let moves: [Moves]
+    var waits = false
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: waits || !moves.contains(where: \.awake))) { time in
+            Color.clear.onChange(of: time.date, initial: true) { _, now in
+                // Not in the moment in which the system begins to turn the display: it would move the videos that far twice.
+                if UIView.inheritedAnimationDuration == 0 { for one in moves { one.step(to: now) } }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

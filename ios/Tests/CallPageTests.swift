@@ -1,0 +1,588 @@
+import LiveKit
+import SwiftUI
+import XCTest
+
+@testable import Tether
+
+/// A call's page: everybody, and what's shared, goes on from where it was when they're shown in another way.
+@MainActor
+final class CallPageTests: XCTestCase {
+    private let display = Spot(400, 800)
+    private let hue = Hue(3)
+    /// A shared screen over the line, and by itself on the whole display.
+    private let over = CGRect(x: 8, y: 300, width: 384, height: 216)
+    private let whole = CGRect(x: 0, y: 294, width: 400, height: 212)
+
+    private func pane(_ kind: PaneKind, _ x: Double, _ y: Double, _ width: Double, _ height: Double) -> CallPane {
+        CallPane(kind: kind, x: x, y: y, width: width, height: height)
+    }
+
+    /// Bob, you, and what Bob shares.
+    private func showPictures(_ page: CallPage, from: [String: Pose] = [:], still: Bool = true) {
+        page.pictures.stage.set(
+            size: display, who: [("bob", hue), (CallMate.yours, hue), (CallPage.shared, hue)],
+            places: CallPanes(
+                people: [pane(.filling, 0, 260, 400, 260), pane(.small, 300, 540, 90, 135)], screen: pane(.filling, 0, 40, 400, 212), pieces: [],
+                knots: [], strung: [], beyond: nil
+            ),
+            still: still, from: from
+        )
+    }
+
+    private func showLine(_ page: CallPage, _ line: Line, from: [String: Pose] = [:], calm: Bool = true) {
+        line.set(
+            sides: 0...400,
+            people: [("bob", 100.0), (CallMate.yours, 300)].map { (Line.Tied(id: $0), Line.Seat(at: Spot($1, 600), width: 50)) }, calm: calm,
+            from: from
+        )
+    }
+
+    // MARK: From one way to another
+
+    /// Whoever is shown in another way goes on from where they were, and so does a shared screen.
+    func testASharedScreenGoesAlongWithEverybody() {
+        let page = CallPage()
+        XCTAssert(page.over(.pictures).isEmpty, "the page wasn't there")
+        showPictures(page)
+        let from = page.over(.strip)
+        XCTAssertEqual(Set(from.keys), ["bob", CallMate.yours, CallPage.shared])
+        XCTAssertEqual(from[CallPage.shared]?.place, CGRect(x: 0, y: 40, width: 400, height: 212))
+        showLine(page, page.strip.line, from: from, calm: false)
+        page.screen.belongs(over, corner: 14, still: false)
+        XCTAssertEqual(page.pose("bob")!.now.place, CGRect(x: 0, y: 260, width: 400, height: 260), "nobody is there yet")
+        XCTAssertEqual(page.pose(CallPage.shared)!.now.place.minY, 40)
+        XCTAssert(page.over(.strip).isEmpty, "nothing is new")
+        XCTAssertEqual(page.screen.pose.place.minY, 40, "nor does it begin again")
+        XCTAssert(page.pictures.stage.panes.isEmpty == false, "only when they're shown there again they begin anew")
+
+        // And back, from wherever it is by then.
+        page.screen.belongs(over, corner: 14, still: true)
+        let back = page.over(.pictures)
+        XCTAssertEqual(back[CallPage.shared]?.place, over)
+        XCTAssert(page.pictures.stage.panes.isEmpty)
+        showPictures(page, from: back, still: false)
+        XCTAssertEqual(page.pose(CallPage.shared)!.now.place, over)
+        XCTAssertEqual(page.pose(CallPage.shared)!.home.place, CGRect(x: 0, y: 40, width: 400, height: 212))
+    }
+
+    /// There it's alone: nobody else has a place they could go on from.
+    func testASharedScreenGoesOntoTheWholeDisplayAndBack() {
+        let page = CallPage()
+        _ = page.over(.pictures)
+        showPictures(page)
+        let among = CGRect(x: 0, y: 40, width: 400, height: 212)
+        XCTAssertEqual(page.over(.full)[CallPage.shared]?.place, among)
+        page.screen.belongs(whole, corner: 0, still: false)
+        XCTAssertEqual(page.pose(CallPage.shared)!.now.place, among, "it isn't there yet")
+        // Everybody else stays where they were, and can't be seen.
+        XCTAssertEqual(page.pose("bob")!.now.place, CGRect(x: 0, y: 260, width: 400, height: 260))
+        XCTAssertFalse(page.pose("bob")!.seen)
+        XCTAssertNil(page.people)
+        page.screen.belongs(whole, corner: 0, still: true)
+        let back = page.over(.pictures)
+        XCTAssertEqual(Array(back.keys), [CallPage.shared])
+        XCTAssertEqual(back[CallPage.shared]?.place, whole)
+        showPictures(page, from: back, still: false)
+        XCTAssert(page.pose("bob")!.seen)
+        XCTAssertEqual(page.pose("bob")!.now.there, 0, "they come again, where they belong")
+        XCTAssertEqual(page.pose("bob")!.now.place, CGRect(x: 0, y: 260, width: 400, height: 260))
+    }
+
+    /// By itself in both, it only goes somewhere else from now on, as fast as it just was.
+    func testFromTheLineToTheWholeDisplayItJustGoesOn() {
+        let page = CallPage()
+        _ = page.over(.strip)
+        showLine(page, page.strip.line)
+        page.screen.belongs(over, corner: 14, still: false, atOnce: true)
+        _ = page.over(.full)
+        page.screen.belongs(whole.offsetBy(dx: 0, dy: -200), corner: 0, still: false)
+        XCTAssertEqual(page.screen.pose.place, over)
+        for _ in 0..<6 { _ = page.screen.move(1 / 60) }
+        let there = page.screen.pose.place.minY
+        XCTAssertLessThan(there, 290)
+        XCTAssertEqual(page.screen.beside, 1, "what was under it goes along, and fades")
+        // Back again at once: it turns round, and doesn't stop first.
+        XCTAssertEqual(page.over(.strip)[CallPage.shared]?.place.minY, there)
+        page.screen.belongs(over, corner: 14, still: false)
+        XCTAssertEqual(page.screen.pose.place.minY, there)
+        XCTAssertEqual(page.screen.beside, 0, "what's under it waits until it's there")
+        _ = page.screen.move(1 / 60)
+        XCTAssertLessThan(page.screen.pose.place.minY, there - 1)
+    }
+
+    /// It goes back from where it's seen, in whichever way.
+    func testLookedAtFromCloseUpItGoesBackFromThere() {
+        for next in [CallWay.pictures, .strip] {
+            let page = CallPage()
+            _ = page.over(.strip)
+            _ = page.over(.full)
+            page.screen.belongs(whole, corner: 0, still: true)
+            page.zoom(CallPage.shared) { $0.to(2, at: .zero, picture: whole, box: CGSize(width: 400, height: 800), pan: Spot(-60, 0)) }
+            let seen = whole.insetBy(dx: -200, dy: -106).offsetBy(dx: -60, dy: 0)
+            XCTAssertEqual(page.over(next)[CallPage.shared]?.place, seen)
+            XCTAssertFalse(page.zoom(of: CallPage.shared).zoomed, "it's that large by itself now")
+            if next == .pictures { continue }
+            page.screen.belongs(over, corner: 14, still: false)
+            XCTAssertEqual(page.screen.pose.place, seen)
+        }
+    }
+
+    func testAPageThatWasClosedBeginsAnew() {
+        let page = CallPage()
+        _ = page.over(.pictures)
+        showPictures(page)
+        _ = page.over(.strip)
+        page.gone()
+        XCTAssertNil(page.way)
+        XCTAssertNil(page.pose("bob"))
+        XCTAssert(page.over(.strip).isEmpty)
+        page.screen.belongs(over, corner: 14, still: false)
+        XCTAssertEqual(page.screen.pose.place, over)
+    }
+
+    /// Turned, everybody is as far from the middle of the display as before, in whichever way they're shown, or were the last
+    /// time.
+    func testTurnedEverybodyIsAsFarFromTheMiddle() {
+        let (upright, across) = (CGSize(width: 400, height: 800), CGSize(width: 800, height: 400))
+        let page = CallPage()
+        func off(_ id: String, _ size: CGSize) -> Spot {
+            let place = page.pose(id)!.now.place
+            return Spot(place.midX - size.width / 2, place.midY - size.height / 2)
+        }
+        func assertStays(_ ids: [String], line: UInt = #line) {
+            for (one, other) in [(upright, across), (across, upright)] {
+                let before = ids.map { off($0, one) }
+                page.lies(on: other, turns: false)
+                XCTAssertEqual(ids.map { off($0, other) }, before, line: line)
+                XCTAssertEqual(page.display.seen, other)
+            }
+        }
+        page.lies(on: upright, turns: false)
+        _ = page.over(.pictures)
+        showPictures(page)
+        assertStays(["bob", CallMate.yours, CallPage.shared])
+        _ = page.over(.strip)
+        showLine(page, page.strip.line)
+        page.screen.belongs(over, corner: 14, still: true)
+        assertStays(["bob", CallMate.yours, CallPage.shared])
+        _ = page.over(.full)
+        assertStays(["bob", CallMate.yours, CallPage.shared])
+        _ = page.over(.line)
+        showLine(page, page.line.line)
+        assertStays(["bob", CallMate.yours])
+        // It's said again with everything that's new.
+        let places = page.display.places
+        page.lies(on: upright, turns: false)
+        XCTAssertEqual(page.display.places, places)
+    }
+
+    /// A page that was laid out for another size is moved so that it's in the middle.
+    func testAPageIsInTheMiddle() {
+        let display = Display()
+        display.set(CGSize(width: 400, height: 800), turns: false)
+        XCTAssertEqual(display.off(CGSize(width: 400, height: 800)), .zero)
+        display.set(CGSize(width: 800, height: 400), turns: false)
+        XCTAssertEqual(display.off(CGSize(width: 800, height: 400)), .zero)
+        XCTAssertEqual(display.off(CGSize(width: 400, height: 800)), Spot(200, -200))
+        XCTAssertEqual(display.edge, .zero)
+        XCTAssertFalse(display.move(1 / 60), "it's that large already")
+    }
+
+    /// On its side a phone has no room for the line under a shared screen. Upright again, they're there again.
+    func testWithoutRoomForThemNobodyIsOnTheLine() {
+        let page = CallPage()
+        _ = page.over(.strip)
+        showLine(page, page.strip.line)
+        XCTAssert(page.pose("bob")!.seen)
+        page.rest()
+        XCTAssertEqual(page.pose("bob")?.seen, false)
+        XCTAssertEqual(page.pose("bob")?.now.place, CGRect(x: 75, y: 575, width: 50, height: 50), "they fade where they were")
+        showLine(page, page.strip.line)
+        XCTAssert(page.pose("bob")!.seen)
+    }
+
+    /// Small ones are over large ones, and you're over everybody. On the line whoever comes from a large picture is under
+    /// the others until they're there.
+    func testWhoIsInFront() {
+        let page = CallPage()
+        _ = page.over(.pictures)
+        showPictures(page)
+        XCTAssertLessThan(page.depth("bob"), page.depth(CallMate.yours))
+        XCTAssertEqual(page.depth(CallPage.shared), page.depth("bob"))
+        showLine(page, page.strip.line, from: page.over(.strip))
+        XCTAssertLessThan(page.depth("bob"), page.depth(CallMate.yours))
+        XCTAssertLessThan(page.depth(CallPage.shared), page.depth("bob"))
+    }
+
+    /// It rings: that pulls at whoever it's about, in whichever way they're shown.
+    func testRingingPullsAtThem() {
+        let page = CallPage()
+        page.pull(at: "bob")
+        _ = page.over(.line)
+        showLine(page, page.line.line, calm: false)
+        page.line.line.settle()
+        page.pull(at: "bob")
+        XCTAssert(page.line.awake)
+        _ = page.line.move(1 / 60)
+        XCTAssertGreaterThan(page.pose("bob")!.now.place.midY, 600)
+        _ = page.over(.pictures)
+        showPictures(page)
+        page.pull(at: "bob")
+        XCTAssert(page.pictures.awake)
+        _ = page.pictures.move(0.06)
+        XCTAssertGreaterThan(page.pose("bob")!.now.place.minY, 262)
+    }
+
+    /// Only one of them is looked at from close up.
+    func testOnlyOneIsLookedAtFromCloseUp() {
+        let page = CallPage()
+        func twice(_ id: String) {
+            page.zoom(id) { $0.twice(at: .zero, picture: CGRect(x: 0, y: 0, width: 400, height: 800), box: CGSize(width: 400, height: 800)) }
+        }
+        twice("bob")
+        let bobs = page.zoom(of: "bob")
+        XCTAssertEqual(bobs.scale, Zoom.usual)
+        XCTAssertFalse(page.zoom(of: "kim").zoomed)
+        let all = CGRect(x: 0, y: 0, width: 400, height: 800)
+        page.zoom(.init(id: "bob", picture: all, box: all), still: false)
+        XCTAssertEqual(page.zoom(of: "bob"), bobs, "it's still about them")
+        twice("kim")
+        XCTAssert(page.zoom(of: "kim").zoomed && !page.zoom(of: "bob").zoomed)
+        page.zoom(nil, still: false)
+        XCTAssertFalse(page.zoom(of: "kim").zoomed)
+    }
+
+    /// Somebody comes while somebody else is looked at from close up: that picture gets smaller from where it's seen.
+    func testWhoeverIsLookedAtFromCloseUpGoesOnFromThere() {
+        for still in [false, true] {
+            let page = CallPage()
+            _ = page.over(.pictures)
+            showPictures(page)
+            let place = CGRect(x: 0, y: 260, width: 400, height: 260)
+            page.zoom("bob") { $0.to(2, at: Spot(30, 20), picture: CGRect(x: 0, y: 0, width: 400, height: 260), box: CGSize(width: 400, height: 260)) }
+            let seen = page.zoom(of: "bob").of(place)
+            XCTAssertEqual(seen.width, 800)
+            page.zoom(.init(id: "kim", picture: place, box: place), still: still)
+            XCTAssertFalse(page.zoom(of: "bob").zoomed)
+            XCTAssertEqual(page.pose("bob")!.now.place, still ? place : seen)
+            XCTAssertEqual(page.pose("bob")!.home.place, place, "that's where they belong all the same")
+        }
+    }
+
+    /// Turned, the picture still fills the display from edge to edge, and it goes there from where it was seen.
+    func testTurnedItIsStillLookedAtFromCloseUp() {
+        for on in [CGSize(width: 800, height: 400), CGSize(width: 400, height: 800)] {
+            let before = CGSize(width: on.height, height: on.width)
+            func home(_ size: CGSize) -> CGRect { fitting(9 / 16, CGRect(origin: .zero, size: size)) }
+            func near(_ size: CGSize) -> CallPage.Near { .init(id: CallPage.shared, picture: home(size), box: CGRect(origin: .zero, size: size)) }
+            let page = CallPage()
+            page.lies(on: before, turns: false)
+            _ = page.over(.full)
+            page.screen.belongs(home(before), corner: 0, still: true)
+            // Up to a corner.
+            page.zoom(CallPage.shared) { $0.to(3, at: .zero, picture: home(before), box: before, pan: Spot(-5000, -5000)) }
+            let seen = page.zoom(of: CallPage.shared).of(page.screen.pose.place)
+            XCTAssertEqual(seen.maxX, before.width, accuracy: 0.01)
+            page.lies(on: on, turns: false)
+            page.zoom(near(on), still: false)
+            page.screen.belongs(home(on), corner: 0, still: false)
+            let zoom = page.zoom(of: CallPage.shared)
+            XCTAssertEqual(zoom.scale, 3)
+            let way = Spot(on.width - before.width, on.height - before.height) / 2
+            let now = zoom.of(page.screen.pose.place)
+            XCTAssertEqual(now.minX, seen.minX + way.x, accuracy: 0.01, "nobody sees that")
+            XCTAssertEqual(now.minY, seen.minY + way.y, accuracy: 0.01)
+            XCTAssertEqual(now.width, seen.width, accuracy: 0.01)
+            XCTAssertEqual(now.height, seen.height, accuracy: 0.01)
+            let goal = zoom.of(page.screen.home.place)
+            XCTAssertLessThanOrEqual(goal.minX, 0.01, "nothing is to be seen beside it")
+            XCTAssertGreaterThanOrEqual(goal.maxX, on.width - 0.01)
+            // Upright it isn't as high as the display.
+            XCTAssertEqual(goal.midY, on.height / 2, accuracy: 0.01)
+        }
+    }
+
+    // MARK: Where everybody is
+
+    private func person(_ name: String) -> Person {
+        Person(userId: "id-\(name)", username: name, verified: false, keyChanged: false, contact: true, blocked: false)
+    }
+
+    private func conversation(_ names: String...) -> Conversation {
+        Conversation(
+            id: "chat", kind: names.count > 1 ? .group : .dm, title: names.count > 1 ? "friends" : names[0], state: .active,
+            members: names.map(person), unread: 0, markedUnread: false, lastActivity: 0, lastMessage: nil, lastSender: nil, lastUnsent: false,
+            warning: nil, pinned: false, muted: false, mutedUntil: nil, mentioned: false, ongoingCall: nil
+        )
+    }
+
+    private static let model = AppModel()
+
+    private func everybody(_ call: Call, full: Bool = false, quiet: Bool = false) -> Everybody {
+        Everybody(
+            call: call, mates: CallMate.all(in: call, Self.model, mine: Hue(4)), screen: call.tiles.first(where: \.screen), full: full,
+            around: .init(clear: EdgeInsets(top: 47, leading: 0, bottom: 34, trailing: 0), head: 107, notes: 20, foot: 121), quiet: quiet,
+            onTap: { _ in }, onFull: { _ in }, onTurn: {}
+        )
+    }
+
+    /// What's shared is over the line, with words in between, and nothing of it is under the head or the buttons.
+    func testAScreenIsOverEverybodyOnTheLine() {
+        let size = CGSize(width: 390, height: 844)
+        let now = Everybody.Now(everybody(.pretended("share ---", conversation("bob", "kim"), video: false)), size)
+        XCTAssertEqual(now.way, .strip)
+        let home = now.home!
+        XCTAssertEqual(home.midX, 195, accuracy: 0.01)
+        XCTAssertEqual(home.width, 374, accuracy: 0.01, "it has all of the width")
+        XCTAssertGreaterThanOrEqual(home.minY, 127)
+        XCTAssertEqual(now.seats.count, 3)
+        XCTAssertLessThanOrEqual(home.maxY + Everybody.Now.row, now.room.minY + 0.01)
+        XCTAssertEqual(now.room.maxY, 844 - 121, accuracy: 0.01)
+        for seat in now.seats { XCTAssert(now.room.contains(seat.at.point), "\(seat)") }
+        XCTAssertEqual(now.sharer, 0)
+        XCTAssertEqual(now.near?.id, CallPage.shared)
+    }
+
+    func testByItselfItIsInTheMiddleOfTheDisplay() {
+        let now = Everybody.Now(everybody(.pretended("share --", conversation("bob"), video: false), full: true), CGSize(width: 390, height: 844))
+        XCTAssertEqual(now.way, .full)
+        XCTAssertEqual(now.home!.width, 390, accuracy: 0.01)
+        XCTAssertEqual(now.home!.midY, 422, accuracy: 0.01)
+        XCTAssert(now.seats.isEmpty && now.places == nil)
+    }
+
+    /// Everybody is between the head and the buttons.
+    func testTheLineIsBetweenTheHeadAndTheButtons() {
+        let now = Everybody.Now(everybody(.pretended("talk --", conversation("bob"), video: false)), CGSize(width: 390, height: 844))
+        XCTAssertEqual(now.way, .line)
+        XCTAssertEqual(now.room, CGRect(x: 0, y: 127, width: 390, height: 844 - 121 - 127))
+        XCTAssertEqual(now.seats.count, 2)
+        for seat in now.seats { XCTAssert(now.room.contains(seat.at.point)) }
+        XCTAssertNil(now.home)
+        XCTAssertNil(now.near)
+    }
+
+    /// You see yourself, and whom you're calling in a small picture over it; and then them, with you in the corner.
+    func testWhileItRingsYouSeeYourself() {
+        let call = Call.pretended("ring u", conversation("bob"), video: true)
+        let size = CGSize(width: 390, height: 844)
+        let now = Everybody.Now(everybody(call), size)
+        XCTAssertEqual(now.way, .pictures)
+        XCTAssert(now.waits)
+        XCTAssertEqual(now.seen.map(\.id), [CallMate.yours])
+        XCTAssertEqual(now.called?.name, "bob")
+        XCTAssertEqual(now.calledAt.midX, 195, accuracy: 0.01)
+        XCTAssertEqual(now.near?.id, CallMate.yours)
+        call.pretend("talk uu", [person("bob")])
+        let later = Everybody.Now(everybody(call), size)
+        XCTAssertFalse(later.waits)
+        XCTAssertNil(later.called)
+        XCTAssertEqual(later.seen.map(\.name), ["bob", "You"])
+        XCTAssertEqual(later.near?.id, "id-bob")
+        XCTAssertFalse(later.choice, "there's only them")
+    }
+
+    // MARK: On the display
+
+    /// Somebody else comes, and there's more than one to look at.
+    func testNobodyIsLookedAtFromCloseUpOnceSomebodyComes() async throws {
+        let call = Call.pretended("talk u-", conversation("bob"), video: false)
+        let window = try window(call, Shown())
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .seconds(0.3))
+        call.page.zoom("id-bob") { $0.to(2, at: .zero, picture: window.bounds, box: window.bounds.size) }
+        call.pretend("talk w-", [person("bob")])
+        try await Task.sleep(for: .seconds(0.2))
+        XCTAssert(call.page.zoom(of: "id-bob").zoomed, "it's still only them")
+        call.pretend("talk uu-", [person("bob"), person("kim")])
+        try await Task.sleep(for: .seconds(0.2))
+        XCTAssertEqual(call.page.pictures.stage.panes.map(\.id), ["id-bob", "id-kim", CallMate.yours])
+        XCTAssertFalse(call.page.zoom(of: "id-bob").zoomed)
+    }
+
+    /// Looks at each picture on the display.
+    private final class Ticks: NSObject {
+        let look: () -> Void
+        init(_ look: @escaping () -> Void) { self.look = look }
+        @objc func tick() { look() }
+    }
+
+    @MainActor @Observable
+    fileprivate final class Shown {
+        var full = false
+    }
+
+    private struct Page: View {
+        let shown: Shown
+        let everybody: (Bool) -> Everybody
+        var body: some View { everybody(shown.full) }
+    }
+
+    private func window(_ call: Call, _ shown: Shown) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: Page(shown: shown) { self.everybody(call, full: $0) }.ignoresSafeArea().environment(Self.model).environment(\.still, false)
+        )
+        window.makeKeyAndVisible()
+        return window
+    }
+
+    /// Where every video is seen just now.
+    private func videos(_ window: UIWindow) -> [ObjectIdentifier: CGRect] {
+        var places: [ObjectIdentifier: CGRect] = [:]
+        func look(_ view: UIView) {
+            if view is VideoView, let layer = view.layer.presentation(), let display = window.layer.presentation() {
+                places[ObjectIdentifier(view)] = layer.convert(layer.bounds, to: display)
+            }
+            view.subviews.forEach(look)
+        }
+        look(window)
+        return places
+    }
+
+    /// Whichever way they're shown, it's the same view all along, and it's never far from where it was in the last picture:
+    /// a new one of LiveKit's views has nothing to show at first.
+    func testNobodyJumpsOnTheDisplay() async throws {
+        let call = Call.pretended("Share --", conversation("bob"), video: false)
+        let shown = Shown()
+        let window = try window(call, shown)
+        defer { window.isHidden = true }
+
+        var films: [ObjectIdentifier: [CGRect]] = [:]
+        let ticks = Ticks { for (view, place) in self.videos(window) { films[view, default: []].append(place) } }
+        let link = CADisplayLink(target: ticks, selector: #selector(Ticks.tick))
+        link.add(to: .main, forMode: .common)
+        defer { link.invalidate() }
+
+        func places(_ seconds: Double) async throws -> [CGRect] {
+            films = [:]
+            try await Task.sleep(for: .seconds(seconds))
+            XCTAssertEqual(films.count, 1, "the shared screen has one view")
+            return films.values.first ?? []
+        }
+        func assertGlides(_ places: [CGRect], _ what: String, line: UInt = #line) {
+            guard let first = places.first, let last = places.last else { return XCTFail("nothing's there", line: line) }
+            func far(_ a: CGRect, _ b: CGRect) -> Double { max(abs(a.midX - b.midX), abs(a.midY - b.midY), abs(a.width - b.width)) }
+            XCTAssertGreaterThan(far(first, last), 15, "\(what): it's elsewhere now, \(first) \(last)", line: line)
+            let most = zip(places, places.dropFirst()).map(far).max() ?? 0
+            XCTAssertLessThan(most, far(first, last) * 0.45, "\(what): \(places.map { Int($0.midY) })", line: line)
+        }
+        let view = { films.keys.first }
+        _ = try await places(0.6)
+        let first = view()
+        XCTAssertNotNil(first)
+        shown.full = true
+        assertGlides(try await places(1), "onto the whole display")
+        XCTAssertEqual(view(), first)
+        shown.full = false
+        assertGlides(try await places(1), "over the line again")
+        call.pretend("Share u-", [person("bob")])
+        assertGlides(try await places(1), "among the pictures")
+        XCTAssertEqual(view(), first)
+        shown.full = true
+        assertGlides(try await places(1), "from there onto the whole display")
+        shown.full = false
+        assertGlides(try await places(0.1) + places(0.9), "and back")
+        XCTAssertEqual(view(), first)
+    }
+
+    // MARK: For a screen reader
+
+    /// What one finds there, from one to the next.
+    private func found(_ thing: NSObject) -> [String] {
+        if thing.accessibilityElementsHidden || (thing as? UIView).map({ $0.isHidden || $0.alpha < 0.01 }) == true { return [] }
+        if thing.isAccessibilityElement { return [thing.accessibilityLabel ?? "?"] }
+        let count = thing.accessibilityElementCount()
+        let inside = thing.accessibilityElements ?? (count == NSNotFound ? [] : (0..<count).compactMap { thing.accessibilityElement(at: $0) })
+        return (inside.isEmpty ? (thing as? UIView)?.subviews ?? [] : inside).compactMap { $0 as? NSObject }.flatMap(found)
+    }
+
+    /// Everybody is read out once, and only if there's something to see of them.
+    func testWhatAScreenReaderFinds() async throws {
+        // An app has nothing to tell until somebody wants to know.
+        let library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW)
+        let asked = unsafeBitCast(try XCTUnwrap(dlsym(library, "_AXSAutomationEnabled")), to: (@convention(c) () -> Int32).self)
+        let ask = unsafeBitCast(try XCTUnwrap(dlsym(library, "_AXSSetAutomationEnabled")), to: (@convention(c) (Int32) -> Void).self)
+        let before = asked()
+        ask(1)
+        defer { ask(before) }
+        let call = Call.pretended("Share ---", conversation("bob", "kim"), video: false)
+        let shown = Shown()
+        let window = try window(call, shown)
+        defer { window.isHidden = true }
+        func assertFinds(_ names: [String], line: UInt = #line) async throws {
+            try await Task.sleep(for: .seconds(0.6))
+            XCTAssertEqual(found(window).sorted(), names.sorted(), line: line)
+        }
+        let beside = ["Full Screen", "Stream Volume for bob"]
+        try await assertFinds(["bob", "kim", "You", "bob's screen", "bob is sharing"] + beside)
+        shown.full = true
+        try await assertFinds(["bob's screen"])
+        shown.full = false
+        try await assertFinds(["bob", "kim", "You", "bob's screen", "bob is sharing"] + beside)
+        call.pretend("Share u--", [person("bob"), person("kim")])
+        try await assertFinds(["bob", "kim", "You", "bob's screen"] + beside)
+        call.pretend("talk uu-", [person("bob"), person("kim")])
+        try await assertFinds(["bob", "kim", "You"])
+    }
+
+    // MARK: Turned
+
+    /// When the display is turned, the system moves the videos by itself as well, and everything is laid out from another
+    /// corner at once. But they only go where the page lets them, and don't jump.
+    func testNobodyJumpsWhenTheDisplayTurns() async throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "an app can't turn an iPad's windows")
+        let call = Call.pretended("Share --", conversation("bob"), video: false)
+        let shown = Shown()
+        let window = try window(call, shown)
+        defer { window.isHidden = true }
+        let (page, upright) = (call.page, window.frame.size)
+        var (pictures, far, edge, offs, last) = (0, 0.0, Spot.zero, [Spot](), [CGRect]())
+        func look() {
+            let off = page.display.off(page.display.size)
+            let place = page.screen.pose.place.offsetBy(dx: off.x, dy: off.y)
+            // It may have been told where to go next, but isn't there yet.
+            let told = [place] + last.suffix(1)
+            guard let seen = self.videos(window).values.first else { return }
+            func past(_ what: KeyPath<CGRect, CGFloat>) -> Double {
+                let places = told.map { $0[keyPath: what] }
+                return max(places.min()! - seen[keyPath: what], seen[keyPath: what] - places.max()!)
+            }
+            far = max(far, past(\.midX), past(\.midY), past(\.width))
+            last = [place]
+            edge = pointwiseMax(edge, page.display.edge)
+            pictures += 1
+            offs.append(Spot(page.screen.pose.place.midX - page.display.size.width / 2, page.screen.pose.place.midY - page.display.size.height / 2))
+        }
+        let ticks = Ticks(look)
+        let link = CADisplayLink(target: ticks, selector: #selector(Ticks.tick))
+        link.add(to: .main, forMode: .common)
+        defer { link.invalidate() }
+        try await Task.sleep(for: .seconds(0.6))
+        let scene = try XCTUnwrap(window.windowScene)
+        for (full, on) in [(false, UIInterfaceOrientationMask.landscapeRight), (false, .portrait), (true, .landscapeRight), (false, .portrait)] {
+            let size = on == .portrait ? upright : CGSize(width: upright.height, height: upright.width)
+            (pictures, far, edge, offs) = (0, 0, .zero, [])
+            shown.full = full
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: on)) { XCTFail("\($0)") }
+            var turned = false
+            for _ in 0..<300 where page.display.size != size || page.display.seen != size {
+                turned = turned || page.display.size == size
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssert(turned, "it gets there little by little")
+            try await Task.sleep(for: .seconds(0.5))
+            XCTAssertEqual(page.display.seen, size)
+            XCTAssertGreaterThan(pictures, 10)
+            XCTAssertLessThan(far, 4, "only as far as it's told")
+            // The line is drawn up to where the display still goes meanwhile, not only on the page.
+            let more = Spot(upright.width - upright.height, upright.height - upright.width) / 2
+            XCTAssertLessThan((edge - pointwiseMax(on == .portrait ? -more : more, .zero)).long, 5, "it may have begun")
+            XCTAssertEqual(page.display.edge, .zero)
+            // From one picture to the next, seen from the middle.
+            let most = zip(offs, offs.dropFirst()).map { ($1 - $0).long }.max() ?? 0
+            XCTAssertLessThan(most, 60, "\(offs)")
+        }
+    }
+}
