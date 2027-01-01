@@ -34,6 +34,16 @@ final class CallPage {
     private(set) var zoomed: String?
     private var near = Zoom()
 
+    /// What a camera saw last, now that it has gone off, and how large that was laid out.
+    struct Last {
+        let tile: Tile
+        let shape: Double
+        let home: CGSize
+    }
+
+    /// By whose it was: it fades away over their face.
+    var lasts: [String: Last] = [:]
+
     /// How they're shown now. None: the page isn't there.
     @ObservationIgnored private(set) var way: CallWay?
     /// Where everybody was when they were shown in another way the last time.
@@ -86,7 +96,7 @@ final class CallPage {
     /// The page is closed.
     func gone() {
         way = nil
-        last = [:]
+        (last, lasts) = ([:], [:])
         (zoomed, near) = (nil, Zoom())
         screen.comes(from: nil)
     }

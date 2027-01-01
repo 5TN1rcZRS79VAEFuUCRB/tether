@@ -196,6 +196,12 @@ struct Everybody: View {
         }
 
         func mate(_ id: String) -> CallMate? { mates.first { $0.id == id } }
+
+        /// What there's to see of what their camera sees, and how high that is for its width.
+        @MainActor func film(of id: String) -> (Tile, Double)? {
+            guard let mate = mate(id), let tile = mate.tile, tile.shows, let shape = shapes[mate.eye] else { return nil }
+            return (tile, shape)
+        }
     }
 
     /// While the system begins to turn the display, it would also move the videos by itself, from where they were to where
@@ -216,6 +222,11 @@ struct Everybody: View {
         // How high the head and the buttons are is only known once they've been there.
         let new = Date.now.timeIntervalSince(kept.since) < 0.15
         page.lies(on: now.size, turns: turns && !now.still)
+        for id in page.lasts.keys where now.film(of: id) != nil || now.mate(id) == nil { page.lasts[id] = nil }
+        for mate in now.mates where now.film(of: mate.id) == nil && !now.still {
+            guard let (tile, shape) = shown?.film(of: mate.id), let home = page.pose(mate.id)?.home.place.size else { continue }
+            page.lasts[mate.id] = .init(tile: tile, shape: shape, home: home)
+        }
         let from = page.over(now.way)
         page.zoom(now.near, still: now.still)
         switch now.way {
@@ -255,7 +266,7 @@ struct Everybody: View {
     @ViewBuilder
     private func everything(_ shown: Now) -> some View {
         ForEach(shown.mates) { mate in
-            Somebody(page: page, way: shown.way, mate: mate, shape: shown.shapes[mate.eye], read: read(mate, shown))
+            Somebody(page: page, way: shown.way, mate: mate, shape: shown.shapes[mate.eye], last: page.lasts[mate.id], read: read(mate, shown))
                 .modifier(Centred(display: page.display))
                 .allowsHitTesting(false)
                 .zIndex(page.depth(mate.id))
@@ -659,6 +670,7 @@ private struct Somebody: View {
     let mate: CallMate
     /// How high what their camera sees is for its width. None: there's nothing to see of it.
     let shape: Double?
+    let last: CallPage.Last?
     let read: Read
     @State private var begun: Begun
     /// You know who you are, and mostly your camera is there in a moment.
@@ -667,8 +679,8 @@ private struct Somebody: View {
     @State private var gone = false
     @Environment(\.displayScale) private var scale
 
-    init(page: CallPage, way: CallWay, mate: CallMate, shape: Double?, read: Read) {
-        (self.page, self.way, self.mate, self.shape, self.read) = (page, way, mate, shape, read)
+    init(page: CallPage, way: CallWay, mate: CallMate, shape: Double?, last: CallPage.Last?, read: Read) {
+        (self.page, self.way, self.mate, self.shape, self.last, self.read) = (page, way, mate, shape, last, read)
         // There may be a picture from when it was last on the display.
         let begun = mate.tile?.hasPicture == true
         _begun = State(initialValue: Begun(begun ? mate.tile?.film : nil))
@@ -684,7 +696,7 @@ private struct Somebody: View {
             ZStack {
                 mate.hue.low
                 if pose.round > 0 { Color.ground.opacity(pose.round) }
-                film(pose.place.size, home.place.size, seen)
+                film(pose.place.size, home.place.size, seen).zIndex(last == nil ? 0 : 1)
                 face(pose.face, home.face)
             }
             .modifier(Placed(
@@ -695,20 +707,22 @@ private struct Somebody: View {
                 if seen { gone = false } else if (try? await Task.sleep(for: .seconds(0.5))) != nil { gone = true }
             }
             .task { if soon, (try? await Task.sleep(for: .seconds(1.5))) != nil { soon = false } }
+            .task(id: last?.tile.film) { if last != nil, (try? await Task.sleep(for: .seconds(0.3))) != nil { page.lasts[mate.id] = nil } }
         }
     }
 
     /// There from the moment on that the camera is on, so that there's something to see as soon as there's room for it.
     @ViewBuilder
     private func film(_ now: CGSize, _ home: CGSize, _ seen: Bool) -> some View {
-        if let tile = mate.tile, tile.shows, !gone {
-            let zoom = page.zoom(of: mate.id)
-            Covering(shape: shape ?? Eyes.upright, now: now, home: home) { size in
+        if let tile = last?.tile ?? mate.tile, tile.shows, !gone {
+            let (zoom, shape) = (page.zoom(of: mate.id), last?.shape ?? shape)
+            Covering(shape: shape ?? Eyes.upright, now: now, home: last?.home ?? home) { size in
                 Moving(tile: tile, size: size, enlarged: zoom.scale, told: seen && shape != nil, begun: begun).equatable()
             }
             .scaleEffect(zoom.scale)
             .offset(x: zoom.offset.x, y: zoom.offset.y)
             .opacity(shape == nil ? 0 : 1)
+            .animation(.easeOut(duration: 0.2)) { $0.opacity(last == nil ? 1 : 0) }
             // Another camera, or the same one after it was off: from the beginning.
             .id(tile.film)
         }

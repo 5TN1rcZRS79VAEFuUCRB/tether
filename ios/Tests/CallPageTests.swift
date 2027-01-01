@@ -418,11 +418,11 @@ final class CallPageTests: XCTestCase {
         var body: some View { everybody(shown.full) }
     }
 
-    private func window(_ call: Call, _ shown: Shown) throws -> UIWindow {
+    private func window(_ call: Call, _ shown: Shown, still: Bool = false) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(
-            rootView: Page(shown: shown) { self.everybody(call, full: $0) }.ignoresSafeArea().environment(Self.model).environment(\.still, false)
+            rootView: Page(shown: shown) { self.everybody(call, full: $0) }.ignoresSafeArea().environment(Self.model).environment(\.still, still)
         )
         window.makeKeyAndVisible()
         return window
@@ -485,6 +485,65 @@ final class CallPageTests: XCTestCase {
         shown.full = false
         assertGlides(try await places(0.1) + places(0.9), "and back")
         XCTAssertEqual(view(), first)
+    }
+
+    /// How much there is to see of each video just now.
+    private func clear(_ window: UIWindow) -> [Double] {
+        func look(_ view: UIView, _ alpha: Double) -> [Double] {
+            let alpha = alpha * Double(view.layer.presentation()?.opacity ?? view.layer.opacity)
+            return view is VideoView ? [alpha] : view.subviews.flatMap { look($0, alpha) }
+        }
+        return look(window, 1)
+    }
+
+    /// When a camera goes off, there's less and less to see of what it saw last, in the view that showed it.
+    func testWhatACameraSawLastFadesAway() async throws {
+        let call = Call.pretended("talk U-", conversation("bob"), video: false)
+        let window = try window(call, Shown())
+        defer { window.isHidden = true }
+        var seen: [(views: Set<ObjectIdentifier>, clear: [Double])] = []
+        let ticks = Ticks { seen.append((Set(self.videos(window).keys), self.clear(window))) }
+        let link = CADisplayLink(target: ticks, selector: #selector(Ticks.tick))
+        link.add(to: .main, forMode: .common)
+        defer { link.invalidate() }
+
+        // A busy Mac stands still now and then, for longer than that takes.
+        var parts = 0
+        for _ in 0..<5 where parts < 4 {
+            try await Task.sleep(for: .seconds(0.5))
+            XCTAssertEqual(clear(window), [1])
+            let view = Set(videos(window).keys)
+            seen = []
+            call.pretend("talk --", [person("bob")])
+            try await Task.sleep(for: .seconds(0.7))
+            XCTAssertEqual(clear(window), [], "it's gone")
+            XCTAssert(seen.allSatisfy { $0.views.isSubset(of: view) })
+            let all = seen.flatMap(\.clear)
+            XCTAssertEqual(all, all.sorted(by: >))
+            parts = Set(all.filter { $0 > 0.02 && $0 < 0.98 }).count
+            call.pretend("talk U-", [person("bob")])
+        }
+        XCTAssertGreaterThan(parts, 3)
+
+        // On again at once, it's the camera that's seen.
+        try await Task.sleep(for: .seconds(0.5))
+        call.pretend("talk --", [person("bob")])
+        try await Task.sleep(for: .seconds(0.05))
+        call.pretend("talk U-", [person("bob")])
+        try await Task.sleep(for: .seconds(0.5))
+        XCTAssertEqual(clear(window), [1])
+        XCTAssert(call.page.lasts.isEmpty)
+    }
+
+    func testWithMovementSwitchedOffItIsGoneAtOnce() async throws {
+        let call = Call.pretended("talk U-", conversation("bob"), video: false)
+        let window = try window(call, Shown(), still: true)
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .seconds(0.5))
+        XCTAssertEqual(clear(window), [1])
+        call.pretend("talk --", [person("bob")])
+        try await Task.sleep(for: .seconds(0.1))
+        XCTAssertEqual(clear(window), [])
     }
 
     // MARK: For a screen reader
