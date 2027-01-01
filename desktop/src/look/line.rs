@@ -120,18 +120,18 @@ struct Link {
 
 /// What gets to where it should be without a jerk.
 #[derive(Debug, Default, Clone, Copy)]
-struct Gliding {
-    at: f64,
+pub(super) struct Gliding {
+    pub(super) at: f64,
     speed: f64,
 }
 
 impl Gliding {
-    fn from(at: f64) -> Self {
+    pub(super) fn from(at: f64) -> Self {
         Self { at, speed: 0.0 }
     }
 
     /// Whether it isn't there yet.
-    fn go_on(&mut self, to: f64, quick: f64, passed: f64) -> bool {
+    pub(super) fn go_on(&mut self, to: f64, quick: f64, passed: f64) -> bool {
         self.speed += ((to - self.at) * quick * quick - self.speed * 2.0 * quick) * passed;
         self.at += self.speed * passed;
         (to - self.at).abs() > 0.01 || self.speed.abs() > 0.1

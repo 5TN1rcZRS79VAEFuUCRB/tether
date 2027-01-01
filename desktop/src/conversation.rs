@@ -97,6 +97,7 @@ pub struct ConversationView {
     /// What stands in the composer's place when there's no writing here, and
     /// what it was drawn from.
     instead: adw::Bin,
+    instead_bar: look::Eased,
     instead_of: RefCell<Option<Instead>>,
     /// The conversation can be written in.
     active: Cell<bool>,
@@ -120,7 +121,7 @@ pub struct ConversationView {
     first_row: Cell<i32>,
     scroller: gtk::ScrolledWindow,
     /// The composer and what's over it, with your picture at the line's end.
-    bottom: gtk::Box,
+    bottom: look::Eased,
     mine: adw::Bin,
     input: gtk::TextView,
     /// It gets higher with every line, up to a point.
@@ -814,7 +815,14 @@ impl ConversationView {
         let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         bottom.append(&end);
         bottom.append(&writing);
-        let instead = adw::Bin::builder().visible(false).build();
+        // One goes as the other comes, and the messages go along.
+        let bottom = look::Eased::new(&bottom).of_eased();
+        let instead = adw::Bin::new();
+        let instead_bar = look::Eased::new(&instead);
+        instead_bar.reveal(false);
+        for bar in [&bottom, &instead_bar] {
+            bar.gently(true);
+        }
 
         let root = adw::ToolbarView::new();
         root.add_css_class("chat");
@@ -885,8 +893,8 @@ impl ConversationView {
         dropping.add_css_class("dropping");
         over.add_overlay(&dropping);
         root.set_content(Some(&over));
+        root.add_bottom_bar(&instead_bar);
         root.add_bottom_bar(&bottom);
-        root.add_bottom_bar(&instead);
         let air = look::Air::new(&root, &scroller, &hint, &typing);
         // While a voice message is being recorded there's only Send.
         air.keyboard_goes_to(&[input.upcast_ref(), send.upcast_ref()]);
@@ -908,6 +916,7 @@ impl ConversationView {
             warning,
             finding,
             instead,
+            instead_bar,
             instead_of: RefCell::default(),
             active: Cell::new(true),
             others: RefCell::default(),
@@ -1868,7 +1877,13 @@ impl ConversationView {
             Some(true) => ("Join", "Join the Call"),
             Some(false) => ("Return", "Return to the Call"),
         };
-        self.call.set_visible(active);
+        let shows = |button: &gtk::Button, shown: bool| {
+            if shown && !button.is_visible() && self.root.is_mapped() {
+                look::come_up(button, &look::Since::default());
+            }
+            button.set_visible(shown);
+        };
+        shows(&self.call, active);
         // It says so already, but in a narrow window.
         self.call.set_tooltip_text((narrow || what != word).then_some(what));
         if to_join == Some(true) {
@@ -1878,7 +1893,7 @@ impl ConversationView {
         }
         self.call_word.set_label(word);
         self.call_word.set_visible(!narrow);
-        self.video_call.set_visible(active && !narrow && going.is_none());
+        shows(&self.video_call, active && !narrow && going.is_none());
     }
 
     pub fn refresh_header(&self) {
@@ -1925,15 +1940,17 @@ impl ConversationView {
             // The messages offer replies and reactions now, or no longer.
             self.all_stale();
         }
-        self.bottom.set_visible(active);
-        self.instead.set_visible(!active);
+        self.bottom.reveal(active);
+        self.instead_bar.reveal(!active);
+        // It's still there while it goes.
+        self.instead_bar.set_can_target(!active);
         let instead = Instead {
             state: conversation.state,
             title: conversation.title.clone(),
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             picture,
         };
-        if self.instead_of.borrow().as_ref() != Some(&instead) {
+        if !active && self.instead_of.borrow().as_ref() != Some(&instead) {
             self.instead.set_child(request::panel(&ui, &conversation).as_ref());
             *self.instead_of.borrow_mut() = Some(instead);
         }
@@ -2302,7 +2319,7 @@ impl ConversationView {
 
     /// How much room the messages are still going to get from there.
     fn sinks(&self) -> f64 {
-        self.below().into_iter().map(look::Eased::sinks).sum()
+        self.below().into_iter().chain([&self.bottom, &self.instead_bar]).map(look::Eased::sinks).sum()
     }
 
     /// Where the newest message is in view, once what's below has its height.

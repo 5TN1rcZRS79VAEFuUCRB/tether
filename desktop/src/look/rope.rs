@@ -6,7 +6,7 @@ use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
 use super::{
     Hue, STEP, Shade,
-    line::{Line, Point, Rows, Seat, Tied},
+    line::{Gliding, Line, Point, Rows, Seat, Tied},
     moves,
     moving::{Ink, Moving, around, ring},
 };
@@ -56,6 +56,17 @@ const NAME_GAP: i32 = 9;
 
 /// What a click on somebody does, with who it was.
 type Clicked = Rc<dyn Fn(&str)>;
+
+/// A label that hangs from the piece between two of them.
+struct Hanging {
+    button: gtk::Button,
+    /// Whom it's about.
+    people: Vec<String>,
+    hue: Hue,
+    /// How far it's let down, and whether it's pulled up again, for good.
+    down: Gliding,
+    goes: bool,
+}
 
 /// Where something that hangs at `x`, that high and that wide to each side,
 /// covers none of the rings beside it. In the middle, where there's no room.
@@ -111,8 +122,7 @@ mod imp {
     pub struct Rope {
         pub(super) line: RefCell<Line>,
         pub(super) shown: RefCell<Vec<Shown>>,
-        /// A label that hangs from the piece between two of them.
-        pub(super) hanging: RefCell<Option<(gtk::Button, Vec<String>, Hue)>>,
+        pub(super) hanging: RefCell<Option<Hanging>>,
         pub ticking: RefCell<Option<gtk::TickCallbackId>>,
         pub last: std::cell::Cell<i64>,
         /// How long they've been swaying without anybody looking.
@@ -174,8 +184,8 @@ mod imp {
                 shown.button.measure(orientation, -1);
                 shown.tag.measure(orientation, -1);
             }
-            if let Some((hanging, ..)) = self.hanging.borrow().as_ref() {
-                hanging.measure(orientation, -1);
+            if let Some(hanging) = self.hanging.borrow().as_ref() {
+                hanging.button.measure(orientation, -1);
             }
             let least = px(if orientation == gtk::Orientation::Horizontal { 280 } else { 150 });
             (least, least, -1, -1)
@@ -213,13 +223,14 @@ mod imp {
             for shown in there() {
                 obj.snapshot_child(&shown.tag, snapshot);
             }
-            if let Some((hanging, _, hue)) = self.hanging.borrow().as_ref()
-                && hanging.is_child_visible()
-                && let Some((from, ..)) = self.hangs_from()
+            if let Some(Hanging { button, hue, down, .. }) = self.hanging.borrow().as_ref()
+                && button.is_child_visible()
+                && let Some((from, _, grown)) = self.hangs_from()
             {
-                let line = self.line.borrow();
-                let (thick, colour) = (line.thick, hue.line());
-                let area = hanging.compute_bounds(&*obj).unwrap_or(graphene::Rect::zero());
+                // To begin with it's only the point it hangs from, which grows.
+                let thick = self.line.borrow().thick * (grown * down.at * 3.0).clamp(0.0, 1.0);
+                let colour = hue.line();
+                let area = button.compute_bounds(&*obj).unwrap_or(graphene::Rect::zero());
                 let to = (f64::from(area.x() + area.width() / 2.0), f64::from(area.y() + 4.0));
                 let mut moving = Moving::default();
                 moving.line(vec![from, to], thick * 0.7, Ink::One(colour));
@@ -229,18 +240,45 @@ mod imp {
                 snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(dot, round));
                 snapshot.append_color(&colour, &dot);
                 snapshot.pop();
-                obj.snapshot_child(hanging, snapshot);
+                obj.snapshot_child(button, snapshot);
             }
         }
     }
 
     impl Rope {
+        /// Whether the label is being let down or pulled up.
+        pub(super) fn label_moves(&self) -> bool {
+            self.hanging.borrow().as_ref().is_some_and(|hanging| hanging.goes || hanging.down.at != 1.0)
+        }
+
+        /// Whether it isn't there yet, or not quite gone.
+        pub(super) fn move_label(&self, passed: f64) -> bool {
+            let busy = self.hanging.borrow_mut().as_mut().is_some_and(|hanging| {
+                hanging.down.go_on(if hanging.goes { 0.0 } else { 1.0 }, 15.0, passed.min(0.03))
+            });
+            if !busy {
+                self.settle_label();
+            }
+            busy
+        }
+
+        /// It hangs as it should, or is gone.
+        pub(super) fn settle_label(&self) {
+            let gone = self.hanging.borrow_mut().take_if(|hanging| {
+                hanging.down = Gliding::from(1.0);
+                hanging.goes
+            });
+            if let Some(gone) = gone {
+                gone.button.unparent();
+            }
+        }
+
         /// The two the label hangs between: both of them it's about, or else
         /// one of them.
         fn hangs_between(&self) -> Option<(String, String)> {
             let hanging = self.hanging.borrow();
-            let (_, about, _) = hanging.as_ref()?;
-            let is = |id: &String| u8::from(about.contains(id));
+            let people = &hanging.as_ref()?.people;
+            let is = |id: &String| u8::from(people.contains(id));
             let pairs = self.line.borrow().pairs();
             pairs.into_iter().rev().max_by_key(|(a, b)| is(a) + is(b)).filter(|(a, b)| is(a) + is(b) > 0)
         }
@@ -304,11 +342,12 @@ mod imp {
             }
             drop(line);
             let from = self.hangs_from();
-            if let Some((hanging, ..)) = self.hanging.borrow().as_ref() {
-                hanging.set_child_visible(from.is_some());
+            if let Some(Hanging { button, down, .. }) = self.hanging.borrow().as_ref() {
+                button.set_child_visible(from.is_some());
                 let Some(((x, y), speed, grown)) = from else { return };
-                let (_, wide, ..) = hanging.measure(gtk::Orientation::Horizontal, -1);
-                let (_, high, ..) = hanging.measure(gtk::Orientation::Vertical, wide);
+                let grown = grown * down.at.max(0.0);
+                let (_, wide, ..) = button.measure(gtk::Orientation::Horizontal, -1);
+                let (_, high, ..) = button.measure(gtk::Orientation::Vertical, wide);
                 let room = f64::from(wide) / 2.0 + 8.0;
                 let low = self.hangs_low((f64::from(wide), f64::from(high))).unwrap_or(y + f64::from(px(14)));
                 let y = y + (low - y) * grown;
@@ -324,7 +363,7 @@ mod imp {
                     .rotate(turn as f32)
                     .scale(grown.max(0.001) as f32, grown.max(0.001) as f32)
                     .translate(&graphene::Point::new(-wide as f32 / 2.0, 0.0));
-                hanging.allocate(wide, high, -1, Some(transform));
+                button.allocate(wide, high, -1, Some(transform));
             }
         }
 
@@ -412,18 +451,28 @@ impl Rope {
         self.start();
     }
 
-    /// A label that hangs from the line where these people are, and what a
-    /// click on it does; or none.
-    pub fn hang(&self, hanging: Option<(gtk::Button, Vec<String>, Hue)>) {
+    /// A label that hangs from the line where these people are, or none. It's
+    /// let down from there, and pulled up again.
+    pub fn hang(&self, label: Option<(gtk::Button, Vec<String>, Hue)>) {
         let imp = self.imp();
-        if let Some((before, ..)) = imp.hanging.take() {
-            before.unparent();
-        }
-        if let Some((button, ..)) = &hanging {
+        if let Some((button, people, hue)) = label {
+            let before = imp.hanging.take();
+            if let Some(before) = &before {
+                before.button.unparent();
+            }
+            // The same one only says something else now.
+            let down = before.filter(|before| before.hue == hue).map(|before| before.down).unwrap_or_default();
             button.add_css_class("knot");
             button.set_parent(self);
+            *imp.hanging.borrow_mut() = Some(Hanging { button, people, hue, down, goes: false });
+        } else if let Some(hanging) = imp.hanging.borrow_mut().as_mut() {
+            hanging.button.set_can_target(false);
+            hanging.button.set_can_focus(false);
+            hanging.goes = true;
         }
-        *imp.hanging.borrow_mut() = hanging;
+        if !self.is_mapped() || !moves(self) {
+            imp.settle_label();
+        }
         self.queue_allocate();
         self.start();
     }
@@ -493,6 +542,7 @@ impl Rope {
         }
         if !moves(self) {
             imp.line.borrow_mut().settle();
+            imp.settle_label();
             self.queue_allocate();
             return;
         }
@@ -506,13 +556,14 @@ impl Rope {
         if !moves(self) {
             // That was switched off just now.
             imp.line.borrow_mut().settle();
+            imp.settle_label();
             imp.place_children();
             self.queue_draw();
             imp.ticking.take();
             return glib::ControlFlow::Break;
         }
         let last = imp.last.get();
-        if last != 0 && now - last < STEP && !imp.line.borrow().is_quick() {
+        if last != 0 && now - last < STEP && !imp.line.borrow().is_quick() && !imp.label_moves() {
             return glib::ControlFlow::Continue;
         }
         imp.last.set(now);
@@ -521,7 +572,8 @@ impl Rope {
         imp.alone.set(alone);
         // The last seconds of it, less and less.
         let sway = ((SWAY - alone) / 5.0).clamp(0.0, 1.0);
-        let busy = imp.line.borrow_mut().step(passed, sway * sway * (3.0 - 2.0 * sway));
+        let moves = imp.line.borrow_mut().step(passed, sway * sway * (3.0 - 2.0 * sway));
+        let busy = imp.move_label(passed) || moves;
         imp.place_children();
         self.queue_draw();
         if busy {

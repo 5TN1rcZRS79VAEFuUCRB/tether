@@ -146,9 +146,15 @@ impl Thread {
         });
         for (at, reader) in readers.into_iter().enumerate() {
             let known = marks.iter().position(|mark| mark.id == reader.id);
+            let says = format!("{} has read this far", reader.name);
             if let Some(known) = known {
                 let mark = &mut marks[known];
-                crate::pictures::show(&mark.face, reader.picture.as_ref());
+                // Another picture comes with other colours, and so does another
+                // name.
+                mark.face.set_text(Some(&reader.name));
+                mark.face.set_tooltip_text(Some(&says));
+                pictures::show(&mark.face, reader.picture.as_ref());
+                super::wear(&mark.face, super::hue_of(&reader.name));
                 // The same message may have been drawn anew.
                 mark.row = reader.row.downgrade();
                 if mark.message != reader.message {
@@ -161,7 +167,7 @@ impl Thread {
             }
             let face = pictures::avatar(READER, &reader.name, reader.picture.as_ref());
             face.add_css_class("reader");
-            face.set_tooltip_text(Some(&format!("{} has read this far", reader.name)));
+            face.set_tooltip_text(Some(&says));
             face.set_parent(self);
             marks.push(imp::Mark {
                 id: reader.id,

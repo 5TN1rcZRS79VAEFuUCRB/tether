@@ -102,10 +102,23 @@ impl Eased {
         self
     }
 
+    /// What's in it gets higher and lower smoothly by itself: that's taken over
+    /// as it is. Only coming out and going is left to do.
+    pub fn of_eased(self) -> Self {
+        self.imp().inner.set(true);
+        self
+    }
+
     /// Have it come out, or go.
     pub fn reveal(&self, shown: bool) {
-        if self.imp().hidden.replace(!shown) == shown {
-            self.imp().fade();
+        let imp = self.imp();
+        if imp.hidden.replace(!shown) == shown {
+            imp.turns.set(true);
+            imp.fade();
+            // What's in it can have the keyboard right away.
+            if let Some(child) = imp.child.borrow().as_ref().filter(|_| shown) {
+                child.set_child_visible(true);
+            }
             self.queue_resize();
         }
     }
@@ -169,6 +182,10 @@ mod imp {
         pub hidden: Cell<bool>,
         pub waits: Cell<bool>,
         pub gently: Cell<bool>,
+        /// What's in it eases by itself.
+        pub inner: Cell<bool>,
+        /// It's coming out or going.
+        pub turns: Cell<bool>,
         /// How high it's going to be, once it has a place.
         pub goal: Cell<Option<f64>>,
         /// It begins as high as what it replaces.
@@ -251,6 +268,9 @@ mod imp {
             let high = if same { self.next(goal) } else { f64::from(goal) };
             let left = high - f64::from(goal);
             self.way.set(if left == 0.0 { Way::default() } else { Way { left, ..self.way.get() } });
+            if left == 0.0 {
+                self.turns.set(false);
+            }
             self.goal.set(Some(f64::from(goal)));
             // Asking for another height only counts once this layout is over.
             self.again.set(!same && height != goal);
@@ -334,8 +354,11 @@ mod imp {
 
         fn may_ease(&self, far: f64) -> bool {
             let obj = self.obj();
+            if self.inner.get() && !self.turns.get() {
+                return false;
+            }
             // Of anything that's much higher, all lines would only rush past.
-            let near = obj.root().is_none_or(|root| far.abs() <= f64::from(root.height()) / 2.0);
+            let near = self.turns.get() || obj.root().is_none_or(|root| far.abs() <= f64::from(root.height()) / 2.0);
             near && obj.is_mapped() && obj.settings().is_gtk_enable_animations() && !self.is_new()
         }
 
