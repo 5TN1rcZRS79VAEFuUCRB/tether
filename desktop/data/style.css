@@ -253,25 +253,19 @@ banner > revealer > widget > button {
 }
 /* Letters instead of a picture. */
 .lettered > avatar:not(.image) {
-    background-image: none;
-    background-color: var(--t3);
-    color: var(--c);
+    background-image: linear-gradient(to bottom right, var(--upper), var(--lower));
+    color: var(--letters);
     font-weight: 640;
 }
 /* A picture can be see-through, and the line goes behind it. */
 .lettered > avatar.image {
     background-color: var(--t3);
 }
-/* With the line around it, as somebody who's on it. */
-.tied {
-    margin: 5px;
-}
-/* Of several shadows GTK draws the last one on top, not the first as browsers
-   do. So the line around them isn't one. */
-.tied > avatar {
-    box-shadow: 0 0 0 2px var(--under, var(--ground));
-    outline: 2.5px solid var(--c);
-    outline-offset: 2px;
+/* With the line around it, as somebody who's on it. What's between the two is
+   in this colour (`look/ring.rs`). */
+ring {
+    border-radius: 999px;
+    color: var(--under, var(--ground));
 }
 
 /* The two sides of the window. */
@@ -299,6 +293,10 @@ toolbarview > .bottom-bar:backdrop > windowhandle {
 .pane toolbarview > .top-bar .collapse-spacing {
     padding-top: 0;
     padding-bottom: 0;
+}
+/* And down to your own picture (see `UNDER` in conversation.rs). */
+.chat > .bottom-bar .collapse-spacing {
+    padding-top: 0;
 }
 /* The list of chats. */
 .chats headerbar {
@@ -565,8 +563,12 @@ rope > button.knot:hover {
 .chat-top.narrow button.title-button > box {
     border-spacing: 10px;
 }
-.chat-top .tied {
+.chat-top ring {
     --under: var(--t1);
+}
+dialog ring,
+.request ring {
+    --under: var(--up);
 }
 .people-top button.image-button,
 .chat-top button.image-button,
@@ -862,9 +864,6 @@ button.voice-play {
 button.voice-play:hover {
     background-color: var(--t3);
 }
-wave {
-    color: var(--c);
-}
 wave > scale {
     padding: 0;
     min-height: 34px;
@@ -1025,7 +1024,6 @@ button.reaction.mine,
 }
 levels {
     min-height: 28px;
-    color: var(--me);
 }
 /* Over the chat while a call goes on. */
 .call-bar {
@@ -1347,8 +1345,9 @@ button.emoji-choose:hover .emoji-tile {
     background-color: var(--up);
     color: var(--ink);
 }
+/* Its edge lies on it. */
 .call-tile.strung {
-    border-radius: 12px;
+    border-radius: 13px;
 }
 .call-tile.round {
     border-radius: 9999px;
@@ -1406,6 +1405,7 @@ button.emoji-choose:hover .emoji-tile {
 }
 .call-name > image {
     -gtk-icon-size: 15px;
+    color: var(--after);
 }
 .call-tag.small {
     padding: 6px;
@@ -1669,8 +1669,8 @@ button.answer:hover {
     font-size: 0.87em;
     color: var(--soft);
 }
-.ringing:not(.told) .tied > avatar {
-    animation: ringing 1100ms ease-in-out infinite;
+.ringing:not(.told) ring {
+    animation: beating 1100ms ease-in-out infinite;
 }
 .ringing button.hide {
     min-width: 40px;
@@ -1703,6 +1703,12 @@ button.answer:hover {
     from { box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent), 0 0 0 2px var(--under); }
     50% { box-shadow: 0 0 0 11px color-mix(in srgb, var(--c) 16%, transparent), 0 0 0 2px var(--under); }
     to { box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent), 0 0 0 2px var(--under); }
+}
+/* The same round a ring. Under that, so there's nothing between the two. */
+@keyframes beating {
+    from { box-shadow: 0 0 0 1px color-mix(in srgb, var(--c) 40%, transparent), inset 0 0 0 2px var(--c); }
+    50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--c) 16%, transparent), inset 0 0 0 2px var(--c); }
+    to { box-shadow: 0 0 0 1px color-mix(in srgb, var(--c) 40%, transparent), inset 0 0 0 2px var(--c); }
 }
 button.small {
     padding: 2px 12px;

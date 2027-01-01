@@ -508,7 +508,7 @@ fn portrait(ui: &Rc<Ui>, dialog: &adw::Dialog, me: &str, username: &str) -> gtk:
         .valign(gtk::Align::End)
         .css_classes(["picture-badge"])
         .build();
-    let over = gtk::Overlay::builder().child(&avatar).build();
+    let over = gtk::Overlay::builder().child(&look::Ring::large(&avatar, look::hue_of(username))).build();
     over.add_overlay(&badge);
     let choose = gtk::Button::builder()
         .child(&over)

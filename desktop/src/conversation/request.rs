@@ -43,8 +43,7 @@ fn request(ui: &Rc<Ui>, conversation: &Conversation) -> gtk::Widget {
     };
     let column =
         gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(6)).css_classes(["request"]).build();
-    let face = pictures::avatar(56, &conversation.title, ui.picture_of(conversation).as_ref());
-    face.set_halign(gtk::Align::Center);
+    let face = pictures::tied(56, &conversation.title, ui.picture_of(conversation).as_ref());
     face.set_margin_bottom(px(4));
     column.append(&face);
     let (title, text) = if group {

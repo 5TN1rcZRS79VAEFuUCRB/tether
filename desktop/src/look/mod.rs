@@ -1,4 +1,4 @@
-//! How Tether looks: dark, with a medium colour for everybody, and one line
+//! How Tether looks: dark, with two medium colours for everybody, and one line
 //! that ties them all together.
 
 mod air;
@@ -11,10 +11,12 @@ mod line;
 mod moving;
 mod name;
 mod pages;
+mod ring;
 mod rope;
 mod settings;
 mod thread;
 mod tips;
+mod turns;
 mod wave;
 mod wheel;
 
@@ -23,7 +25,7 @@ use std::cell::{Cell, RefCell};
 use gtk::{gdk, glib, gsk, pango, prelude::*};
 
 pub use air::{Air, Small, Stands, Start, Tile, What, Words, looks_of};
-pub use colour::{Hue, Shade, hue_of, know};
+pub use colour::{Hue, Shade, Spot, dye, hue_of, know, way};
 pub use coming::arrive;
 pub use eased::{Eased, GENTLY, PULL, Since, Way, come_up};
 pub use head::Head;
@@ -31,10 +33,12 @@ pub use line::{Line, Rows, Seat, Tied};
 pub use moving::{Ink, Moving, around, part_around};
 pub use name::name;
 pub use pages::{Flight, Pages, Turn};
+pub use ring::{Ring, SHINE, edge, frame};
 pub use rope::{Leaving, Mate, Rope};
 pub use settings::page as settings_page;
-pub use thread::{Bead, LINE, Piece, Reader, Thread};
+pub use thread::{Bead, LINE, Piece, Reader, Strung, Thread};
 pub use tips::{is_covered, tip};
+pub use turns::Kind;
 pub use wave::{Levels, Wave};
 pub use wheel::{Wheel, glide_in, scrolls_past};
 

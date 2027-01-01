@@ -283,6 +283,7 @@ impl Line {
             .hexpand(true)
             .css_classes(["name"])
             .build();
+        look::dye(&name, look::hue_of(&who.name), false);
         let content = adw::ButtonContent::new();
         let button = gtk::Button::builder().child(&content).valign(gtk::Align::Center).build();
         let root = gtk::Box::builder().spacing(px(13)).css_classes(["absent"]).build();

@@ -148,10 +148,8 @@ impl Portrait {
 
 /// The same with the line around it, for whoever a chat or a call is with.
 /// It takes 10 pixels more.
-pub fn tied(size: i32, name: &str, picture: Option<&gdk::Texture>) -> adw::Avatar {
-    let avatar = avatar(size, name, picture);
-    avatar.add_css_class("tied");
-    avatar
+pub fn tied(size: i32, name: &str, picture: Option<&gdk::Texture>) -> look::Ring {
+    look::Ring::new(&avatar(size, name, picture), look::hue_of(name))
 }
 
 /// The same as `avatar`, for outside the window.
@@ -161,15 +159,20 @@ pub fn face(name: &str, picture: Option<&gdk::Texture>) -> Option<gdk::Texture> 
     let snapshot = gtk::Snapshot::new();
     snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(area, SIDE / 2.0));
     let hue = look::hue_of(name);
-    // Also behind a picture, which can be see-through.
-    snapshot.append_color(&hue.ground(), &area);
     match picture {
-        Some(picture) => snapshot.append_scaled_texture(picture, gsk::ScalingFilter::Trilinear, &area),
+        Some(picture) => {
+            // It can be see-through.
+            snapshot.append_color(&hue.ground(), &area);
+            snapshot.append_scaled_texture(picture, gsk::ScalingFilter::Trilinear, &area);
+        }
         None => {
+            let ([upper, lower], _) = hue.face();
+            let stops = [gsk::ColorStop::new(0.0, upper), gsk::ColorStop::new(1.0, lower)];
+            snapshot.append_linear_gradient(&area, &area.top_left(), &area.bottom_right(), &stops);
             let layout = letters(&tether_core::face(name).initials, SIDE * 0.42)?;
             let (width, height) = layout.pixel_size();
             snapshot.translate(&graphene::Point::new((SIDE - width as f32) / 2.0, (SIDE - height as f32) / 2.0));
-            snapshot.append_layout(&layout, &hue.line());
+            snapshot.append_layout(&layout, &hue.face().1);
         }
     }
     snapshot.pop();

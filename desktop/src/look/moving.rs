@@ -13,20 +13,58 @@ use std::{f64::consts::TAU, iter, ops::Range};
 
 use gtk::{cairo, gdk, glib, graphene, gsk, prelude::*};
 
-use super::line::{Point, length, mix, point};
+use super::{
+    Hue,
+    colour::tilt,
+    line::{Point, length, mix, point},
+};
 
 /// What a line is drawn with.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Ink {
     One(gdk::RGBA),
-    /// One colour until a point, another from the next one on.
-    Two((Point, gdk::RGBA), (Point, gdk::RGBA)),
+    /// From one point to another through these colours, each with how far
+    /// along that is, in order.
+    Through(Point, Point, Vec<(f32, gdk::RGBA)>),
 }
 
 impl Ink {
-    /// From one colour to another, or that one if they're the same.
-    pub fn between(from: (Point, gdk::RGBA), to: (Point, gdk::RGBA)) -> Self {
-        if from.1 == to.1 { Self::One(from.1) } else { Self::Two(from, to) }
+    /// Through these, one after the other, all as far from the next.
+    pub fn evenly(from: Point, to: Point, colours: &[gdk::RGBA]) -> Self {
+        if let [colour] = colours {
+            return Self::One(*colour);
+        }
+        let last = colours.len().saturating_sub(1) as f32;
+        Self::Through(from, to, colours.iter().enumerate().map(|(at, colour)| (at as f32 / last, *colour)).collect())
+    }
+
+    /// Both of somebody's, round something that size.
+    pub fn round(hue: Hue, middle: Point, size: Point) -> Self {
+        let (right, down) = tilt(size);
+        let (from, to) = ((middle.0 - right, middle.1 - down), (middle.0 + right, middle.1 + down));
+        Self::evenly(from, to, &hue.both())
+    }
+
+    /// So much of it.
+    pub fn with_alpha(self, alpha: f32) -> Self {
+        let less = |colour: gdk::RGBA| colour.with_alpha(colour.alpha() * alpha);
+        match self {
+            Self::One(colour) => Self::One(less(colour)),
+            Self::Through(from, to, colours) => {
+                Self::Through(from, to, colours.into_iter().map(|(at, colour)| (at, less(colour))).collect())
+            }
+        }
+    }
+
+    /// On all of that.
+    pub fn fill(&self, snapshot: &gtk::Snapshot, area: &graphene::Rect) {
+        match self {
+            Self::One(colour) => snapshot.append_color(colour, area),
+            Self::Through(from, to, colours) => {
+                let stops: Vec<_> = colours.iter().map(|(at, colour)| gsk::ColorStop::new(*at, *colour)).collect();
+                snapshot.append_linear_gradient(area, &point(*from), &point(*to), &stops);
+            }
+        }
     }
 }
 
@@ -56,13 +94,7 @@ impl Moving {
     pub fn show(self, widget: &impl IsA<gtk::Widget>, snapshot: &gtk::Snapshot) {
         let Some(grid) = Grid::of(widget.as_ref()) else { return };
         for cell in self.0.into_iter().filter_map(|strokes| Cell::new(strokes, &grid)) {
-            let Cell { at, wide, high, strokes } = cell;
-            let mut cover = Cover::new(wide, high);
-            strokes.ways.iter().for_each(|way| cover.line(way, strokes.thick));
-            let pixels = glib::Bytes::from_owned(cover.dyed(strokes.ink));
-            let format = gdk::MemoryFormat::B8g8r8a8Premultiplied;
-            let picture = gdk::MemoryTexture::new(wide as i32, high as i32, format, &pixels, wide * 4);
-            snapshot.append_texture(&picture, &grid.place(at, (wide, high)));
+            snapshot.append_texture(&cell.painted(), &grid.place(cell.at, (cell.wide, cell.high)));
         }
     }
 }
@@ -130,20 +162,22 @@ pub fn around((x, y): Point, (wide, high): Point, round: f64) -> Vec<Point> {
         return Vec::new();
     }
     let round = round.min(wide / 2.0).min(high / 2.0).max(0.0);
-    let steps = (round / 3.0).clamp(4.0, 60.0) as usize;
     let corners = [
         (x + wide - round, y + round),
         (x + wide - round, y + high - round),
         (x + round, y + high - round),
         (x + round, y + round),
     ];
-    let turns = corners.into_iter().enumerate().flat_map(|(corner, middle)| {
-        (0..=steps).map(move |step| {
-            let (sin, cos) = ((corner as f64 - 1.0 + step as f64 / steps as f64) * TAU / 4.0).sin_cos();
-            (middle.0 + cos * round, middle.1 + sin * round)
-        })
-    });
+    let turns = corners.into_iter().enumerate().flat_map(|(corner, middle)| turn(middle, round, corner));
     iter::once((x + round, y)).chain(turns).collect()
+}
+
+/// Round the first corner of that, which is the upper right one, or the
+/// second, and so on.
+pub fn turn(middle: Point, round: f64, corner: usize) -> Vec<Point> {
+    let steps = (round / 3.0).clamp(4.0, 60.0) as usize;
+    let on = (0..=steps).map(|step| (corner as f64 - 1.0 + step as f64 / steps as f64) * TAU / 4.0);
+    on.map(|angle| (middle.0 + angle.cos() * round, middle.1 + angle.sin() * round)).collect()
 }
 
 /// That part of such a way, from where it's met going out of its `middle` to
@@ -249,11 +283,19 @@ impl Cell {
         }
         let here = |(x, y): Point| (x - at.0, y - at.1);
         strokes.ways.iter_mut().flatten().for_each(|place| *place = here(*place));
-        if let Ink::Two((from, _), (to, _)) = &mut strokes.ink {
+        if let Ink::Through(from, to, _) = &mut strokes.ink {
             (*from, *to) = (here(grid.pixel(*from)), here(grid.pixel(*to)));
         }
         let (wide, high) = ((end.0 - at.0).ceil() as usize, (end.1 - at.1).ceil() as usize);
         Some(Self { at, wide: wide.next_multiple_of(GROUP), high, strokes })
+    }
+
+    fn painted(&self) -> gdk::MemoryTexture {
+        let mut cover = Cover::new(self.wide, self.high);
+        self.strokes.ways.iter().for_each(|way| cover.line(way, self.strokes.thick));
+        let pixels = glib::Bytes::from_owned(cover.dyed(&self.strokes.ink));
+        let format = gdk::MemoryFormat::B8g8r8a8Premultiplied;
+        gdk::MemoryTexture::new(self.wide as i32, self.high as i32, format, &pixels, self.wide * 4)
     }
 }
 
@@ -311,25 +353,8 @@ impl Cover {
     }
 
     /// The pixels in their colours: blue, green, red and how much of it.
-    fn dyed(&self, ink: Ink) -> Vec<u8> {
-        let (from, to) = match ink {
-            Ink::One(colour) => (((0.0, 0.0), colour), ((0.0, 0.0), colour)),
-            Ink::Two(from, to) => (from, to),
-        };
-        let mixed = |colour: gdk::RGBA| {
-            let alpha = colour.alpha();
-            [colour.blue() * alpha, colour.green() * alpha, colour.red() * alpha, alpha]
-        };
-        let (one, other) = (mixed(from.1), mixed(to.1));
-        let change: [f32; 4] = std::array::from_fn(|part| other[part] - one[part]);
-        // How far it's from the one to the other, for each pixel to the right
-        // and down.
-        let way = ((to.0.0 - from.0.0) as f32, (to.0.1 - from.0.1) as f32);
-        let long = more(way.0 * way.0 + way.1 * way.1, 1e-6);
-        let (right, down) = (way.0 / long, way.1 / long);
-        let start = (0.5 - from.0.0 as f32) * right + (0.5 - from.0.1 as f32) * down;
-        let ahead: [f32; GROUP] = std::array::from_fn(|at| at as f32 * right);
-
+    fn dyed(&self, ink: &Ink) -> Vec<u8> {
+        let dyes = Dyes::new(ink);
         let mut dyed = vec![0; self.pixels.len() * 4];
         for (y, touched) in self.rows.iter().enumerate().filter(|(_, touched)| !touched.is_empty()) {
             let groups = touched.start / GROUP..touched.end.div_ceil(GROUP);
@@ -340,12 +365,12 @@ impl Cover {
                 if covered.iter().fold(0.0, |most, covered| more(most, *covered)) <= 0.0 {
                     continue;
                 }
-                let start = start + (group * GROUP) as f32 * right + y as f32 * down;
+                let (one, step) = dyes.along((group * GROUP) as f32, y as f32);
                 let colours: [u32; GROUP] = std::array::from_fn(|at| {
-                    let part = less(more(start + ahead[at], 0.0), 1.0);
                     let alpha = less(covered[at], 1.0) * 255.0;
+                    let on = at as i32 as f32;
                     // The last bits of a number this large count in ones.
-                    let byte = |at: usize| ((one[at] + change[at] * part) * alpha + 8_388_608.0).to_bits() & 255;
+                    let byte = |part: usize| ((one[part] + step[part] * on) * alpha + 8_388_608.0).to_bits() & 255;
                     byte(0) | byte(1) << 8 | byte(2) << 16 | byte(3) << 24
                 });
                 for (pixel, colour) in pixels.as_chunks_mut().0.iter_mut().zip(colours) {
@@ -357,27 +382,101 @@ impl Cover {
     }
 }
 
-/// A line that stays as it is for as long as somebody has this.
-#[expect(clippy::disallowed_methods)]
-pub fn lasting_line([a, b, c, d]: [Point; 4], thick: f64, ink: Ink) -> Option<gsk::RenderNode> {
-    let builder = gsk::PathBuilder::new();
-    builder.move_to(a.0 as f32, a.1 as f32);
-    builder.cubic_to(b.0 as f32, b.1 as f32, c.0 as f32, c.1 as f32, d.0 as f32, d.1 as f32);
-    let path = builder.to_path();
-    let stroke = super::stroke(thick as f32);
-    stroke.set_line_cap(gsk::LineCap::Round);
-    let area = path.stroke_bounds(&stroke)?;
-    let snapshot = gtk::Snapshot::new();
-    snapshot.push_stroke(&path, &stroke);
-    match ink {
-        Ink::One(colour) => snapshot.append_color(&colour, &area),
-        Ink::Two((from, one), (to, other)) => {
-            let stops = [gsk::ColorStop::new(0.0, one), gsk::ColorStop::new(1.0, other)];
-            snapshot.append_linear_gradient(&area, &point(from), &point(to), &stops);
-        }
+/// The colours along an ink, so close to each other that nobody sees steps, and
+/// how far along it is a pixel further to the right, or down.
+struct Dyes {
+    /// Blue, green, red and how much of it.
+    dyes: Vec<[f32; 4]>,
+    start: f32,
+    right: f32,
+    down: f32,
+}
+
+impl Dyes {
+    const MANY: usize = 256;
+
+    fn new(ink: &Ink) -> Self {
+        let mixed = |colour: gdk::RGBA| {
+            let alpha = colour.alpha();
+            [colour.blue() * alpha, colour.green() * alpha, colour.red() * alpha, alpha]
+        };
+        let (from, to, colours) = match ink {
+            Ink::One(colour) => return Self { dyes: vec![mixed(*colour)], start: 0.0, right: 0.0, down: 0.0 },
+            Ink::Through(from, to, colours) => (from, to, colours),
+        };
+        let mut next = 0;
+        let dyes = (0..Self::MANY).map(|at| {
+            let along = at as f32 / (Self::MANY - 1) as f32;
+            while colours.get(next).is_some_and(|(there, _)| *there < along) {
+                next += 1;
+            }
+            let after = colours.get(next).or(colours.last());
+            let before = next.checked_sub(1).and_then(|before| colours.get(before)).or(after);
+            let (Some((from, one)), Some((to, other))) = (before, after) else { return [0.0; 4] };
+            let part = if to > from { ((along - from) / (to - from)).clamp(0.0, 1.0) } else { 1.0 };
+            let (one, other) = (mixed(*one), mixed(*other));
+            std::array::from_fn(|at| one[at] + (other[at] - one[at]) * part)
+        });
+        let dyes = dyes.collect();
+        let way = ((to.0 - from.0) as f32, (to.1 - from.1) as f32);
+        let long = more(way.0 * way.0 + way.1 * way.1, 1e-6);
+        let (right, down) = (way.0 / long, way.1 / long);
+        // What counts is the middle of a pixel.
+        let start = (0.5 - from.0 as f32) * right + (0.5 - from.1 as f32) * down;
+        Self { dyes, start, right, down }
     }
-    snapshot.pop();
-    snapshot.to_node()
+
+    fn at(&self, along: f32) -> [f32; 4] {
+        let along = less(more(along, 0.0), 1.0) * (self.dyes.len() - 1) as f32;
+        let before = along as usize;
+        let (one, other) = (self.dyes[before], self.dyes[(before + 1).min(self.dyes.len() - 1)]);
+        let part = along - before as f32;
+        std::array::from_fn(|at| one[at] + (other[at] - one[at]) * part)
+    }
+
+    /// What the first pixel of a group gets, and how much more the next one
+    /// does. Within so few it's as good as even.
+    fn along(&self, x: f32, y: f32) -> ([f32; 4], [f32; 4]) {
+        let start = self.start + x * self.right + y * self.down;
+        let (one, other) = (self.at(start), self.at(start + (GROUP - 1) as f32 * self.right));
+        (one, std::array::from_fn(|at| (other[at] - one[at]) / (GROUP - 1) as f32))
+    }
+}
+
+/// How fine the screen is that a widget is on, and how far past a whole pixel
+/// of it its left edge is: a line that stays looks the same as long as this
+/// does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fine {
+    scale: f64,
+    past: f64,
+}
+
+impl Fine {
+    pub fn of(widget: &impl IsA<gtk::Widget>) -> Option<Self> {
+        let Grid { scale, corner, .. } = Grid::of(widget.as_ref())?;
+        // Steps nobody sees.
+        let past = ((corner.0 * scale).rem_euclid(1.0) * 16.0).round() / 16.0;
+        Some(Self { scale, past: past % 1.0 })
+    }
+}
+
+/// A line that stays where it is in its widget: it's only painted once.
+pub struct Lasting {
+    picture: gdk::MemoryTexture,
+    area: graphene::Rect,
+}
+
+impl Lasting {
+    pub fn new(points: Vec<Point>, thick: f64, ink: Ink, Fine { scale, past }: Fine) -> Option<Self> {
+        let grid = Grid { scale, corner: (past / scale, 0.0), window: (f64::MAX, f64::MAX) };
+        let cell = Cell::new(Strokes { ways: vec![points], thick, ink }, &grid)?;
+        Some(Self { picture: cell.painted(), area: grid.place(cell.at, (cell.wide, cell.high)) })
+    }
+
+    pub fn show(&self, snapshot: &gtk::Snapshot) {
+        snapshot.append_texture(&self.picture, &self.area);
+    }
 }
 
 /// How many pixels a widget has for one of its own.
@@ -432,23 +531,12 @@ impl Still {
     }
 }
 
-/// A ring that's `across` wide on its outside: the graphics card draws those
-/// by itself.
-pub fn ring(snapshot: &gtk::Snapshot, middle: Point, across: f64, thick: f64, colour: gdk::RGBA) {
-    if across <= 0.0 || thick <= 0.0 {
-        return;
-    }
-    let half = across / 2.0;
-    let area = graphene::Rect::new((middle.0 - half) as f32, (middle.1 - half) as f32, across as f32, across as f32);
-    let outline = gsk::RoundedRect::from_rect(area, half as f32);
-    snapshot.append_border(&outline, &[thick.min(half) as f32; 4], &[colour; 4]);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const RED: gdk::RGBA = gdk::RGBA::RED;
+    const GREEN: gdk::RGBA = gdk::RGBA::new(0.0, 1.0, 0.0, 1.0);
     const BLUE: gdk::RGBA = gdk::RGBA::BLUE;
 
     /// How much each pixel of a cell is covered by a line.
@@ -488,7 +576,7 @@ mod tests {
         for ways in [[4.0, 60.0, 30.0], [60.0, 4.0, 30.0]] {
             let mut cover = Cover::new(80, 8);
             ways.iter().for_each(|x| cover.line(&[(*x, 4.0), (x + 8.0, 4.0)], 4.0));
-            let row = &cover.dyed(Ink::One(RED))[4 * 80 * 4..][..80 * 4];
+            let row = &cover.dyed(&Ink::One(RED))[4 * 80 * 4..][..80 * 4];
             for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
                 let filled = pixel[3] == 255;
                 let on = |from: usize| (from..from + 8).contains(&x);
@@ -564,30 +652,46 @@ mod tests {
     fn colours_go_over_from_one_point_to_the_other() {
         let mut cover = Cover::new(48, 9);
         cover.line(&[(4.5, 4.5), (44.5, 4.5)], 3.0);
-        let row = |ink| -> Vec<[u8; 4]> { cover.dyed(ink)[4 * 48 * 4..][..48 * 4].as_chunks().0.to_vec() };
+        let row = |ink| -> Vec<[u8; 4]> { cover.dyed(&ink)[4 * 48 * 4..][..48 * 4].as_chunks().0.to_vec() };
+        let near = |one: [u8; 4], other: [u8; 4]| {
+            assert!(one.iter().zip(other).all(|(one, other)| one.abs_diff(other) <= 2), "{one:?} {other:?}");
+        };
         // Blue, green, red and how much of it.
         assert_eq!(row(Ink::One(RED))[20], [0, 0, 255, 255]);
         assert_eq!(row(Ink::One(RED.with_alpha(0.4)))[20], [0, 0, 102, 102]);
-        let both = row(Ink::between(((14.5, 0.0), RED), ((34.5, 0.0), BLUE)));
-        assert_eq!((both[4], both[14]), ([0, 0, 255, 255], [0, 0, 255, 255]));
-        assert_eq!((both[34], both[44]), ([255, 0, 0, 255], [255, 0, 0, 255]));
-        assert_eq!((both[19], both[29]), ([64, 0, 191, 255], [191, 0, 64, 255]));
+        let both = row(Ink::evenly((8.5, 0.0), (39.5, 0.0), &[RED, BLUE]));
+        near(both[4], [0, 0, 255, 255]);
+        near(both[8], [0, 0, 255, 255]);
+        near(both[39], [255, 0, 0, 255]);
+        near(both[44], [255, 0, 0, 255]);
+        near(both[16], [66, 0, 189, 255]);
+        near(both[31], [189, 0, 66, 255]);
         assert_eq!((both[0], both[47]), ([0; 4], [0; 4]));
+        // Through a third one, and as little of it as they said.
+        let three = row(Ink::evenly((4.5, 0.0), (44.5, 0.0), &[RED, GREEN, BLUE]).with_alpha(0.5));
+        near(three[14], [0, 64, 64, 128]);
+        near(three[24], [0, 128, 0, 128]);
+        near(three[34], [64, 64, 0, 128]);
+        // At once, where two are at the same place.
+        let sharp = row(Ink::Through((4.5, 0.0), (44.5, 0.0), vec![(0.0, RED), (0.5, RED), (0.5, BLUE), (1.0, BLUE)]));
+        near(sharp[15], [0, 0, 255, 255]);
+        near(sharp[32], [255, 0, 0, 255]);
         // Down as well as across.
-        let slanted = Ink::Two(((0.0, 0.5), RED), ((8.0, 8.5), BLUE));
-        assert_eq!((row(slanted)[4], row(slanted)[7]), ([135, 0, 120, 255], [183, 0, 72, 255]));
+        let slanted = row(Ink::evenly((0.0, 0.5), (8.0, 8.5), &[RED, BLUE]));
+        near(slanted[4], [135, 0, 120, 255]);
+        near(slanted[7], [183, 0, 72, 255]);
         // At its edge.
         let mut cover = Cover::new(24, 8);
         cover.line(&[(4.0, 3.5), (20.0, 3.5)], 4.0);
-        assert_eq!(cover.dyed(Ink::One(RED))[(24 + 12) * 4..][..4], [0, 0, 128, 128]);
-        assert!(matches!(Ink::between(((0.0, 0.0), RED), ((9.0, 0.0), RED)), Ink::One(colour) if colour == RED));
+        assert_eq!(cover.dyed(&Ink::One(RED))[(24 + 12) * 4..][..4], [0, 0, 128, 128]);
+        assert!(matches!(Ink::evenly((0.0, 0.0), (9.0, 0.0), &[RED]), Ink::One(colour) if colour == RED));
     }
 
     #[test]
     fn cells_lie_on_whole_pixels_of_the_window() {
         let grid = Grid { scale: 1.5, corner: (10.3, 20.9), window: (1500.0, 900.0) };
         let (from, to) = ((100.0, 50.0), (140.2, 61.7));
-        let ink = Ink::Two((from, RED), (to, BLUE));
+        let ink = Ink::evenly(from, to, &[RED, BLUE]);
         let cell = Cell::new(Strokes { ink, ..strokes(vec![from, to], 5.0) }, &grid).expect("it's in the window");
         assert_eq!((cell.at.0.fract(), cell.at.1.fract(), cell.wide % GROUP), (0.0, 0.0, 0));
         // All of it has room, and not much more.
@@ -597,7 +701,7 @@ mod tests {
         }
         assert!(cell.wide < 80 && cell.high < 30, "{} {}", cell.wide, cell.high);
         // Its colours go with it.
-        let Ink::Two((from, _), (to, _)) = cell.strokes.ink else { panic!("two colours") };
+        let Ink::Through(from, to, _) = cell.strokes.ink else { panic!("two colours") };
         assert_eq!(vec![from, to], cell.strokes.ways[0]);
         // The first point is where it was.
         let place = grid.place(cell.at, (cell.wide, cell.high));
@@ -616,7 +720,7 @@ mod tests {
             assert!(cell.at.0 as usize + cell.wide <= 300 + GROUP && cell.at.1 as usize + cell.high <= 200);
             let mut cover = Cover::new(cell.wide, cell.high);
             cover.line(&cell.strokes.ways[0], cell.strokes.thick);
-            Some(cover.dyed(cell.strokes.ink).iter().any(|byte| *byte > 0))
+            Some(cover.dyed(&cell.strokes.ink).iter().any(|byte| *byte > 0))
         };
         // Out at every side, also with some pieces of it only.
         assert_eq!(

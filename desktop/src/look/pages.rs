@@ -4,7 +4,14 @@
 
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
-use super::{Hue, moves, moving::ring, rope::Leaving};
+use super::{
+    Hue, Ring, Shade,
+    colour::between,
+    line::mix,
+    moves,
+    ring::{self, GAP, THICK},
+    rope::Leaving,
+};
 use crate::zoom::px;
 
 /// How long the page before takes to go, and somebody to get there, in
@@ -23,17 +30,13 @@ pub enum Turn {
 pub struct Flight {
     pub from: Leaving,
     /// Their picture on the new page.
-    pub to: gtk::Widget,
+    pub to: Ring,
     /// What's on it.
     pub picture: gdk::Texture,
     pub hue: Hue,
     /// They're there.
     pub arrived: Box<dyn Fn()>,
 }
-
-/// On the new page the line is as thick as in the style sheet's `.tied`.
-const THICK: f64 = 2.5;
-const GAP: f64 = 2.0;
 
 glib::wrapper! {
     pub struct Pages(ObjectSubclass<imp::Pages>)
@@ -130,10 +133,6 @@ fn eased(part: f64, quick: i32) -> f64 {
     1.0 - (1.0 - part.clamp(0.0, 1.0)).powi(quick)
 }
 
-fn mix(a: f64, b: f64, part: f64) -> f64 {
-    a + (b - a) * part
-}
-
 mod imp {
     use std::cell::{Cell, RefCell};
 
@@ -212,9 +211,10 @@ mod imp {
                 snapshot.pop();
             }
             self.drawn.replace(page);
-            // Whoever flies off isn't there twice.
+            // Whoever flies off isn't there twice, with nothing left of the
+            // edge either.
             let from = self.flight.borrow().as_ref().map(|flight| {
-                let around = (flight.from.gap + flight.from.thick) as f32;
+                let around = (flight.from.gap + flight.from.thick) as f32 + 1.0;
                 flight.from.picture.inset_r(-around, -around)
             });
             if let Some(from) = from {
@@ -239,7 +239,8 @@ mod imp {
         fn draw_flight(&self, snapshot: &gtk::Snapshot) {
             let flight = self.flight.borrow();
             let Some(flight) = flight.as_ref() else { return };
-            let Some(to) = flight.to.compute_bounds(&*self.obj()) else { return };
+            let picture = flight.to.first_child();
+            let Some(to) = picture.and_then(|picture| picture.compute_bounds(&*self.obj())) else { return };
             let gone = self.gone.get() / FLIES;
             let (from, part) = (&flight.from.picture, eased(gone, 4));
             // To the side first, then up to their place: not over their name.
@@ -247,14 +248,16 @@ mod imp {
             let y = mix(f64::from(from.center().y()), f64::from(to.center().y()), eased(gone, 3));
             let across = mix(f64::from(from.width()), f64::from(to.width()), part) as f32;
             let half = across / 2.0;
+            let zoom = f64::from(px(100)) / 100.0;
+            let thick = mix(flight.from.thick, THICK * zoom, part);
+            let gap = mix(flight.from.gap, GAP * zoom, part);
+            // In the ring they have there, over what's behind that.
+            let ground = between(Shade::Ground.rgba(), flight.hue.top(), part);
+            ring::round(snapshot, flight.hue, (x, y), f64::from(across) + (gap + thick) * 2.0, thick, ground);
             let picture = graphene::Rect::new(x as f32 - half, y as f32 - half, across, across);
             snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(picture, half));
             snapshot.append_texture(&flight.picture, &picture);
             snapshot.pop();
-            let zoom = f64::from(px(100)) / 100.0;
-            let thick = mix(flight.from.thick, THICK * zoom, part);
-            let gap = mix(flight.from.gap, GAP * zoom, part);
-            ring(snapshot, (x, y), f64::from(across) + (gap + thick) * 2.0, thick, flight.hue.line());
         }
     }
 }

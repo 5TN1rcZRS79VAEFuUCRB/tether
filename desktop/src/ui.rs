@@ -2629,10 +2629,10 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     text.append(&bottom);
     let row_box = gtk::Box::new(gtk::Orientation::Horizontal, px(11));
     // Whoever is in a call is on the line.
-    let face = if call.is_some() {
-        pictures::tied(28, &conversation.title, picture.as_ref())
+    let face: gtk::Widget = if call.is_some() {
+        pictures::tied(28, &conversation.title, picture.as_ref()).upcast()
     } else {
-        pictures::avatar(38, &conversation.title, picture.as_ref())
+        pictures::avatar(38, &conversation.title, picture.as_ref()).upcast()
     };
     face.set_valign(gtk::Align::Center);
     row_box.append(&face);

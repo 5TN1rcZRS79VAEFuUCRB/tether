@@ -143,8 +143,8 @@ the pictures, and `ios/Tether/Look` has the same for the iPhone, the folder
 `look` of the Android app for Android. Everybody has two colours, one going over
 into the other, with the main colour of their picture among them, or without one
 those that go with their name (`core/src/hue.rs`). The line goes through the
-colours of everybody it passes. Computers only show the first of the two so far.
-The rest is dark and the same for everyone, in `desktop/data/style.css`.
+colours of everybody it passes. The rest is dark and the same for everyone, in
+`desktop/data/style.css`.
 
 In a video call on a phone the line runs between the pictures. Where each of
 them belongs, on any display and with whoever is there, the core says
@@ -154,10 +154,10 @@ them belongs, on any display and with whoever is there, the core says
 On computers, `desktop/src/look/moving.rs` paints whatever moves. GTK keeps the
 shape of every path it has drawn for half a minute and longer, so a line that
 sways would fill gigabytes. A `Moving` paints its lines anew for each frame,
-several times as fast as GTK does. What only turns or goes elsewhere, as the
-knots do, is a `Still`: painted once, and then moved by the graphics card. Clippy
-allows GTK's own way only where it's the very same path each time
-(`desktop/clippy.toml`).
+several times as fast as GTK does. A line that stays as it is, is a `Lasting`,
+and what only turns or goes elsewhere, as the knots do, a `Still`: painted once,
+and then moved by the graphics card. Clippy allows GTK's own way only where it's
+the very same path each time (`desktop/clippy.toml`).
 
 Nothing is to jump there. What gets higher or lower is an `Eased` (`eased.rs`),
 the mouse wheel glides (`wheel.rs`), a picture that was waited for comes up

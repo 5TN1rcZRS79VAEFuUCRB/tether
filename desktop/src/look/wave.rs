@@ -2,9 +2,13 @@
 //! How far it has played is a slider on top of it.
 
 use adw::subclass::prelude::*;
-use gtk::{gdk, glib, graphene, gsk, prelude::*};
+use gtk::{glib, graphene, prelude::*};
 
-use super::{Ink, Moving, moving::along};
+use super::{
+    Hue, Ink, Moving,
+    line::Point,
+    moving::{Fine, Lasting, along},
+};
 use crate::zoom::zoom;
 
 const THICK: f64 = 2.2;
@@ -12,6 +16,8 @@ const THICK: f64 = 2.2;
 /// the next.
 const SWING: f64 = 10.0;
 const PIECE: f64 = 5.0;
+/// How much of it there is from where it hasn't played yet.
+const REST: f32 = 0.42;
 /// The same while it's recorded.
 const LIVE: (f64, f64) = (12.0, 7.0);
 
@@ -22,10 +28,12 @@ glib::wrapper! {
 }
 
 impl Wave {
-    /// With how loud it is from its start to its end, if anybody knows.
-    pub fn new(slider: &gtk::Scale, loudness: &[u8]) -> Self {
+    /// Somebody's, with how loud it is from its start to its end, if anybody
+    /// knows.
+    pub fn new(slider: &gtk::Scale, loudness: &[u8], hue: Hue) -> Self {
         let wave: Self = glib::Object::new();
         wave.imp().loudness.replace(loudness.to_vec());
+        wave.imp().hue.set(Some(hue));
         slider.set_parent(&wave);
         slider.adjustment().connect_value_changed(glib::clone!(
             #[weak]
@@ -42,31 +50,40 @@ impl Wave {
     }
 }
 
-/// From (0, 0) to the right.
-fn swinging(width: f32, loudness: &[u8]) -> gsk::Path {
-    let (piece, swing) = ((PIECE * zoom()) as f32, (SWING * zoom()) as f32);
-    let turns = tether_core::swings(loudness, (width / piece).round() as usize);
-    let piece = width / (turns.len() - 1) as f32;
-    let builder = gsk::PathBuilder::new();
-    builder.move_to(0.0, 0.0);
+/// From there to the right.
+fn swinging((left, middle): Point, width: f64, loudness: &[u8]) -> Vec<Point> {
+    let swing = SWING * zoom();
+    let turns = tether_core::swings(loudness, (width / (PIECE * zoom())).round() as usize);
+    let piece = width / (turns.len() - 1) as f64;
+    let on = |at: usize, loud: f32| (left + at as f64 * piece, middle - f64::from(loud) * swing);
+    let mut points = vec![(left, middle)];
     for (at, two) in turns.windows(2).enumerate() {
-        let x = at as f32 * piece;
-        let (from, to) = (-two[0] * swing, -two[1] * swing);
-        builder.cubic_to(x + piece / 2.0, from, x + piece / 2.0, to, x + piece, to);
+        let (from, to) = (on(at, two[0]), on(at + 1, two[1]));
+        let half = f64::midpoint(from.0, to.0);
+        points.extend(along([from, (half, from.1), (half, to.1), to]).into_iter().skip(1));
     }
-    builder.to_path()
+    points
 }
 
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use super::*;
+
+    /// All of it, as it's played and as it isn't yet.
+    struct Drawn {
+        width: f64,
+        middle: Point,
+        fine: Fine,
+        both: [Option<Lasting>; 2],
+    }
 
     #[derive(Default)]
     pub struct Wave {
         pub slider: RefCell<Option<gtk::Scale>>,
         pub loudness: RefCell<Vec<u8>>,
-        drawn: RefCell<Option<(f32, gsk::Path)>>,
+        pub hue: Cell<Option<Hue>>,
+        drawn: RefCell<Option<Drawn>>,
     }
 
     #[glib::object_subclass]
@@ -92,44 +109,40 @@ mod imp {
     impl WidgetImpl for Wave {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let wave = self.obj();
-            let Some(slider) = self.slider.borrow().clone() else { return };
+            let (Some(slider), Some(hue)) = (self.slider.borrow().clone(), self.hue.get()) else { return };
             let trough = slider.range_rect();
             let Some(from) = slider.compute_point(&*wave, &graphene::Point::new(trough.x() as f32, trough.y() as f32))
             else {
                 return;
             };
-            let (width, height) = (trough.width() as f32, wave.height() as f32);
-            if width < 1.0 {
-                return;
-            }
-            let path = {
-                let mut drawn = self.drawn.borrow_mut();
-                if drawn.as_ref().is_none_or(|(before, _)| *before != width) {
-                    *drawn = Some((width, swinging(width, &self.loudness.borrow())));
-                }
-                drawn.as_ref().map(|(_, path)| path.clone()).expect("just drawn")
-            };
+            let (width, height) = (f64::from(trough.width()), f64::from(wave.height()));
+            let Some(fine) = Fine::of(&*wave).filter(|_| width >= 1.0) else { return };
+            let (left, thick) = (f64::from(from.x()), THICK * zoom());
+            let middle = (left, height / 2.0);
+            let mut drawn = self.drawn.borrow_mut();
+            drawn.take_if(|drawn| (drawn.width, drawn.middle, drawn.fine) != (width, middle, fine));
+            let drawn = drawn.get_or_insert_with(|| {
+                let points = swinging(middle, width, &self.loudness.borrow());
+                let ink = Ink::evenly(middle, (left + width, middle.1), &hue.both());
+                let both = [ink.clone(), ink.with_alpha(REST)];
+                let both = both.map(|ink| Lasting::new(points.clone(), thick, ink, fine));
+                Drawn { width, middle, fine, both }
+            });
             let adjustment = slider.adjustment();
             let long = (adjustment.upper() - adjustment.lower()).max(1.0);
-            let played = width * ((adjustment.value() - adjustment.lower()) / long).clamp(0.0, 1.0) as f32;
-            let played = if wave.direction() == gtk::TextDirection::Rtl { width - played } else { played };
-            let thick = (THICK * zoom()) as f32;
-            let stroke = crate::look::stroke(thick);
-            stroke.set_line_cap(gsk::LineCap::Round);
-            stroke.set_line_join(gsk::LineJoin::Round);
-            let colour = wave.color();
-            let rest = gdk::RGBA::new(colour.red(), colour.green(), colour.blue(), colour.alpha() * 0.42);
-            snapshot.save();
-            snapshot.translate(&graphene::Point::new(from.x(), height / 2.0));
-            for (left, right, colour) in [(-thick, played, colour), (played, width + thick, rest)] {
-                if right > left {
-                    snapshot.push_clip(&graphene::Rect::new(left, -height / 2.0, right - left, height));
-                    #[expect(clippy::disallowed_methods)]
-                    snapshot.append_stroke(&path, &stroke, &colour);
+            let played = ((adjustment.value() - adjustment.lower()) / long).clamp(0.0, 1.0);
+            let turned = wave.direction() == gtk::TextDirection::Rtl;
+            let until = left + width * if turned { 1.0 - played } else { played };
+            let (start, end) = (left - thick, left + width + thick);
+            let [played, rest] = &drawn.both;
+            let (before, after) = if turned { (rest, played) } else { (played, rest) };
+            for (line, from, to) in [(before, start, until), (after, until, end)] {
+                if let Some(line) = line.as_ref().filter(|_| to > from) {
+                    snapshot.push_clip(&graphene::Rect::new(from as f32, 0.0, (to - from) as f32, height as f32));
+                    line.show(snapshot);
                     snapshot.pop();
                 }
             }
-            snapshot.restore();
             self.parent_snapshot(snapshot);
         }
     }
@@ -192,8 +205,9 @@ mod live {
             if widget.direction() == gtk::TextDirection::Rtl {
                 points.iter_mut().for_each(|point| point.0 = width - point.0);
             }
+            let ink = Ink::evenly((0.0, middle), (width, middle), &super::super::mine().both());
             let mut line = Moving::default();
-            line.line(points, THICK * zoom(), Ink::One(widget.color()));
+            line.line(points, THICK * zoom(), ink);
             snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, width as f32, widget.height() as f32));
             line.show(&*widget, snapshot);
             snapshot.pop();

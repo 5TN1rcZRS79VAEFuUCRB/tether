@@ -13,7 +13,8 @@ use std::{
 use gtk::{cairo, gdk, graphene, prelude::*};
 
 use super::{
-    Hue,
+    Hue, Spot,
+    colour::{part_at, way},
     knot::hitch,
     moving::{Ink, Moving, Still, along, scale_of},
 };
@@ -25,6 +26,12 @@ pub type Point = (f64, f64);
 const TALKS: f64 = 0.15;
 const SHINE: f64 = 0.6;
 const PAUSE: Duration = Duration::from_millis(600);
+
+/// Two colours less than so many degrees from each other are as good as one:
+/// between such two the line goes through another one of theirs.
+const ALIKE: f64 = 50.0;
+/// The knots are painted in so many steps from one colour to the other.
+const STEPS: f64 = 16.0;
 
 /// Where somebody belongs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -174,7 +181,7 @@ struct Hung {
     sides: (f64, f64),
     turned: f64,
     points: Vec<Point>,
-    colours: (gdk::RGBA, gdk::RGBA),
+    colours: Vec<gdk::RGBA>,
     away: bool,
 }
 
@@ -185,7 +192,7 @@ struct Loose {
     side: f64,
     /// From them on.
     points: Vec<Point>,
-    colours: (gdk::RGBA, gdk::RGBA),
+    colours: Vec<gdk::RGBA>,
     /// It was only dots.
     away: bool,
     /// How much of it is left.
@@ -220,9 +227,9 @@ pub struct Line {
     swells: bool,
     /// Behind it, for the gaps in the knots.
     ground: gdk::RGBA,
-    /// The knot in everybody's colour, for a line that's this thick, on a
-    /// screen of that scale.
-    painted: (f64, f64, HashMap<Hue, Option<Still>>),
+    /// The knots in everybody's colours, as far from one to the other as they
+    /// are, for a line that's this thick, on a screen of that scale.
+    painted: (f64, f64, HashMap<(Hue, u8), Option<Still>>),
     time: f64,
     size: Point,
 }
@@ -382,7 +389,7 @@ impl Line {
             sides: self.sides(at, false),
             turned: self.links[at].turned.at,
             points: self.path(at),
-            colours: (self.colour(at, at + 1), self.colour(at + 1, at)),
+            colours: self.colours(at),
             away: self.knots[at].who.away || self.knots[at + 1].who.away,
         }
     }
@@ -435,10 +442,10 @@ impl Line {
             if points.len() < 2 {
                 continue;
             }
-            let (mut points, mut colours) = (points.clone(), *colours);
+            let (mut points, mut colours) = (points.clone(), colours.clone());
             if back {
                 points.reverse();
-                colours = (colours.1, colours.0);
+                colours.reverse();
             }
             let side = if back { sides.1 } else { sides.0 };
             self.loose.push(Loose { who: order[who].clone(), side, points, colours, away: *away, left: 1.0 });
@@ -694,11 +701,6 @@ impl Line {
             || !self.loose.is_empty()
     }
 
-    /// Whether a piece goes round somebody to another side of them.
-    pub fn is_turning(&self) -> bool {
-        self.links.iter().any(|link| link.sides.is_some())
-    }
-
     /// While there isn't all of somebody's ring: how much there is, and from
     /// which side it goes round them, as a direction from their middle.
     pub fn closing(&self, id: &str) -> Option<(f64, f64)> {
@@ -844,9 +846,19 @@ impl Line {
         self.links.iter().map(|link| link.between.clone()).filter(|(a, b)| a != START && b != END).collect()
     }
 
-    fn colour(&self, at: usize, other: usize) -> gdk::RGBA {
-        let hue = self.knots[at].who.hue.or(self.knots[other].who.hue);
-        hue.map_or(gdk::RGBA::WHITE, Hue::line)
+    /// What a piece goes through: from what the ring of one of the two is like
+    /// where it's tied to that, to what the other's is like there.
+    fn colours(&self, at: usize) -> Vec<gdk::RGBA> {
+        let (a, b) = (&self.knots[at], &self.knots[at + 1]);
+        // Not another colour each time they sway.
+        let (one, two) = self.sides(at, self.links[at].sides.is_none());
+        let (leaves, comes) = (a.part(one), b.part(two));
+        match (a.who.hue, b.who.hue) {
+            (Some(one), Some(other)) => between((one, leaves), (other, comes)),
+            (Some(hue), None) => vec![hue.at(leaves)],
+            (None, Some(hue)) => vec![hue.at(comes)],
+            (None, None) => vec![gdk::RGBA::WHITE],
+        }
     }
 
     /// The pieces of the line, with whatever else moves, and round what they're
@@ -877,10 +889,10 @@ impl Line {
         }
         let swollen = self.thick / thick;
         for (link, who) in (0..self.links.len()).flat_map(|link| [(link, link), (link, link + 1)]) {
-            let Some((hue, at, angle, size)) = self.tied(link, who) else { continue };
-            let ground = self.ground;
-            let knot = self.painted.2.entry(hue).or_insert_with(|| {
-                let painted = paint_knot(thick, hue.line(), ground, scale);
+            let Some((Spot(hue, part), at, angle, size)) = self.tied(link, who) else { continue };
+            let (ground, step) = (self.ground, (part * STEPS).round());
+            let knot = self.painted.2.entry((hue, step as u8)).or_insert_with(|| {
+                let painted = paint_knot(thick, hue.at(step / STEPS), ground, scale);
                 painted.inspect_err(|error| tracing::debug!("can't paint a knot: {error}")).ok()
             });
             if let Some(knot) = knot {
@@ -899,20 +911,13 @@ impl Line {
             (point.0 + off.0 * part, point.1 + off.1 * part)
         };
         let points: Vec<Point> = loose.points.iter().enumerate().map(along).collect();
-        let (from, to) = (points[0], points[points.len() - 1]);
-        let on = |part: f64| (mix(from.0, to.0, part), mix(from.1, to.1, part));
-        let ink = |alpha: f32| {
-            let (one, two) = loose.colours;
-            Ink::between(
-                (on(0.12), one.with_alpha(one.alpha() * alpha)),
-                (on(0.88), two.with_alpha(two.alpha() * alpha)),
-            )
-        };
+        let ink = Ink::evenly(points[0], points[points.len() - 1], &loose.colours);
         let points = up_to(points, loose.left * loose.left);
         if loose.away {
-            moving.dashes(&points, (0.0, self.thick * 2.6), self.thick, ink(0.5 * loose.left as f32));
+            let ink = ink.with_alpha(0.5 * loose.left as f32);
+            moving.dashes(&points, (0.0, self.thick * 2.6), self.thick, ink);
         } else {
-            moving.line(points, self.thick, ink(1.0));
+            moving.line(points, self.thick, ink);
         }
     }
 
@@ -935,34 +940,26 @@ impl Line {
             points.reverse();
         }
         let points = up_to(points, there);
-        // Near each of them it's all in their colour.
-        let on = |part: f64| (mix(from.0, to.0, part), mix(from.1, to.1, part));
-        let ink = |alpha: f32| {
-            let of = |at: usize, other: usize| {
-                let colour = self.colour(at, other);
-                colour.with_alpha(colour.alpha() * alpha)
-            };
-            Ink::between((on(0.12), of(at, at + 1)), (on(0.88), of(at + 1, at)))
-        };
+        let ink = Ink::evenly(from, to, &self.colours(at));
         // To whoever is waited for it's dots, and once they're there the line
         // goes to them.
         let (to_a, to_b) = (a.halves().0, b.halves().0);
         let line = to_a.min(to_b);
         if line < 1.0 {
-            moving.dashes(&points, (0.0, self.thick * 2.6), self.thick, ink(0.5));
+            moving.dashes(&points, (0.0, self.thick * 2.6), self.thick, ink.clone().with_alpha(0.5));
         }
         if line > 0.0 {
             let mut points = points;
             if line < 1.0 && (to_a < to_b) != back {
                 points.reverse();
             }
-            moving.line(up_to(points, line), self.thick, ink(1.0));
+            moving.line(up_to(points, line), self.thick, ink);
         }
     }
 
-    /// Where a piece meets somebody, it's tied to the ring round them: in
-    /// their colour, where, which way it's turned, and how large it is.
-    fn tied(&self, link: usize, who: usize) -> Option<(Hue, Point, f64, f64)> {
+    /// Where a piece meets somebody, it's tied to the ring round them: in the
+    /// colour of that, where, which way it's turned, and how large it is.
+    fn tied(&self, link: usize, who: usize) -> Option<(Spot, Point, f64, f64)> {
         let knot = &self.knots[who];
         let there = ((knot.grown - 0.75) * 4.0).min(knot.halves().1 * 4.0).min(1.0);
         if knot.end || there <= 0.0 {
@@ -976,8 +973,20 @@ impl Line {
             return None;
         }
         let middle = (at.0 - angle.cos() * half, at.1 - angle.sin() * half);
-        Some((knot.who.hue?, middle, angle, there))
+        let home = self.sides(link, self.links[link].sides.is_none());
+        let part = knot.part(if link == who { home.0 } else { home.1 });
+        Some((Spot(knot.who.hue?, part), middle, angle, there))
     }
+}
+
+/// What the line goes through from one to the other, as far along their colours
+/// as each of the two is there.
+fn between((one, leaves): (Hue, f64), (other, comes): (Hue, f64)) -> Vec<gdk::RGBA> {
+    let (from, to, by) = (Spot(one, leaves), Spot(other, comes), Spot(other, 1.0 - comes));
+    if from.apart(to) >= ALIKE {
+        return way(from, to);
+    }
+    way(from, by).into_iter().chain(way(by, to).into_iter().skip(1)).collect()
 }
 
 /// The knot, with gaps around all its parts.
@@ -1015,6 +1024,13 @@ impl Knot {
         let round = self.seat.height.is_none();
         let (loud, raised) = if round { (0.03, 0.04) } else { (0.006, 0.008) };
         (1.0 - (1.0 - grown).powi(3)) * (1.0 + self.loud * loud + self.raised * raised)
+    }
+
+    /// How far from their first colour to their second the ring round them is
+    /// on that side.
+    fn part(&self, side: f64) -> f64 {
+        let (at, (x, y)) = (self.seat.at, self.edge(side, true));
+        part_at((x - at.0, y - at.1), (self.seat.width, self.seat.high()))
     }
 
     /// Where their edge is in that direction; at `home`, where they belong.

@@ -3,8 +3,10 @@
 
 use std::{cell::RefCell, collections::HashMap, sync::LazyLock};
 
-use gtk::gdk;
-use tether_core::Tone;
+use gtk::{gdk, pango};
+use tether_core::{Colours, Tone};
+
+use super::line::{Point, mix};
 
 /// `light` goes from 0 to 1, `strong` from grey at 0 to about 0.3, and `hue`
 /// is an angle.
@@ -85,8 +87,9 @@ impl Shade {
     }
 }
 
-/// Somebody's colour: their name, their piece of the line and whatever else
-/// is theirs wear it. The core knows what each looks like.
+/// Somebody's two colours: their name, the ring round their picture and their
+/// piece of the line go from one to the other. What's small or there to be
+/// clicked only wears the first. The core knows what each looks like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Hue(u8);
 
@@ -106,35 +109,160 @@ impl Hue {
     /// What those classes begin with.
     pub const CLASS: &str = "hue-";
 
-    /// The colour itself, for lines and names.
+    /// The first of them.
     pub fn line(self) -> gdk::RGBA {
-        let Tone { light, strong, angle } = tether_core::colours(self.0).first;
-        oklch(light, strong, angle)
+        self.at(0.0)
     }
 
-    /// Under letters in that colour.
+    /// What's between them: 0 is the first, and 1 the second.
+    pub fn at(self, part: f64) -> gdk::RGBA {
+        seen(self.tone(part.clamp(0.0, 1.0)))
+    }
+
+    /// From one to the other.
+    pub fn both(self) -> [gdk::RGBA; 3] {
+        BOTH.map(|part| self.at(part))
+    }
+
+    fn tone(self, part: f64) -> Tone {
+        let Colours { first, second, .. } = tether_core::colours(self.0);
+        Tone {
+            light: mix(first.light, second.light, part),
+            strong: mix(first.strong, second.strong, part),
+            angle: first.angle + turn(first, second) * part,
+        }
+    }
+
+    /// The same for names beside pictures, where they're lighter.
+    fn paler(self, part: f64) -> gdk::RGBA {
+        let Tone { strong, angle, .. } = self.tone(part);
+        oklch(0.87, strong * 0.8, angle)
+    }
+
+    /// Under the letters that stand for a picture, from the upper left to the
+    /// lower right, and those.
+    pub fn face(self) -> ([gdk::RGBA; 2], gdk::RGBA) {
+        let Colours { upper, lower, .. } = tether_core::colours(self.0);
+        ([upper, lower].map(seen), self.touch(0.965, 0.03))
+    }
+
+    /// Under something else in the first of them.
     pub fn ground(self) -> gdk::RGBA {
-        self.touch(0.36, 0.046)
+        self.touch(0.365, 0.073)
     }
 
-    /// A touch of it, on something this light.
+    /// Under what's on top of a chat with them.
+    pub fn top(self) -> gdk::RGBA {
+        self.touch(0.243, 0.036)
+    }
+
+    /// A touch of the first, on something this light.
     fn touch(self, light: f64, strong: f64) -> gdk::RGBA {
-        oklch(light, strong * 1.3, tether_core::colours(self.0).first.angle)
+        oklch(light, strong, tether_core::colours(self.0).first.angle)
     }
 
-    /// The names of its shades in the stylesheet, and what they are: itself,
-    /// words on it, and three dark grounds with a touch of it.
-    pub fn shades(self) -> [(&'static str, gdk::RGBA); 6] {
+    /// The names of its shades in the stylesheet, and what they are: the first
+    /// of both, words on it, and three dark grounds with a touch of it.
+    pub fn shades(self) -> [(&'static str, gdk::RGBA); 10] {
+        let ([upper, lower], letters) = self.face();
         [
             ("c", self.line()),
-            ("on", self.touch(0.215, 0.035)),
-            ("t1", self.touch(0.238, 0.02)),
-            ("t2", self.touch(0.3, 0.034)),
+            ("on", self.touch(0.215, 0.045)),
+            ("t1", self.top()),
+            ("t2", self.touch(0.305, 0.057)),
             ("t3", self.ground()),
             // Smaller words on one of those.
-            ("soft", self.touch(0.82, 0.027)),
+            ("soft", self.touch(0.82, 0.035)),
+            // Letters instead of a picture, and what's under them.
+            ("upper", upper),
+            ("lower", lower),
+            ("letters", letters),
+            // Signs after a name that's beside a picture.
+            ("after", self.paler(1.0)),
         ]
     }
+}
+
+/// So far from one to the other of somebody's colours a gradient says them.
+const BOTH: [f64; 3] = [0.0, 0.5, 1.0];
+
+fn seen(Tone { light, strong, angle }: Tone) -> gdk::RGBA {
+    oklch(light, strong, angle)
+}
+
+/// How far it is from the kind of one to that of the other, and which way:
+/// 180 degrees at most.
+fn turn(one: Tone, other: Tone) -> f64 {
+    (other.angle - one.angle + 540.0).rem_euclid(360.0) - 180.0
+}
+
+/// So far between somebody's colours.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot(pub Hue, pub f64);
+
+impl Spot {
+    fn tone(self) -> Tone {
+        self.0.tone(self.1.clamp(0.0, 1.0))
+    }
+
+    /// How different two are, in degrees round the circle of all kinds.
+    pub fn apart(self, other: Self) -> f64 {
+        turn(self.tone(), other.tone()).abs()
+    }
+}
+
+/// From somebody's colours to somebody else's, evenly. None goes through grey.
+pub fn way(from: Spot, to: Spot) -> Vec<gdk::RGBA> {
+    tether_core::way(from.tone(), to.tone()).into_iter().map(seen).collect()
+}
+
+/// That part of the way from one colour to the other.
+pub fn between(one: gdk::RGBA, other: gdk::RGBA, part: f64) -> gdk::RGBA {
+    let mixed = |one: f32, other: f32| mix(f64::from(one), f64::from(other), part) as f32;
+    gdk::RGBA::new(
+        mixed(one.red(), other.red()),
+        mixed(one.green(), other.green()),
+        mixed(one.blue(), other.blue()),
+        mixed(one.alpha(), other.alpha()),
+    )
+}
+
+/// From the middle of something that size to where the second colour of whoever
+/// it is is reached: to the right, and a little down.
+pub fn tilt((wide, high): Point) -> Point {
+    (wide * 0.45, high * 0.215)
+}
+
+/// Which part of the way from their first to their second colour is there,
+/// seen from the middle of something that size.
+pub fn part_at((x, y): Point, size: Point) -> f64 {
+    let (right, down) = tilt(size);
+    let far = (right * right + down * down).max(f64::MIN_POSITIVE);
+    (0.5 + (x * right + y * down) / far / 2.0).clamp(0.0, 1.0)
+}
+
+/// What somebody's ring is like right under it.
+pub fn under(hue: Hue) -> gdk::RGBA {
+    hue.at(part_at((0.0, 0.5), (1.0, 1.0)))
+}
+
+/// These words go from one of somebody's colours to the other; `beside` a
+/// picture they're lighter.
+pub fn dye(label: &gtk::Label, hue: Hue, beside: bool) {
+    let words = label.text();
+    let count = words.chars().count() as f64;
+    let all = pango::AttrList::new();
+    for (at, (start, letter)) in words.char_indices().enumerate() {
+        let part = (at as f64 + 0.5) / count;
+        let colour = if beside { hue.paler(part) } else { hue.at(part) };
+        let [red, green, blue] =
+            [colour.red(), colour.green(), colour.blue()].map(|part| (part * f32::from(u16::MAX)).round() as u16);
+        let mut dyed = pango::AttrColor::new_foreground(red, green, blue);
+        dyed.set_start_index(start as u32);
+        dyed.set_end_index((start + letter.len_utf8()) as u32);
+        all.insert(dyed);
+    }
+    label.set_attributes(Some(&all));
 }
 
 thread_local! {
@@ -173,6 +301,30 @@ mod tests {
         assert_eq!(hex(Shade::Link.rgba()), "#79b6f4");
         // Somebody's green: oklch(0.8 0.138 165).
         assert_eq!(hex(Hue(1).line()), "#54d9a7");
+    }
+
+    #[test]
+    fn a_ring_goes_from_one_colour_to_the_other() {
+        let size = (80.0, 80.0);
+        let (right, down) = tilt(size);
+        assert!((part_at((right, down), size) - 1.0).abs() < 1e-9);
+        assert!(part_at((-right, -down), size) < 1e-9);
+        assert_eq!(part_at((0.0, 0.0), size), 0.5);
+        // The same on every ring, however large it is.
+        assert!((part_at((0.0, 40.0), size) - part_at((0.0, 9.0), (18.0, 18.0))).abs() < 1e-9);
+        let [first, middle, second] = Hue(3).both();
+        assert_eq!((first, middle, second), (Hue(3).line(), Hue(3).at(0.5), Hue(3).at(1.0)));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn the_way_to_somebody_begins_and_ends_in_what_they_wear() {
+        for (one, other) in Hue::all().flat_map(|one| Hue::all().map(move |other| (one, other))) {
+            let way = way(Spot(one, 0.7), Spot(other, 0.2));
+            assert_eq!((way[0], way[way.len() - 1]), (one.at(0.7), other.at(0.2)), "{one:?} {other:?}");
+        }
+        // Somebody's second is 46 degrees from their first.
+        assert!(Hue::all().all(|hue| (Spot(hue, 0.0).apart(Spot(hue, 1.0)) - 46.0).abs() < 1e-6));
     }
 
     #[test]

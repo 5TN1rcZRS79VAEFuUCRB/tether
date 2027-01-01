@@ -10,7 +10,7 @@ use gtk::{
 
 use super::volume;
 use crate::{
-    look::{Hue, Wheel},
+    look::{self, Hue, Wheel},
     zoom::px,
 };
 
@@ -150,6 +150,7 @@ fn row(sound: Sound, changed: &Changed) -> Row {
         .hexpand(true)
         .css_classes(["name"])
         .build();
+    look::dye(&name, sound.hue, false);
     let reset = gtk::Button::builder().label("Reset").css_classes(["reset"]).visible(level != volume::NORMAL).build();
     let percent = gtk::Label::builder().label(in_percent(level)).css_classes(["dimmed", "numeric"]).build();
     let top = gtk::Box::builder().spacing(px(8)).build();
@@ -229,7 +230,6 @@ pub fn sign(level: f64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::look;
 
     fn sound(identity: &str, screen: bool) -> Sound {
         let name = volume::person(identity).to_owned();

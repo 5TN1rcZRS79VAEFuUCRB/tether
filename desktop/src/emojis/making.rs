@@ -292,6 +292,7 @@ impl Making {
         let heading = gtk::Box::builder().spacing(px(8)).css_classes(["message-heading"]).build();
         let sender = gtk::Label::builder().label(&name).css_classes(["sender"]).build();
         sender.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        look::dye(&sender, look::hue_of(&name), false);
         heading.append(&sender);
         if let Ok(now) = glib::DateTime::now_local() {
             let time = gtk::Label::builder().label(clock::time(&now)).css_classes(["meta"]).build();

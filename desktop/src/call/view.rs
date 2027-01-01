@@ -579,6 +579,7 @@ impl CallWindow {
         };
         let label = gtk::Label::builder().label(&shown).ellipsize(gtk::pango::EllipsizeMode::End).build();
         label.set_max_width_chars(if screen { 28 } else { 18 });
+        look::dye(&label, hue, true);
         let sign = |icon: &str| gtk::Image::builder().icon_name(icon).visible(false).build();
         let (muted, sharing) = (sign("microphone-disabled-symbolic"), sign("video-display-symbolic"));
         muted.set_tooltip_text(Some("Muted"));
@@ -1344,6 +1345,7 @@ fn waiting(conversation: &str, picture: Option<&gdk::Texture>, hue: Hue) -> (Mem
         .max_width_chars(24)
         .css_classes(["call-name"])
         .build();
+    look::dye(&name, hue, true);
     let status = gtk::Label::builder()
         .wrap(true)
         .max_width_chars(34)

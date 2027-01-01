@@ -56,7 +56,11 @@ impl Offer {
             }
         };
         line.append(&face);
-        line.append(&gtk::Label::new(Some(name)));
+        let label = gtk::Label::new(Some(name));
+        if let Self::Person { name, .. } = self {
+            look::dye(&label, look::hue_of(name), false);
+        }
+        line.append(&label);
         if matches!(self, Self::Emoji(Offered { custom: Some(_), .. })) {
             let yours = gtk::Label::builder().label("Yours").halign(gtk::Align::End).hexpand(true).build();
             yours.add_css_class("yours");

@@ -101,7 +101,9 @@ impl Card {
             .valign(gtk::Align::Center)
             .hexpand(true)
             .build();
-        both.append(&line(name, "name"));
+        let whose = line(name, "name");
+        look::dye(&whose, look::hue_of(name), true);
+        both.append(&whose);
         both.append(&line(words, "said"));
         let who = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
         who.append(&pictures::tied(40, name, picture));

@@ -8,7 +8,8 @@ use super::{
     Hue, STEP, Shade,
     line::{Gliding, Line, Point, Rows, Seat, Tied},
     moves,
-    moving::{Ink, Moving, around, ring},
+    moving::{Ink, Moving, around},
+    ring,
 };
 use crate::{pictures, zoom::px};
 
@@ -381,10 +382,9 @@ mod imp {
             }
             // Whoever talks has a shine around them.
             if place.loud > 0.01 {
-                let wide = place.loud * f64::from(px(9));
-                ring(snapshot, place.at, across + wide * 2.0, wide, mate.hue.line().with_alpha(0.28));
+                ring::shine(snapshot, mate.hue, place.at, across + place.loud * f64::from(px(9)) * 2.0);
             }
-            ring(snapshot, place.at, across, line.thick * place.scale, mate.hue.line());
+            ring::round(snapshot, mate.hue, place.at, across, line.thick * place.scale, Shade::Ground.rgba());
         }
     }
 }
@@ -769,6 +769,9 @@ impl Shown {
             super::wear(avatar, mate.hue);
         }
         self.name.set_label(&mate.name);
+        if !mate.room {
+            super::dye(&self.name, mate.hue, true);
+        }
         self.said.set_label(&mate.said);
         self.said.set_visible(!mate.said.is_empty());
         let whole = if mate.said.is_empty() { mate.name.clone() } else { format!("{}, {}", mate.name, mate.said) };

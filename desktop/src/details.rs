@@ -188,6 +188,7 @@ impl Details {
             .build();
 
         let face = pictures::avatar(96, &conversation.title, picture);
+        let face = look::Ring::large(&face, look::hue_of(&conversation.title));
         let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(4)).build();
         if group && active {
             // A click on it picks another.
@@ -208,7 +209,6 @@ impl Details {
                 .build();
             head.append(&change);
         } else {
-            face.set_halign(gtk::Align::Center);
             head.append(&face);
         }
         let name = gtk::Label::builder()

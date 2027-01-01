@@ -23,7 +23,7 @@ use crate::{
     dialogs,
     emojis::{self, Said, Sign},
     files, forward,
-    look::{self, Bead, Flight, Head, Hue, Leaving, Thread, What},
+    look::{self, Bead, Flight, Head, Hue, Kind, Leaving, Strung, Thread, What},
     media::{self, Video},
     moving, people, pictures, rt,
     selection::{self, Piece, Selection, Spot},
@@ -84,6 +84,8 @@ pub struct ConversationView {
     title: gtk::Label,
     subtitle: gtk::Label,
     face: adw::Avatar,
+    /// What's round it.
+    ring: look::Ring,
     menu: gtk::MenuButton,
     call: gtk::Button,
     video_call: gtk::Button,
@@ -339,7 +341,7 @@ struct Row {
     notes: Option<gtk::Label>,
     parts: Parts,
     /// What of it is on the line.
-    beads: Vec<(gtk::Widget, Hue)>,
+    beads: Vec<Bead>,
     /// When it came: older ones are fetched from before the first.
     received_at: i64,
     /// Since when it has been coming up, if it's new.
@@ -391,7 +393,7 @@ struct Drawn {
     label: Option<gtk::Label>,
     notes: Option<gtk::Label>,
     parts: Parts,
-    beads: Vec<(gtk::Widget, Hue)>,
+    beads: Vec<Bead>,
 }
 
 /// What may get higher or lower when a message changes, come or go.
@@ -584,9 +586,10 @@ impl ConversationView {
         dialogs::hush_while_open(&menu);
         let header = Head::new("chat-top");
         // Their picture and name: a click shows who's in it.
-        let face = pictures::tied(FACE, &conversation.title, None);
+        let face = pictures::avatar(FACE, &conversation.title, None);
+        let ring = look::Ring::new(&face, look::hue_of(&conversation.title));
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        heading.append(&face);
+        heading.append(&ring);
         let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
         words.append(&title);
         words.append(&subtitle);
@@ -629,8 +632,7 @@ impl ConversationView {
         find.set_action_name(Some("conv.find"));
         header.end.append(&menu);
         // The line comes from their picture.
-        let hue = look::hue_of(&conversation.title);
-        let above = look::Piece::straight(hue);
+        let above = look::Piece::straight();
         above.set_halign(gtk::Align::Start);
         above.set_valign(gtk::Align::End);
         above.set_margin_start(px(look::LINE - 2));
@@ -794,16 +796,18 @@ impl ConversationView {
             .build();
         let picked_bar = look::Eased::new(&picked_bar);
         picked_bar.reveal(false);
-        let writing = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
+        let writing =
+            gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).margin_top(UNDER).build();
         writing.append(&reply_bar);
         writing.append(&picked_bar);
         writing.append(&composer);
         keep_clicks(&writing);
         // The line ends at your own picture, beside what you write in.
         let mine = adw::Bin::new();
-        let below = look::Piece::straight(look::hue_of(&ui.client.username()));
+        let below = look::Piece::straight();
         below.set_halign(gtk::Align::Center);
         below.set_vexpand(true);
+        thread.leads(&above, &below);
         let end = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .margin_start(px(look::LINE - MINE / 2))
@@ -817,7 +821,7 @@ impl ConversationView {
         bottom.append(&writing);
         // One goes as the other comes, and the messages go along.
         let bottom = look::Eased::new(&bottom).of_eased();
-        let instead = adw::Bin::new();
+        let instead = adw::Bin::builder().margin_top(UNDER).build();
         let instead_bar = look::Eased::new(&instead);
         instead_bar.reveal(false);
         for bar in [&bottom, &instead_bar] {
@@ -907,6 +911,7 @@ impl ConversationView {
             title,
             subtitle,
             face,
+            ring,
             menu,
             call,
             video_call,
@@ -1399,7 +1404,7 @@ impl ConversationView {
     }
 
     /// A voice message: play/pause, where it's at, and a slider to move through it.
-    fn voice_widget(self: &Rc<Self>, ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
+    fn voice_widget(self: &Rc<Self>, ui: &Rc<Ui>, attachment: &Attachment, hue: Hue) -> gtk::Widget {
         let total = attachment.duration_ms.map(tether_core::format_duration).unwrap_or_default();
         let button = gtk::Button::new();
         show_playing(&button, false);
@@ -1427,7 +1432,7 @@ impl ConversationView {
         drop(voices);
         let line = gtk::Box::builder().css_classes(["voice"]).halign(gtk::Align::Start).build();
         line.append(&button);
-        line.append(&look::Wave::new(&slider, &attachment.loudness));
+        line.append(&look::Wave::new(&slider, &attachment.loudness, hue));
         line.append(&controls.label);
         line.append(&controls.speed);
         // Redrawn while playing: take over the new controls.
@@ -1691,12 +1696,16 @@ impl ConversationView {
     /// The line through what's drawn now.
     fn show_line(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let mut beads = Vec::new();
+        let mut beads: Vec<Strung> = Vec::new();
         for row in self.rows.borrow().iter() {
-            for (at, (widget, hue)) in row.beads.iter().enumerate() {
-                let key = format!("{at} {}", row.shown.message.id);
-                beads.push(Bead { key, widget: widget.clone(), hue: *hue });
+            if let Some(last) = beads.last_mut().filter(|_| row.beads.is_empty() && row.shown.part != Part::Follows) {
+                last.more.push(row.widget.clone());
             }
+            beads.extend(row.beads.iter().enumerate().map(|(at, bead)| Strung {
+                key: format!("{at} {}", row.shown.message.id),
+                bead: bead.clone(),
+                more: Vec::new(),
+            }));
         }
         self.thread.set_beads(beads);
         self.show_readers();
@@ -1766,7 +1775,9 @@ impl ConversationView {
         match message {
             Some(message) => {
                 self.reply_who.set_label(if message.outgoing { "yourself" } else { &message.sender_username });
-                look::wear(&self.reply_bar, look::hue_of(&message.sender_username));
+                let hue = look::hue_of(&message.sender_username);
+                look::wear(&self.reply_bar, hue);
+                look::dye(&self.reply_who, hue, false);
                 let about = message.body.preview();
                 let (sign, words) = sign_of(&about);
                 self.reply_sign.set_icon_name(sign);
@@ -1813,7 +1824,7 @@ impl ConversationView {
         let thread = self.thread.downgrade();
         Some(Flight {
             from,
-            to: self.face.clone().upcast(),
+            to: self.ring.clone(),
             picture: picture.or_else(|| pictures::face(&title, None))?,
             hue: look::hue_of(&title),
             arrived: Box::new(move || {
@@ -1902,7 +1913,7 @@ impl ConversationView {
         let hue = look::hue_of(&conversation.title);
         look::wear(&self.root, hue);
         look::wear(&self.face, hue);
-        self.above.set_hue(hue);
+        self.ring.set_hue(hue);
         let username = ui.client.username();
         // What's sent is yours.
         look::wear(&self.send, look::hue_of(&username));
@@ -3090,6 +3101,14 @@ impl ConversationView {
         }
     }
 
+    /// Somebody else's colours in this chat: yours beside what the others say.
+    fn other_hue(&self, ui: &Ui, message: &Message) -> Hue {
+        let mine = look::hue_of(&ui.client.username());
+        let members = self.members.borrow();
+        let mut others = members.iter().map(|member| look::hue_of(&member.username)).filter(|hue| *hue != mine);
+        if message.outgoing { others.next().unwrap_or(mine) } else { mine }
+    }
+
     /// One message, in a flat list: a heading with the sender and time
     /// when a new run of messages starts, then the message itself. Where it's
     /// on the screen already, it goes on from how that is.
@@ -3109,10 +3128,13 @@ impl ConversationView {
             // Shown with the first of its album.
             return nothing(gtk::Box::new(gtk::Orientation::Vertical, 0));
         }
-        let name = if message.sender_username.is_empty() { "You" } else { &message.sender_username };
+        let name = sender(message);
         let hue = look::hue_of(name);
+        let other = self.other_hue(ui, message);
         let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let mut beads: Vec<(gtk::Widget, Hue)> = add_dividers(&row, day.as_deref(), *new, hue).into_iter().collect();
+        let bead = |widget: gtk::Widget, kind| Bead { widget, hue, other, kind };
+        let wound = add_dividers(&row, day.as_deref(), *new, (hue, other));
+        let mut beads: Vec<Bead> = wound.map(|wound| bead(wound.upcast(), Kind::Day)).into_iter().collect();
         if let MessageBody::Notice { text } = &message.body {
             let dot = look::Piece::dot(hue);
             let label = gtk::Label::builder()
@@ -3126,7 +3148,7 @@ impl ConversationView {
             line.set_margin_top(px(10));
             line.set_margin_bottom(px(4));
             row.append(&line);
-            beads.push((dot.upcast(), hue));
+            beads.push(bead(dot.upcast(), Kind::Happened));
             return Drawn { beads, ..nothing(row) };
         }
 
@@ -3148,7 +3170,7 @@ impl ConversationView {
             let avatar = pictures::avatar(AVATAR, name, picture.as_ref());
             avatar.set_valign(gtk::Align::Start);
             avatar.set_margin_top(px(2));
-            beads.push((avatar.clone().upcast(), hue));
+            beads.push(bead(avatar.clone().upcast(), Kind::Said));
             avatar.upcast()
         } else if let MessageBody::Call { video, ended, record, .. } = &message.body {
             let missed = record.summary(*video, *ended, message.outgoing).missed;
@@ -3166,7 +3188,7 @@ impl ConversationView {
             if !*ended {
                 icon.add_css_class("on");
             }
-            beads.push((icon.clone().upcast(), hue));
+            beads.push(bead(icon.clone().upcast(), Kind::Happened));
             icon.upcast()
         } else {
             gtk::Box::builder().width_request(px(AVATAR)).build().upcast()
@@ -3187,6 +3209,7 @@ impl ConversationView {
             line.add_css_class("message-heading");
             let sender = gtk::Label::builder().label(name).xalign(0.0).build();
             sender.add_css_class("sender");
+            look::dye(&sender, hue, false);
             line.append(&sender);
             let time = gtk::Label::builder().label(time).valign(gtk::Align::Baseline).build();
             time.add_css_class("meta");
@@ -3200,10 +3223,12 @@ impl ConversationView {
             if !quote.sender_username.is_empty() {
                 let whose = &quote.sender_username;
                 let own = ui.client.username();
-                look::wear(&quoted, look::hue_of(if whose == "You" { &own } else { whose }));
+                let hue = look::hue_of(if whose == "You" { &own } else { whose });
+                look::wear(&quoted, hue);
                 quoted.append(&pictures::avatar(17, whose, self.picture_by_name(ui, whose).as_ref()));
                 let who = gtk::Label::builder().label(whose).xalign(0.0).build();
                 who.add_css_class("sender");
+                look::dye(&who, hue, false);
                 quoted.append(&who);
             }
             if let Some(picture) = &quote.picture {
@@ -3261,7 +3286,7 @@ impl ConversationView {
                 words = Some(label.clone());
                 self.air.place(&message.id, &What::Words, shown, Some(&label))
             }
-            MessageBody::Attachment(attachment) if attachment.voice => self.voice_widget(ui, attachment),
+            MessageBody::Attachment(attachment) if attachment.voice => self.voice_widget(ui, attachment, hue),
             MessageBody::Attachment(_) if let Part::Leads(members) = part => self.album_widget(ui, members),
             MessageBody::Attachment(attachment) => self.attachment_widget(ui, message, attachment),
             MessageBody::Call { call_id, video, ended, record } => {
@@ -3272,6 +3297,7 @@ impl ConversationView {
                 // Who called, where that isn't clear.
                 if !message.outgoing && !self.others.borrow().is_empty() {
                     let who = gtk::Label::builder().label(name).css_classes(["sender"]).build();
+                    look::dye(&who, hue, false);
                     line.append(&who);
                 }
                 let label = text_label(&summary.text);
@@ -3838,7 +3864,7 @@ impl ConversationView {
             place(What::Pictures, self.picture_widget(ui, sight));
         } else {
             if files::mime_of(attachment).starts_with("audio/") {
-                column.append(&self.voice_widget(ui, attachment));
+                column.append(&self.voice_widget(ui, attachment, look::hue_of(sender(message))));
             }
             place(What::File(message.id.clone()), files::card(ui, attachment));
         }
@@ -5174,6 +5200,11 @@ fn editable(message: &Message) -> bool {
     message.outgoing && matches!(message.body, MessageBody::Text { .. }) && message.status != MessageStatus::Failed
 }
 
+/// Whose message it is, as it's written over it.
+fn sender(message: &Message) -> &str {
+    if message.sender_username.is_empty() { "You" } else { &message.sender_username }
+}
+
 /// A call or a notice, rather than something someone wrote or sent.
 fn is_event(message: &Message) -> bool {
     matches!(message.body, MessageBody::Call { .. } | MessageBody::Notice { .. })
@@ -5236,6 +5267,8 @@ const AVATAR: i32 = 36;
 const MINE: i32 = 38;
 /// And of whoever is typing.
 const TYPING: i32 = 20;
+/// Between the messages and what's under them. Only the line goes through it.
+const UNDER: i32 = 3;
 
 /// In a large group, only so many are on the line where they've read to.
 const MOST_READERS: usize = 30;
@@ -5339,7 +5372,7 @@ fn beside(on_line: &impl IsA<gtk::Widget>, wide: i32, words: &impl IsA<gtk::Widg
 
 /// For a new day the line is wound round itself, and also where what's new
 /// begins.
-fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool, hue: Hue) -> Option<(gtk::Widget, Hue)> {
+fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool, (hue, other): (Hue, Hue)) -> Option<look::Piece> {
     let text = match (day, new) {
         (Some(day), true) => format!("{day} · New"),
         (Some(day), false) => day.to_owned(),
@@ -5351,14 +5384,22 @@ fn add_dividers(row: &gtk::Box, day: Option<&str>, new: bool, hue: Hue) -> Optio
     if new {
         words.append(&gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build());
     }
-    let wound = look::Piece::wound(hue);
+    let round = if new {
+        let [first, middle, second] = look::mine().both();
+        [second, middle, first]
+    } else {
+        // From what the line comes in to what it leaves in.
+        let way = look::way(look::Spot(hue, 1.0), look::Spot(other, 0.0));
+        [way[0], way[way.len() / 2], way[way.len() - 1]]
+    };
+    let wound = look::Piece::wound(&round);
     let line = beside(&wound, 18, &words);
     line.add_css_class("divider");
     if new {
         line.add_css_class("new");
     }
     row.append(&line);
-    Some((wound.upcast(), hue))
+    Some(wound)
 }
 
 /// GIFs move.
