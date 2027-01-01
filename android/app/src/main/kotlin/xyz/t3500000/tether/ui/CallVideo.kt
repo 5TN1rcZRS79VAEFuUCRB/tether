@@ -13,6 +13,8 @@ import android.util.Rational
 import android.view.View
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,9 +41,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.toAndroidRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -184,6 +193,30 @@ internal fun VideoView(
         Shown.changed()
         onPauseOrDispose {}
     }
+}
+
+/** What somebody's camera saw last, once it has gone off: that fades away over their face. */
+@Stable
+internal class Last(val picture: ImageBitmap) {
+    private val goes = Animatable(1f)
+
+    /** How much of it is still to be seen. */
+    val there get() = goes.value
+
+    suspend fun go() {
+        goes.animateTo(0f, tween(200))
+    }
+}
+
+/** Filled with that, as it was with the video: in the [window] they have just now, in pixels. */
+internal fun Modifier.filled(last: Last, window: DrawScope.() -> Rect) = drawBehind {
+    val part = window()
+    val picture = last.picture
+    val all = covering(picture.width / picture.height.toFloat(), part.size)
+    withTransform({
+        translate(part.left + all.left, part.top + all.top)
+        scale(all.width / picture.width, all.height / picture.height, Offset.Zero)
+    }) { drawImage(picture, alpha = last.there) }
 }
 
 /**

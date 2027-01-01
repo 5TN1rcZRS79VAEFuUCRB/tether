@@ -272,7 +272,7 @@ internal fun CallLine(
                     key(mate.id) {
                         Person(
                             tether, motion, mate, seats[at], mine.takeIf { mate.you }, room, strip, named, onVolume, onTurn,
-                            taken = shows?.taken(mate.id) == true,
+                            taken = shows?.taken(mate.id) == true, last = shows?.last(mate.id),
                         )
                     }
                 }
@@ -336,6 +336,7 @@ private fun Person(
     onTurn: (() -> Unit)?,
     /** They're shown in another way already. */
     taken: Boolean,
+    last: Last?,
 ) {
     val line = motion.line
     val still = Looks.still
@@ -388,6 +389,9 @@ private fun Person(
                     if (mate.pale) Modifier.graphicsLayer { alpha = 0.5f; colorFilter = faded } else Modifier,
                 )
             }
+        }
+        if (last != null) {
+            Box(Modifier.fillMaxSize().filmOf(motion, mate.id, seat).filled(last) { motion.window(mate.id, seat).let { Rect(it.topLeft * density, it.size * density) } })
         }
         if (video != null && !strip) {
             Box(Modifier.fillMaxSize().wordsOf(motion, mate.id, seat.at)) { YourSigns(mate, quiet = false, onTurn, Modifier.align(Alignment.BottomEnd)) }

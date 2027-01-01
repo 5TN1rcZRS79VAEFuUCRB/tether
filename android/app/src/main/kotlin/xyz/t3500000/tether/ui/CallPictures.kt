@@ -43,6 +43,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -97,6 +99,7 @@ import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.livekit.android.room.Room
+import io.livekit.android.room.track.VideoTrack
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -193,7 +196,7 @@ internal class Eyes {
 }
 
 @Composable
-internal fun rememberCameras(call: Call, eyes: Eyes, mates: List<CallMate>, lost: Boolean): Cameras {
+internal fun rememberCameras(call: Call, page: CallPage, mates: List<CallMate>, lost: Boolean): Cameras {
     val room = call.room
     val yours by call.camera.collectAsStateWithLifecycle()
     val all = mates.map { mate ->
@@ -204,11 +207,24 @@ internal fun rememberCameras(call: Call, eyes: Eyes, mates: List<CallMate>, lost
             val usual = (if (sideways()) 1 / Eyes.UPRIGHT else Eyes.UPRIGHT).takeIf { mate.you }
             val shape = videoShape(room, video)?.let { 1 / it } ?: usual
             val on = if (mate.you) yours else tile?.on == true
+            val seen = remember { arrayOf<VideoTrack?>(null) }
+            val film = video.takeIf { on }
+            if (film == null) seen[0]?.let(Shown::picture)?.let { page.lasts[mate.id] = Last(it.asImageBitmap()) }
+            seen[0] = film
+            page.lasts[mate.id]?.let { last ->
+                LaunchedEffect(last) {
+                    try {
+                        last.go()
+                    } finally {
+                        if (page.lasts[mate.id] === last) page.lasts -= mate.id
+                    }
+                }
+            }
             Eyes.Eye(mate.id, shape.takeIf { on }, on, mate.tile != null)
         }
     }
     var again by remember(call) { mutableIntStateOf(0) }
-    val cameras = remember(all, lost, again) { eyes.look(all.dropLast(1), all.last(), lost, SystemClock.elapsedRealtime()) }
+    val cameras = remember(all, lost, again) { page.eyes.look(all.dropLast(1), all.last(), lost, SystemClock.elapsedRealtime()) }
     LaunchedEffect(cameras) {
         delay((cameras.until ?: return@LaunchedEffect) - SystemClock.elapsedRealtime())
         again++
@@ -238,6 +254,9 @@ internal class CallPage {
 
     /** The shared screen over that one, or by itself. */
     val screen = Solo()
+
+    /** Of those whose camera has just gone off, by their id. */
+    val lasts = mutableStateMapOf<String, Last>()
 
     /** What they're shown on. */
     var all: LayoutCoordinates? = null
@@ -290,6 +309,8 @@ internal data class Shows(private val page: CallPage, private val way: Way, val 
 
     /** They're shown in the new way already. */
     fun taken(id: String) = goes && id in others
+
+    fun last(id: String) = page.lasts[id]
 
     /** Where that is on the page, in pixels. */
     fun onPage(what: LayoutCoordinates): Offset? = page.all?.takeIf { it.isAttached }?.localPositionOf(what, Offset.Zero)
@@ -428,7 +449,10 @@ internal fun CallPictures(
                                 }
                             }
                         }
-                        Picture(tether, room, stage, mate, place, cameras.shapes[mate.id], zoom.takeIf { at == alone }, touch, shows.taken(mate.id)) {
+                        Picture(
+                            tether, room, stage, mate, place, cameras.shapes[mate.id], zoom.takeIf { at == alone }, touch, shows.taken(mate.id),
+                            shows.last(mate.id),
+                        ) {
                             if (mate.you) Box(Modifier.fillMaxSize().beside(stage)) {
                                 val turns = actions.onTurn.takeIf { mate.id in cameras.shapes }
                                 when (place.kind) {
@@ -573,6 +597,7 @@ private fun Picture(
     modifier: Modifier,
     /** They're shown in another way already. */
     taken: Boolean,
+    last: Last?,
     over: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current.density
@@ -622,6 +647,7 @@ private fun Picture(
                     }
                 }
             }
+            if (last != null) Box(Modifier.fillMaxSize().filled(last) { Rect(Offset.Zero, size) })
         }
         over()
     }

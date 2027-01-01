@@ -253,7 +253,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
     val others = tiles.filter { !it.local }
     val screen = others.firstOrNull { it.screen }
     val mates = matesOf(call, calls)
-    val now = rememberCameras(call, page.eyes, mates, lost = status != null && others.isNotEmpty())
+    val now = rememberCameras(call, page, mates, lost = status != null && others.isNotEmpty())
     val pictures = now.pictures
     // They go as they were.
     val last = remember(call) { arrayOf(now) }
