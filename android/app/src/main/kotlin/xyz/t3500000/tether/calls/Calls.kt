@@ -621,6 +621,7 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
                 (event.publication as? RemoteTrackPublication)?.let { call.incoming?.subscribed(event.participant, it) }
                 Volumes.apply(event.room)
             }
+            is RoomEvent.TrackUnpublished -> (event.publication as? RemoteTrackPublication)?.isTakenBack()
             is RoomEvent.TrackE2EEStateEvent -> {
                 val identity = event.participant.identity?.value ?: return
                 Log.i("Tether", "call encryption $identity ${event.publication.source}: ${event.state}")

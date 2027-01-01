@@ -161,9 +161,9 @@ class Call(
         fun add(participant: Participant, local: Boolean) {
             val identity = participant.identity?.value ?: return
             val name = if (local) "You" else participant.name?.takeIf { it.isNotBlank() } ?: identity
-            val microphone = participant.getTrackPublication(Track.Source.MICROPHONE)
-            val camera = participant.getTrackPublication(Track.Source.CAMERA)
-            val screen = participant.getTrackPublication(Track.Source.SCREEN_SHARE)
+            val microphone = participant.sends(Track.Source.MICROPHONE)
+            val camera = participant.sends(Track.Source.CAMERA)
+            val screen = participant.sends(Track.Source.SCREEN_SHARE)
             val broken = identity in undecryptable
             tiles += Tile(
                 key = identity,
@@ -183,7 +183,7 @@ class Call(
                 },
                 speaking = participant.isSpeaking,
             )
-            val screenSound = participant.getTrackPublication(Track.Source.SCREEN_SHARE_AUDIO)?.track != null
+            val screenSound = participant.sends(Track.Source.SCREEN_SHARE_AUDIO)?.track != null
             if (screen != null) {
                 val label = if (local) "Your screen" else "$name's screen"
                 tiles += Tile(
@@ -211,7 +211,7 @@ class Call(
         voices = buildMap {
             for (participant in room.remoteParticipants.values + room.localParticipant) {
                 val identity = participant.identity?.value ?: continue
-                val track = participant.getTrackPublication(Track.Source.MICROPHONE)?.track as? AudioTrack ?: continue
+                val track = participant.sends(Track.Source.MICROPHONE)?.track as? AudioTrack ?: continue
                 val known = before[identity]?.takeIf { (theirs) -> theirs === track }
                 put(identity, known ?: (track to Listening().also(track::addSink)))
             }

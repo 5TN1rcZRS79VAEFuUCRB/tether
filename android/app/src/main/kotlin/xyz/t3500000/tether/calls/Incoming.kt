@@ -15,11 +15,15 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.ConnectionQuality
+import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.participant.RemoteParticipant
 import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.TrackPublication
 import io.livekit.android.room.track.VideoQuality
 import io.livekit.android.room.track.VideoTrack
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +43,22 @@ import xyz.t3500000.tether.core.CallSize
 import xyz.t3500000.tether.core.CallSource
 import xyz.t3500000.tether.core.CallTrack
 import xyz.t3500000.tether.core.CallWatch
+
+/** For the main thread. */
+private val takenBack: MutableSet<TrackPublication> = Collections.newSetFromMap(WeakHashMap())
+
+/**
+ * Whoever sent this doesn't any more. If that happens just as it comes in, LiveKit counts it among what they send all the
+ * same, until there's other news of them: their face was all there was to see then, as if their camera were on.
+ */
+fun RemoteTrackPublication.isTakenBack() {
+    takenBack += this
+}
+
+/** What somebody sends, or you do. */
+val Participant.sends: List<TrackPublication> get() = trackPublications.values.filter { it !in takenBack }
+
+fun Participant.sends(source: Track.Source): TrackPublication? = getTrackPublication(source)?.takeIf { it !in takenBack }
 
 /** Where the videos of a call are on screen, and how big. For the main thread. */
 object Shown {
@@ -235,7 +255,7 @@ class Incoming(
     }
 
     private fun publications(): List<Pair<RemoteParticipant, RemoteTrackPublication>> = room.remoteParticipants.values.flatMap { someone ->
-        someone.trackPublications.values.mapNotNull { publication -> (publication as? RemoteTrackPublication)?.let { someone to it } }
+        someone.sends.mapNotNull { publication -> (publication as? RemoteTrackPublication)?.let { someone to it } }
     }
 
     private fun callTrack(someone: RemoteParticipant, publication: RemoteTrackPublication, counters: CallCounters?): CallTrack? {
