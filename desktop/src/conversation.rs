@@ -233,10 +233,8 @@ pub struct ConversationView {
     /// Each video on screen, by message: kept when its message is redrawn,
     /// so it plays on.
     videos: RefCell<HashMap<String, Rc<Video>>>,
-    /// Pictures and videos sent together, by the first message: what's in each
-    /// album, and the pages that show it. They stay open where they were when
-    /// their message is drawn again.
-    albums: RefCell<HashMap<String, (Vec<(String, String)>, gtk::Widget)>>,
+    /// Pictures and videos sent together, by the first message.
+    albums: RefCell<HashMap<String, Album>>,
     /// The message being edited, where it is in the chat.
     editing: RefCell<Option<Editing>>,
     /// What's edited is to be in view, once it has its place.
@@ -376,6 +374,14 @@ impl Shown {
             == (&other.message, &other.part, &other.time, &other.day, &other.new, &other.heading, &other.in_call)
             && *picture == other.picture
     }
+}
+
+/// Pictures and videos to swipe through. It stays open where it was when its
+/// message is drawn again.
+struct Album {
+    /// Each one's message and file.
+    shows: Vec<(String, String)>,
+    pages: gtk::Widget,
 }
 
 /// A message that was just drawn.
@@ -1396,6 +1402,7 @@ impl ConversationView {
         let length = attachment.duration_ms.filter(|ms| *ms > 0).unwrap_or(1000) as f64;
         let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, length, 100.0);
         slider.set_draw_value(false);
+        look::scrolls_past(&slider);
         // The longer it takes, the longer the line, as far as there's room.
         let most = if ui.narrow() { 180 } else { 220 };
         slider.set_width_request(px((120 + (length / 1000.0 * 3.0) as i32).min(most)));
@@ -3537,14 +3544,14 @@ impl ConversationView {
             let shows: Vec<_> = media.iter().map(|(message, one)| (message.id.clone(), one.file_id())).collect();
             let mut albums = self.albums.borrow_mut();
             let pages = match albums.get(first) {
-                Some((before, pages)) if *before == shows => {
-                    pages.unparent();
-                    pages.clone()
+                Some(album) if album.shows == shows => {
+                    album.pages.unparent();
+                    album.pages.clone()
                 }
                 _ => self.pages(ui, first, &media),
             };
             column.append(&pages);
-            albums.insert(first.to_owned(), (shows, pages));
+            albums.insert(first.to_owned(), Album { shows, pages });
         }
         for (message, attachment) in attachments.iter().filter(|(_, attachment)| !files::viewable(attachment)) {
             let file = self.attachment_widget(ui, message, &Attachment { caption: None, ..(*attachment).clone() });

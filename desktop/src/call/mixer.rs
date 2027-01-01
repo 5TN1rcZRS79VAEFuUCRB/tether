@@ -9,7 +9,10 @@ use gtk::{
 };
 
 use super::volume;
-use crate::{look::Hue, zoom::px};
+use crate::{
+    look::{Hue, Wheel},
+    zoom::px,
+};
 
 const WIDE: i32 = 250;
 
@@ -93,6 +96,7 @@ impl Mixer {
             .propagate_natural_width(true)
             .max_content_height(most)
             .build();
+        Wheel::new(&scroller);
         let popover = gtk::Popover::builder().child(&scroller).css_classes(["mixer"]).build();
         popover.update_property(&[gtk::accessible::Property::Label("Volume")]);
         let mixer = Self { popover, list, rows: RefCell::default(), changed: Rc::new(changed) };

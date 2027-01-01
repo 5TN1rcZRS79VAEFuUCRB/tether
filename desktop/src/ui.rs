@@ -1252,6 +1252,8 @@ impl Ui {
         self.watch_sleep(sleeping, check.clone());
         let input = gtk::EventControllerLegacy::new();
         input.set_propagation_phase(gtk::PropagationPhase::Capture);
+        // In a dialog, too.
+        input.set_propagation_limit(gtk::PropagationLimit::None);
         input.connect_event(clone!(
             #[strong]
             touched,

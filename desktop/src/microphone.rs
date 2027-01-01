@@ -34,6 +34,7 @@ use crate::{
         ring::{self, Sound},
     },
     devices::{self, Devices},
+    look::scrolls_past,
     zoom::px,
 };
 
@@ -665,6 +666,7 @@ pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
     scale.set_width_request(px(200));
     scale.add_mark(100.0, gtk::PositionType::Bottom, None);
     scale.set_value(current.volume * 100.0);
+    scrolls_past(&scale);
     let volume = adw::ActionRow::builder().title("Volume").build();
     let percent = |value: f64| format!("{value:.0}%");
     volume.set_subtitle(&percent(current.volume * 100.0));

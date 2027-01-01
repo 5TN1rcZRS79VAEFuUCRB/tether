@@ -99,6 +99,7 @@ impl NotThere {
             .propagate_natural_width(true)
             .max_content_height(px(HIGH))
             .build();
+        look::Wheel::new(&scroller);
         let inside = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(px(WIDE)).build();
         inside.append(&title);
         inside.append(&scroller);

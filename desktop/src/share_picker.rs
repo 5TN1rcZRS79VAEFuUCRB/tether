@@ -183,6 +183,7 @@ fn show(application: &adw::Application, sources: Rc<Vec<Source>>, chosen: Rc<Ref
         .width_request(720)
         .height_request(440)
         .build();
+    crate::look::Wheel::new(&scroller);
 
     let cancel = gtk::Button::with_label("Cancel");
     let share = gtk::Button::builder().label("Share").sensitive(false).build();

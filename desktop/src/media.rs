@@ -378,6 +378,7 @@ impl Video {
         let place = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
         place.set_hexpand(true);
         place.update_property(&[gtk::accessible::Property::Label("Position")]);
+        look::scrolls_past(&place);
         let time = gtk::Label::new(None);
         time.add_css_class("numeric");
         time.add_css_class("meta");

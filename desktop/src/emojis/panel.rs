@@ -14,6 +14,7 @@ use tether_core::{Offered, emoji};
 use super::making;
 use crate::{
     dialogs,
+    look::Wheel,
     ui::Ui,
     zoom::{among_letters, px},
 };
@@ -98,6 +99,7 @@ mod imp {
         pub(super) made: OnceCell<Then>,
         pub(super) search: gtk::SearchEntry,
         pub(super) scroller: gtk::ScrolledWindow,
+        pub(super) wheel: OnceCell<Wheel>,
         pub(super) place: gtk::Fixed,
         pub(super) tabs: gtk::Box,
         /// The button for each part, and where that begins.
@@ -191,6 +193,7 @@ impl Panel {
         scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroller.set_size_request(wide(), px(HIGH));
         scroller.set_child(Some(&imp.place));
+        let _ = imp.wheel.set(Wheel::new(scroller));
         let scrolled = scroller.vadjustment();
         let follow = clone!(
             #[weak]
@@ -333,17 +336,25 @@ impl Panel {
         old.values().for_each(|line| imp.place.remove(line));
         *imp.lines.borrow_mut() = lines;
         imp.place.set_size_request(wide(), high);
-        imp.scroller.vadjustment().set_value(0.0);
+        if let Some(wheel) = imp.wheel.get() {
+            wheel.stop();
+        }
+        // GTK itself only finds out how far it goes now at the next layout.
+        let (scrolled, high) = (imp.scroller.vadjustment(), f64::from(high));
+        let page = scrolled.page_size();
+        scrolled.configure(0.0, 0.0, high.max(page), scrolled.step_increment(), scrolled.page_increment(), page);
         self.scrolled();
     }
 
     fn go_to(&self, top: i32) {
-        // All of it again, if something was looked for.
-        if !self.imp().search.text().is_empty() {
-            self.imp().search.set_text("");
-            self.fill();
+        let imp = self.imp();
+        if !imp.search.text().is_empty() {
+            // Which brings all of it back.
+            imp.search.set_text("");
+            imp.scroller.vadjustment().set_value(f64::from(top));
+        } else if let Some(wheel) = imp.wheel.get() {
+            wheel.go_to(f64::from(top));
         }
-        self.imp().scroller.vadjustment().set_value(f64::from(top));
     }
 
     /// The first emoji that can be seen.
@@ -388,11 +399,12 @@ impl Panel {
             imp.there.borrow_mut().insert(at, widget);
         }
         drop(lines);
-        // Which part this is.
+        // Which part this is, or will be in a moment.
         let looked_for = !imp.search.text().is_empty();
         let parts = imp.parts.borrow();
-        let end = scrolled.upper() - scrolled.page_size() - scrolled.value() < 1.0;
-        let now = match parts.iter().rposition(|(_, top)| f64::from(*top) <= scrolled.value() + 4.0) {
+        let value = scrolled.value() - imp.wheel.get().map_or(0.0, Wheel::left);
+        let end = scrolled.upper() - scrolled.page_size() - value < 1.0;
+        let now = match parts.iter().rposition(|(_, top)| f64::from(*top) <= value + 4.0) {
             // The last one can be too short to get to the top.
             Some(at) if end && at > 0 => Some(parts.len() - 1),
             now => now,

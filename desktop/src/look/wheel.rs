@@ -11,14 +11,20 @@ use super::Way;
 const PULL: f64 = 28.0;
 /// How far a row goes to the side for every notch.
 const STEP: f64 = 80.0;
+/// For so long after a notch the next one is the list's as well, whatever is
+/// under the pointer by then. In microseconds.
+const HOLDS: i64 = 400_000;
 /// Lists that do have this class.
 const GLIDES: &str = "glides";
 
-/// Every list in that window does, once the wheel turns over it.
+/// Every list in that window does, once the wheel turns over it, and those in
+/// its dialogs. A menu that closes on a click elsewhere keeps the wheel to
+/// itself: a list in there needs a `Wheel` of its own.
 pub fn glide_in(window: &impl IsA<gtk::Widget>) {
     let turns = gtk::EventControllerScroll::builder()
         .flags(gtk::EventControllerScrollFlags::VERTICAL)
         .propagation_phase(gtk::PropagationPhase::Capture)
+        .propagation_limit(gtk::PropagationLimit::None)
         .build();
     turns.connect_scroll(|turns, _, _| {
         // What's under it may be in a menu, which has a place of its own.
@@ -39,6 +45,17 @@ pub fn glide_in(window: &impl IsA<gtk::Widget>) {
     window.add_controller(turns);
 }
 
+/// The wheel goes on past this slider. GTK would move it instead, by half of
+/// all there is for every notch: whoever scrolled past had their microphone
+/// silent, or twice as loud.
+pub fn scrolls_past(slider: &gtk::Scale) {
+    for controller in slider.observe_controllers().iter::<glib::Object>().flatten() {
+        if let Ok(turns) = controller.downcast::<gtk::EventControllerScroll>() {
+            turns.set_propagation_phase(gtk::PropagationPhase::None);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Wheel(Rc<State>);
 
@@ -48,6 +65,8 @@ struct State {
     way: Cell<Way>,
     last: Cell<i64>,
     ticking: Cell<bool>,
+    /// When the last notch was.
+    turned: Cell<i64>,
 }
 
 impl Wheel {
@@ -69,22 +88,36 @@ impl Wheel {
             way: Cell::default(),
             last: Cell::default(),
             ticking: Cell::default(),
+            turned: Cell::default(),
         };
         let wheel = Self(Rc::new(state));
         let turns = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         let this = wheel.clone();
         turns.connect_scroll(move |turns, _, by| {
-            // A touchpad does so by itself, and Shift goes sideways.
-            let other = turns.current_event_state().intersects(
-                gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK,
-            );
-            if turns.unit() == gdk::ScrollUnit::Wheel && !other && this.turn(by) {
+            if is_wheel(turns) && this.turn(by) {
+                this.0.turned.set(glib::monotonic_time());
                 return glib::Propagation::Stop;
             }
             this.stop();
             glib::Propagation::Proceed
         });
         scroller.add_controller(turns);
+        // A slider that comes under the pointer meanwhile isn't meant.
+        let holds = gtk::EventControllerScroll::builder()
+            .flags(gtk::EventControllerScrollFlags::VERTICAL)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let this = wheel.clone();
+        holds.connect_scroll(move |turns, _, by| {
+            let now = glib::monotonic_time();
+            if !is_wheel(turns) || now - this.0.turned.get() > HOLDS {
+                return glib::Propagation::Proceed;
+            }
+            this.0.turned.set(now);
+            this.turn(by);
+            glib::Propagation::Stop
+        });
+        scroller.add_controller(holds);
         scroller.add_css_class(GLIDES);
         wheel
     }
@@ -98,29 +131,51 @@ impl Wheel {
         self.0.way.get() != Way::default()
     }
 
+    /// How far it still has to go.
+    pub fn left(&self) -> f64 {
+        self.0.way.get().left
+    }
+
     /// It's going somewhere else now.
     pub fn stop(&self) {
         self.0.way.take();
+    }
+
+    /// Go there. From far away only the last page of the way is seen.
+    pub fn go_to(&self, to: f64) {
+        let Some(scroller) = self.0.scroller.upgrade() else { return };
+        let adjustment = self.adjustment(&scroller);
+        let page = adjustment.page_size();
+        let to = to.clamp(0.0, (adjustment.upper() - page).max(0.0));
+        let from = adjustment.value().clamp(to - page, to + page);
+        if self.set_out(&scroller, from - to) {
+            adjustment.set_value(from);
+        } else {
+            self.stop();
+            adjustment.set_value(to);
+        }
     }
 
     /// That many notches on. `false` when it's at the end already, or isn't to
     /// glide.
     fn turn(&self, by: f64) -> bool {
         let Some(scroller) = self.0.scroller.upgrade() else { return false };
-        let Some(clock) = scroller.frame_clock().filter(|_| scroller.settings().is_gtk_enable_animations()) else {
-            return false;
-        };
         let adjustment = self.adjustment(&scroller);
         let (value, page) = (adjustment.value(), adjustment.page_size());
-        let mut way = self.0.way.get();
-        let goal = value - way.left;
+        let goal = value - self.left();
         // As far for a notch as GTK goes.
         let far = if self.0.sideways { STEP } else { page.powf(2.0 / 3.0) };
         let next = (goal + by * far).clamp(0.0, (adjustment.upper() - page).max(0.0));
-        if next == goal && !self.turns() {
+        (next != goal || self.turns()) && self.set_out(&scroller, value - next)
+    }
+
+    /// It's that far from where it's to be. `false` when nothing is to glide.
+    fn set_out(&self, scroller: &gtk::ScrolledWindow, left: f64) -> bool {
+        let Some(clock) = scroller.frame_clock().filter(|_| scroller.settings().is_gtk_enable_animations()) else {
             return false;
-        }
-        way.left = value - next;
+        };
+        let mut way = self.0.way.get();
+        way.left = left;
         self.0.way.set(way);
         if self.0.ticking.replace(true) {
             return true;
@@ -146,4 +201,12 @@ impl Wheel {
         });
         true
     }
+}
+
+/// Not a touchpad, which glides by itself, nor Shift, which goes sideways.
+fn is_wheel(turns: &gtk::EventControllerScroll) -> bool {
+    turns.unit() == gdk::ScrollUnit::Wheel
+        && !turns
+            .current_event_state()
+            .intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK)
 }

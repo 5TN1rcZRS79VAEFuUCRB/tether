@@ -478,7 +478,7 @@ impl Piece {
         self.far.set(Some(off.0.hypot(off.1) + apart));
         // Where a line stands now.
         let line = |(old, new): (&Line, &Line)| now.1 + mix(new.stands - to, old.stands - from, left);
-        let end = pairs().last().map(|(old, new)| line((old, new)) + new.end - new.stands);
+        let end = pairs().next_back().map(|(old, new)| line((old, new)) + new.end - new.stands);
         self.end.set(end.unwrap_or(now.1 + mix(there.height() - to, words.high - from, left)));
         // What there was no room for comes out on the way.
         if let Some(room) = words.room {
