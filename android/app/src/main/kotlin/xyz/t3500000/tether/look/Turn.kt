@@ -1,7 +1,5 @@
 package xyz.t3500000.tether.look
 
-import android.os.SystemClock
-import android.view.ViewTreeObserver
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -17,7 +15,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -32,11 +29,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
 import kotlin.math.exp
@@ -45,7 +40,6 @@ import kotlin.math.min
 import kotlin.math.round
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 
 /**
  * Something on its way to where it belongs, however fast it already goes:
@@ -99,40 +93,6 @@ internal suspend fun drawn(): Long {
     }
     return last
 }
-
-/**
- * Tether is to be seen, and was already before this moment. What changes until
- * then is there at once: its window comes in, or the screen goes on, and
- * that's enough of a movement.
- */
-@Composable
-internal fun inSight(): Boolean {
-    val seen = remember { InSight() }
-    val scope = rememberCoroutineScope()
-    val view = LocalView.current
-    LifecycleStartEffect(view) {
-        // When it comes back, its first picture would be one of how it was: that waits for what has changed, if not for long.
-        var waits = seen.before
-        val until = SystemClock.uptimeMillis() + 500
-        val drawing = view.viewTreeObserver
-        val first = ViewTreeObserver.OnPreDrawListener { !waits || SystemClock.uptimeMillis() > until }
-        drawing.addOnPreDrawListener(first)
-        val looks = scope.launch {
-            withFrameNanos { waits = false }
-            drawn()
-            seen.now = true
-        }
-        onStopOrDispose {
-            looks.cancel()
-            if (drawing.isAlive) drawing.removeOnPreDrawListener(first)
-            seen.now = false
-            seen.before = true
-        }
-    }
-    return seen.now
-}
-
-private class InSight(var now: Boolean = false, var before: Boolean = false)
 
 /** A page, and how many are under it. */
 internal data class Place(val page: String?, val depth: Int) {
@@ -306,7 +266,7 @@ internal fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable
     val all = remember(pages) { listOf(Place(null, 0)) + pages.mapIndexed { at, page -> Place(page, at + 1) } }
     val turn = remember { Turn(all) }
     // Under a call there's nobody to see it.
-    turn.go(all, Looks.still || LocalCovered.current)
+    turn.go(all, Looks.jumps || LocalCovered.current)
     val around = LocalPageNow.current
     val focus = LocalFocusManager.current
     var pulled by remember { mutableStateOf(false) }

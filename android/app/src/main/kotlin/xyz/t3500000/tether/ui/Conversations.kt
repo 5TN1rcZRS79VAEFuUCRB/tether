@@ -123,6 +123,7 @@ import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalPageNow
+import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.Mate
 import xyz.t3500000.tether.look.Nothing
@@ -302,7 +303,7 @@ fun Conversations(
                                 conversation.muted -> Swipe("Unmute", Sign.Bell) { mute(conversation) }
                                 else -> Swipe("Mute", Sign.BellOff) { mute(conversation) }
                             },
-                            if (looking || looked) Modifier.animateItem(null, null, null) else Modifier.animateItem(),
+                            if (looking || looked || Looks.jumps) Modifier.animateItem(null, null, null) else Modifier.animateItem(),
                         ) {
                             ConversationRow(
                                 conversation, picture,

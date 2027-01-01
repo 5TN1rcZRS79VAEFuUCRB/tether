@@ -133,6 +133,7 @@ import xyz.t3500000.tether.look.HopsAir
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.InSight
 import xyz.t3500000.tether.look.LocalCovered
 import xyz.t3500000.tether.look.LocalGround
 import xyz.t3500000.tether.look.LocalMine
@@ -327,8 +328,10 @@ internal fun Chat(
             // meanwhile is in it already, and read now.
             if (loadedOnce) {
                 cameBack = System.currentTimeMillis()
+                val finds = scope.launch { findNew() }
+                InSight.waitFor(finds)
                 scope.launch {
-                    findNew()
+                    finds.join()
                     tether.seen(conversationId)
                 }
             }
@@ -828,9 +831,9 @@ internal fun Chat(
                 val oldest = index == rows.lastIndex
                 // A picture covers the end of the line that comes down to it.
                 val below = remember { Below { climb.about }.also { climb.rows[row.id] = it } }
-                val places = if (changing || editing != null || climb.goes || Looks.still) null else placing
+                val places = if (changing || editing != null || climb.goes || Looks.jumps) null else placing
                 // Not again when it comes back into view.
-                val fresh = remember { message.sentAt > cameIn && came.add(row.id) && !Looks.still }
+                val fresh = remember { message.sentAt > cameIn && came.add(row.id) && !Looks.jumps }
                 Column(
                     Modifier.zIndex(-index.toFloat()).animateItem(fadeInSpec = null, placementSpec = places)
                         // The very first one with its line.
@@ -1086,7 +1089,7 @@ private val BOX = 88.dp
  */
 private suspend fun LazyListState.glideDown() {
     if (!canScrollBackward) return
-    if (Looks.still) return scrollToItem(0)
+    if (Looks.jumps) return scrollToItem(0)
     val high = layoutInfo.viewportSize.height
     val most = high * 2.5f
     val glide = Glide(0f)

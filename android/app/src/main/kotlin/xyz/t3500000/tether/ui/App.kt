@@ -86,6 +86,7 @@ import xyz.t3500000.tether.look.Ask
 import xyz.t3500000.tether.look.Ground
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
+import xyz.t3500000.tether.look.InSight
 import xyz.t3500000.tether.look.LocalCovered
 import xyz.t3500000.tether.look.LocalGround
 import xyz.t3500000.tether.look.Looks
@@ -102,7 +103,6 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.TetherTheme
 import xyz.t3500000.tether.look.drawn
-import xyz.t3500000.tether.look.inSight
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.passed
 import xyz.t3500000.tether.toast
@@ -157,9 +157,8 @@ fun App(tether: Tether, overLock: Boolean) {
     val rise = remember { Rise<Any>(over) }
     // Over a locked phone there's only the call to be seen. It stays until the lock screen is back.
     val locked = overLock && over == null && phoneIsLocked()
-    // What rang or was answered out of sight is there as Tether comes into it.
-    val seen = inSight()
-    if (!locked) rise.go(over, Looks.still || shrunk || !seen)
+    InSight.Follow { tether.openRequest.first { it == null } }
+    if (!locked) rise.go(over, Looks.jumps || shrunk)
     // The bar is there before the call has gone down to it, and only goes once that's over it again.
     val bars = remember { arrayOf<Call?>(null) }
     if (over == null || rise.covers) bars[0] = current?.takeIf { callHidden }

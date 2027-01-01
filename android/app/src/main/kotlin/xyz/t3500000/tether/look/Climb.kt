@@ -97,7 +97,7 @@ internal class Climb(private val list: LazyListState, private val scope: Corouti
      */
     fun begin(): Boolean {
         if (list.isScrollInProgress || list.firstVisibleItemIndex > FAR || laid == null) return false
-        if (!Looks.still) {
+        if (!Looks.jumps) {
             if (from == null) from = tops().toMap()
             set()
         }

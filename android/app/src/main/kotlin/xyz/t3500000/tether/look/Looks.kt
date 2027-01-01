@@ -40,6 +40,9 @@ object Looks {
     /** Nothing moves by itself: chosen here, or because the phone's animations are off. */
     val still get() = calm || !movingState
 
+    /** What changes now is just there. */
+    val jumps get() = still || !InSight.now
+
     /**
      * Before anything is drawn. Each state here, and of who has which colour,
      * has to be made by then: a page can't read one that another thread makes
