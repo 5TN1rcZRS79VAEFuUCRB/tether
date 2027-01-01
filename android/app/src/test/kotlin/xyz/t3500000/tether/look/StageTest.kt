@@ -121,6 +121,9 @@ class StageTest {
         val left = pane(PaneKind.SMALL, 14, 660, 86, 129)
         stage.set(display, who("bob", "robin", "you"), three.copy(people = three.people.dropLast(1) + left), false)
         assertEquals(1f, stage.come)
+        // At the same place, it's between others from now on, who aren't there yet.
+        stage.set(display, who("robin", "bob", "you"), three, false)
+        assertEquals(0f, stage.come)
     }
 
     /** Also when the pictures have hardly anywhere to go. */

@@ -240,7 +240,7 @@ final class Stage {
                 of: piece.of.map { all[Int($0)] }
             )
         }
-        let same = new.elementsEqual(pieces) { $0.from == $1.from && $0.to == $1.to }
+        let same = new.elementsEqual(pieces) { $0.from == $1.from && $0.to == $1.to && $0.beside.elementsEqual($1.beside, by: ===) }
         if first { line.atOnce() } else if !same { line.again() }
         // Whoever has been called is there, and with them everybody's names.
         if first { rest.atOnce() } else if before.isEmpty || self.called != nil && called == nil { rest.again() }

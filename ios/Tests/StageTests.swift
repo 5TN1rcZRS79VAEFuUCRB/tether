@@ -125,6 +125,9 @@ final class StageTests: XCTestCase {
         other.people[2] = pane(.small, 14, 660, 86, 129)
         stage.set(size: display, who: who(["bob", "robin", "you"]), places: other, still: false)
         XCTAssertEqual(stage.come, 1)
+        // At the same place, it's between others from now on, who aren't there yet.
+        stage.set(size: display, who: who(["robin", "bob", "you"]), places: three, still: false)
+        XCTAssertEqual(stage.come, 0)
     }
 
     /// Also when the pictures have hardly anywhere to go.

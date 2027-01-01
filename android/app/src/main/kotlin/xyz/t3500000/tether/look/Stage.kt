@@ -301,7 +301,7 @@ class Stage(private val ways: Ways = ::way) : Moves() {
                 piece.beside.map { all[it.toInt()] }, piece.of?.let { all[it.toInt()] },
             )
         }
-        val same = new.size == pieces.size && new.zip(pieces).all { (a, b) -> a.from == b.from && a.to == b.to }
+        val same = new.size == pieces.size && new.zip(pieces).all { (a, b) -> a.from == b.from && a.to == b.to && a.beside == b.beside }
         if (atOnce) line.atOnce() else if (!same) line.again()
         if (atOnce) rest.atOnce() else if (before.isEmpty()) rest.again()
         pieces = new
