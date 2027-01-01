@@ -17,6 +17,7 @@ use super::{
     colour::{part_at, way},
     knot::hitch,
     moving::{Ink, Moving, Still, along, scale_of},
+    was::{self, Look, Was, over},
 };
 
 pub type Point = (f64, f64);
@@ -26,6 +27,11 @@ pub type Point = (f64, f64);
 const TALKS: f64 = 0.15;
 const SHINE: f64 = 0.6;
 const PAUSE: Duration = Duration::from_millis(600);
+
+/// On the way to another place they're pulled there like this, and so much of
+/// what would stop them right there slows them down: they hardly go past it.
+const PULL: f64 = 190.0;
+const BRAKE: f64 = 0.86;
 
 /// Two colours less than so many degrees from each other are as good as one:
 /// between such two the line goes through another one of theirs.
@@ -80,6 +86,9 @@ impl Tied {
 /// Somebody, and where they are at the moment.
 struct Knot {
     who: Tied,
+    /// The colours they had, or whoever they were, and how much is left of
+    /// those.
+    was: Option<(Hue, Gliding)>,
     seat: Seat,
     at: Point,
     speed: Point,
@@ -99,6 +108,8 @@ struct Knot {
     raised: f64,
     over: bool,
     held: Option<Point>,
+    /// On the way to another place than they had.
+    moves: bool,
     /// So not all sway alike.
     seed: f64,
     /// Not a person but where the line comes from or goes on to.
@@ -107,7 +118,7 @@ struct Knot {
 }
 
 /// A piece of the line between two of them.
-#[derive(Default, Clone)]
+#[derive(Default)]
 struct Link {
     /// How far its middle is from the straight way.
     off: Point,
@@ -122,6 +133,7 @@ struct Link {
     sides: Option<[Side; 2]>,
     /// It was there before, as a part of another one.
     whole: bool,
+    was: Option<Was>,
     between: (String, String),
 }
 
@@ -129,7 +141,7 @@ struct Link {
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Gliding {
     pub(super) at: f64,
-    speed: f64,
+    pub(super) speed: f64,
 }
 
 impl Gliding {
@@ -181,8 +193,7 @@ struct Hung {
     sides: (f64, f64),
     turned: f64,
     points: Vec<Point>,
-    colours: Vec<gdk::RGBA>,
-    away: bool,
+    looks: Vec<Look>,
 }
 
 /// A piece whose other end was let go of: it's drawn back.
@@ -192,9 +203,7 @@ struct Loose {
     side: f64,
     /// From them on.
     points: Vec<Point>,
-    colours: Vec<gdk::RGBA>,
-    /// It was only dots.
-    away: bool,
+    looks: Vec<Look>,
     /// How much of it is left.
     left: f64,
 }
@@ -223,6 +232,8 @@ pub struct Line {
     /// How thick it is, and how much longer than the straight way.
     pub thick: f64,
     pub slack: f64,
+    /// It doesn't swing further down than to its lower edge.
+    floor: bool,
     /// It's getting thicker or thinner.
     swells: bool,
     /// Behind it, for the gaps in the knots.
@@ -257,12 +268,18 @@ impl Line {
             links: Vec::new(),
             thick,
             slack,
+            floor: false,
             swells: false,
             ground,
             painted: Default::default(),
             time: 0.0,
             size: (0.0, 0.0),
         }
+    }
+
+    /// What's below its lower edge would be cut off.
+    pub fn with_floor(self) -> Self {
+        Self { floor: true, ..self }
     }
 
     /// So thick from now on, or, if it doesn't stay, for this moment.
@@ -310,12 +327,17 @@ impl Line {
             let known = before.iter().position(|knot| knot.who.id == who.id).map(|at| before.swap_remove(at));
             match known {
                 Some(mut knot) => {
+                    if let Some(hue) = knot.who.hue.filter(|hue| who.hue.is_some_and(|now| now != *hue)) {
+                        knot.was = Some((hue, Gliding::from(1.0)));
+                    }
                     knot.who = who.clone();
+                    knot.moves |= knot.seat.at != seat.at;
                     knot.seat = *seat;
                     knot
                 }
                 None => Knot {
                     who: who.clone(),
+                    was: None,
                     seat: *seat,
                     at: seat.at,
                     speed: (0.0, 0.0),
@@ -329,6 +351,7 @@ impl Line {
                     raised: 0.0,
                     over: false,
                     held: None,
+                    moves: false,
                     seed: at as f64 * 3.7 + 1.0,
                     end: false,
                     new: true,
@@ -337,6 +360,7 @@ impl Line {
         };
         let end_of_line = |id: &str, (at, hue): (Point, Option<Hue>)| Knot {
             who: Tied { id: id.into(), hue, away: false },
+            was: None,
             seat: Seat::round(at, 0.0),
             at,
             speed: (0.0, 0.0),
@@ -349,6 +373,7 @@ impl Line {
             raised: 0.0,
             over: false,
             held: None,
+            moves: false,
             seed: 0.0,
             end: true,
             new: false,
@@ -385,13 +410,18 @@ impl Line {
     }
 
     fn hung(&self, at: usize) -> Hung {
-        Hung {
-            sides: self.sides(at, false),
-            turned: self.links[at].turned.at,
-            points: self.path(at),
-            colours: self.colours(at),
-            away: self.knots[at].who.away || self.knots[at + 1].who.away,
-        }
+        let link = &self.links[at];
+        // As most of it is seen.
+        let looks = match &link.was {
+            Some(was) if was.left() > 0.5 => was.looks.clone(),
+            _ => vec![Look {
+                from: 0.0,
+                to: 1.0,
+                colours: self.colours(at, false),
+                away: self.knots[at].who.away || self.knots[at + 1].who.away,
+            }],
+        };
+        Hung { sides: self.sides(at, false), turned: link.turned.at, points: self.path(at), looks }
     }
 
     /// Nothing of the line comes or goes at once: whoever comes between two
@@ -413,9 +443,13 @@ impl Line {
                 if self.links[a].sides.is_none() {
                     self.links[a].sides = Some(self.set_out(a, sides));
                 }
+                let before = self.links[a].was.take();
+                self.links[a].was = Was::bent(&self.points(a, was::PARTS), &pieces[0].points, before);
                 continue;
             }
             let path: Vec<Point> = pieces.iter().flat_map(|piece| piece.points.iter().copied()).collect();
+            let looks: Vec<_> = pieces.iter().map(|piece| (&piece.points[..], &piece.looks[..])).collect();
+            let looks = was::joined(&looks);
             let on = |part: f64| part_of(&path, part);
             for (step, knot) in (1..).zip(&mut self.knots[a + 1..b]) {
                 knot.at = on(f64::from(step) / count as f64);
@@ -423,14 +457,21 @@ impl Line {
             let turned = if count == 1 { pieces.iter().map(|piece| piece.turned).fold(0.0, f64::max) } else { 0.0 };
             for at in a..b {
                 let link = &mut self.links[at];
-                (link.whole, link.turned, link.off, link.speed) = (true, Gliding::from(turned), (0.0, 0.0), (0.0, 0.0));
+                (link.whole, link.turned, link.was) = (true, Gliding::from(turned), None);
+                (link.off, link.speed) = ((0.0, 0.0), (0.0, 0.0));
                 let (one, two) = self.sides(at, false);
                 let ends = (if at == a { sides.0 } else { one }, if at + 1 == b { sides.1 } else { two });
                 self.links[at].sides = Some(self.set_out(at, ends));
-                // Its middle is where the line was there.
-                let (is, was) = (self.points(at, 2)[1], on(((at - a) as f64 + 0.5) / count as f64));
+                // Its middle is where the line was there, if it can be.
+                let (begins, ends) = ((at - a) as f64 / count as f64, (at + 1 - a) as f64 / count as f64);
+                let (is, was) = (self.points(at, 2)[1], on((begins + ends) / 2.0));
                 let part = mix(1.0, 0.75, turned);
                 self.links[at].off = ((was.0 - is.0) / part, (was.1 - is.1) / part);
+                self.keep_in(at);
+                // All the rest of it comes from there, too.
+                let looks = looks.iter().filter_map(|look| look.within(begins, ends)).collect();
+                let was = Was::new(&self.points(at, was::PARTS), |part| on(mix(begins, ends, part)), looks);
+                self.links[at].was = Some(was);
             }
         }
         // What was tied to somebody who's gone, or was still to come, at the
@@ -438,17 +479,17 @@ impl Line {
         let first = stay.first().filter(|(at, _)| *at > 0).map(|(at, _)| (*at, at - 1, true));
         let last = stay.last().filter(|(at, _)| *at < hung.len()).map(|(at, _)| (*at, *at, false));
         for (who, piece, back) in first.into_iter().chain(last) {
-            let Hung { sides, points, colours, away, .. } = &hung[piece];
+            let Hung { sides, points, looks, .. } = &hung[piece];
             if points.len() < 2 {
                 continue;
             }
-            let (mut points, mut colours) = (points.clone(), colours.clone());
+            let (mut points, mut looks) = (points.clone(), looks.clone());
             if back {
                 points.reverse();
-                colours.reverse();
+                looks.iter_mut().for_each(Look::turn);
             }
             let side = if back { sides.1 } else { sides.0 };
-            self.loose.push(Loose { who: order[who].clone(), side, points, colours, away: *away, left: 1.0 });
+            self.loose.push(Loose { who: order[who].clone(), side, points, looks, left: 1.0 });
         }
     }
 
@@ -478,9 +519,12 @@ impl Line {
             knot.reached = knot.who.reaches();
             knot.raised = 0.0;
             knot.held = None;
+            knot.moves = false;
+            knot.was = None;
         }
         for link in &mut self.links {
             (link.sides, link.turned) = (None, Gliding::from(f64::from(u8::from(link.turn))));
+            link.was = None;
         }
         for at in 0..self.links.len() {
             let (from, to) = self.tips(at, false);
@@ -544,6 +588,12 @@ impl Line {
         other
     }
 
+    /// What colours somebody had, or whoever they were, and how much is left of
+    /// those.
+    pub fn was(&self, id: &str) -> Option<(Hue, f64)> {
+        self.find(id).and_then(Knot::was)
+    }
+
     /// Hold somebody there, or let go.
     pub fn hold(&mut self, id: &str, at: Option<Point>) {
         if let Some(knot) = self.find_mut(id) {
@@ -596,13 +646,15 @@ impl Line {
         let time = self.time;
         let mut busy = sway > 0.0;
         // How far each piece is pulled, and where to. While it goes round
-        // somebody it's longer than it will be, and pulls at nobody.
+        // somebody it's longer than it will be, and pulls at nobody, nor while
+        // they get somewhere else.
         let pulls: Vec<(f64, Point)> = (0..self.links.len())
             .map(|at| {
                 let (from, to) = self.tips(at, false);
                 let way = (to.0 - from.0, to.1 - from.1);
                 let far = length(way).max(1.0);
-                let pull = if self.links[at].sides.is_some() { 0.0 } else { (far - self.links[at].rest).max(0.0) };
+                let gives = self.links[at].sides.is_some() || self.knots[at..=at + 1].iter().any(|knot| knot.moves);
+                let pull = if gives { 0.0 } else { (far - self.links[at].rest).max(0.0) };
                 (pull, (way.0 / far, way.1 / far))
             })
             .collect();
@@ -622,6 +674,9 @@ impl Line {
             if let Some(held) = knot.held {
                 (to, stiff, damp) = (held, 420.0, 34.0);
             } else {
+                if knot.moves {
+                    (stiff, damp) = (PULL, 2.0 * PULL.sqrt() * BRAKE);
+                }
                 to.0 += sway * (time * 0.55 + knot.seed).sin() * 3.0;
                 to.1 += sway * (time * 0.8 + knot.seed * 1.7).sin() * 4.0 - knot.loud * 3.0;
             }
@@ -637,8 +692,13 @@ impl Line {
             knot.reached += (reaches - knot.reached).clamp(-more, more);
             let raised = if knot.over { 1.0 } else { 0.0 };
             knot.raised += (raised - knot.raised) * (passed * 18.0).min(1.0);
+            if !knot.was.as_mut().is_some_and(|(_, left)| was::goes_on(left, passed)) {
+                knot.was = None;
+            }
             let far = (knot.at.0 - to.0).abs() + (knot.at.1 - to.1).abs();
+            knot.moves &= knot.held.is_none() && (far > 1.0 || knot.speed.0.abs() + knot.speed.1.abs() > 10.0);
             busy |= knot.held.is_some()
+                || knot.was.is_some()
                 || knot.grown < 1.0
                 || knot.reached != reaches
                 || knot.loud > 0.02
@@ -678,26 +738,40 @@ impl Line {
             link.speed.0 += ((wanted.0 - link.off.0) * stiff - link.speed.0 * 4.6) * passed;
             link.speed.1 += ((wanted.1 - link.off.1) * stiff - link.speed.1 * 4.6) * passed;
             link.off = (link.off.0 + link.speed.0 * passed, link.off.1 + link.speed.1 * passed);
-            // Nor further out than it's long.
-            let (out, most) = (length(link.off), link.most(from, to));
-            if out > most {
-                let way = (link.off.0 / out, link.off.1 / out);
-                link.off = (way.0 * most, way.1 * most);
-                let on = (link.speed.0 * way.0 + link.speed.1 * way.1).max(0.0);
-                link.speed = (link.speed.0 - way.0 * on, link.speed.1 - way.1 * on);
+            if !link.was.as_mut().is_some_and(|was| was.go_on(passed)) {
+                link.was = None;
             }
-            busy |= link.speed.0.abs() + link.speed.1.abs() > 1.0;
+            self.keep_in(at);
+            let link = &self.links[at];
+            busy |= link.was.is_some() || link.speed.0.abs() + link.speed.1.abs() > 1.0;
         }
         busy
+    }
+
+    /// A piece isn't further out than it's long, nor below the lower edge.
+    fn keep_in(&mut self, at: usize) {
+        let (from, to) = self.tips(at, false);
+        let lowest = (self.size.1 - self.thick - (from.1 + to.1) / 2.0).max(0.0);
+        let link = &mut self.links[at];
+        let (out, most) = (length(link.off), link.most(from, to));
+        if out > most {
+            let way = (link.off.0 / out, link.off.1 / out);
+            link.off = (way.0 * most, way.1 * most);
+            let on = (link.speed.0 * way.0 + link.speed.1 * way.1).max(0.0);
+            link.speed = (link.speed.0 - way.0 * on, link.speed.1 - way.1 * on);
+        }
+        if self.floor && !link.turn && link.off.1 > lowest {
+            (link.off.1, link.speed.1) = (lowest, link.speed.1.min(0.0));
+        }
     }
 
     /// Whether anything goes so fast that it looks better the more often it's
     /// drawn.
     pub fn is_quick(&self) -> bool {
         let fast = |(x, y): Point, most: f64| x.abs() + y.abs() > most;
-        let comes = |knot: &Knot| knot.grown < 1.0 || knot.reached != knot.who.reaches();
+        let comes = |knot: &Knot| knot.grown < 1.0 || knot.was.is_some() || knot.reached != knot.who.reaches();
         self.knots.iter().any(|knot| knot.held.is_some() || comes(knot) || fast(knot.speed, 20.0))
-            || self.links.iter().any(|link| fast(link.speed, 40.0) || link.sides.is_some())
+            || self.links.iter().any(|link| fast(link.speed, 40.0) || link.sides.is_some() || link.was.is_some())
             || !self.loose.is_empty()
     }
 
@@ -785,9 +859,9 @@ impl Line {
     /// A piece as it's drawn, all of it.
     fn path(&self, at: usize) -> Vec<Point> {
         let (from, to) = self.tips(at, false);
-        if self.knots[at].loud.max(self.knots[at + 1].loud) > 0.02 {
+        if self.links[at].was.is_some() || self.knots[at].loud.max(self.knots[at + 1].loud) > 0.02 {
             let far = length((to.0 - from.0, to.1 - from.1));
-            return self.points(at, (far / 3.0).clamp(48.0, 170.0) as usize);
+            return self.points(at, (far / 3.0).clamp(was::PARTS as f64, 170.0) as usize);
         }
         let (one, two) = self.bends(at, from, to);
         along([from, one, two, to])
@@ -818,7 +892,8 @@ impl Line {
                 let towards = |p: f64, q: f64, r: f64, s: f64| {
                     3.0 * v * v * (q - p) + 6.0 * v * u * (r - q) + 3.0 * u * u * (s - r)
                 };
-                let (x, y) = (on(from.0, one.0, two.0, to.0), on(from.1, one.1, two.1, to.1));
+                let (off_x, off_y) = self.links[at].was.as_ref().map_or((0.0, 0.0), |was| was.off(u));
+                let (x, y) = (on(from.0, one.0, two.0, to.0) + off_x, on(from.1, one.1, two.1, to.1) + off_y);
                 if a.loud < 0.02 && b.loud < 0.02 {
                     return (x, y);
                 }
@@ -847,13 +922,15 @@ impl Line {
     }
 
     /// What a piece goes through: from what the ring of one of the two is like
-    /// where it's tied to that, to what the other's is like there.
-    fn colours(&self, at: usize) -> Vec<gdk::RGBA> {
+    /// where it's tied to that, to what the other's is like there. Or what it
+    /// went through before one of them had other colours.
+    fn colours(&self, at: usize, before: bool) -> Vec<gdk::RGBA> {
         let (a, b) = (&self.knots[at], &self.knots[at + 1]);
+        let hue = |knot: &Knot| knot.was.filter(|_| before).map(|(hue, _)| hue).or(knot.who.hue);
         // Not another colour each time they sway.
         let (one, two) = self.sides(at, self.links[at].sides.is_none());
         let (leaves, comes) = (a.part(one), b.part(two));
-        match (a.who.hue, b.who.hue) {
+        match (hue(a), hue(b)) {
             (Some(one), Some(other)) => between((one, leaves), (other, comes)),
             (Some(hue), None) => vec![hue.at(leaves)],
             (None, Some(hue)) => vec![hue.at(comes)],
@@ -891,12 +968,36 @@ impl Line {
         for (link, who) in (0..self.links.len()).flat_map(|link| [(link, link), (link, link + 1)]) {
             let Some((Spot(hue, part), at, angle, size)) = self.tied(link, who) else { continue };
             let (ground, step) = (self.ground, (part * STEPS).round());
-            let knot = self.painted.2.entry((hue, step as u8)).or_insert_with(|| {
-                let painted = paint_knot(thick, hue.at(step / STEPS), ground, scale);
-                painted.inspect_err(|error| tracing::debug!("can't paint a knot: {error}")).ok()
-            });
-            if let Some(knot) = knot {
+            let was = self.knots[who].was();
+            let (now, before) = over(was.map_or(0.0, |(_, left)| left));
+            for (hue, seen) in [(hue, now)].into_iter().chain(was.map(|(hue, _)| (hue, before))) {
+                let knot = self.painted.2.entry((hue, step as u8)).or_insert_with(|| {
+                    let painted = paint_knot(thick, hue.at(step / STEPS), ground, scale);
+                    painted.inspect_err(|error| tracing::debug!("can't paint a knot: {error}")).ok()
+                });
+                let Some(knot) = knot.as_ref().filter(|_| seen > 0.0) else { continue };
+                if seen < 1.0 {
+                    snapshot.push_opacity(seen);
+                }
                 knot.show(snapshot, at, angle, size * swollen);
+                if seen < 1.0 {
+                    snapshot.pop();
+                }
+            }
+        }
+    }
+
+    /// The first part of these, until there, in the colours it had: so much is
+    /// seen of what was a line, and of what was only dots.
+    fn draw_looks(&self, moving: &mut Moving, points: &[Point], looks: &[Look], until: f64, (line, dots): (f64, f64)) {
+        for look in looks.iter().filter(|look| look.from < until) {
+            let all = was::part(points, look.from, look.to);
+            let ink = Ink::evenly(all[0], all[all.len() - 1], &look.colours);
+            let points = if look.to <= until { all } else { was::part(points, look.from, until) };
+            if look.away {
+                moving.dashes(&points, (0.0, self.thick * 2.6), self.thick, ink.with_alpha(0.5 * dots as f32));
+            } else {
+                moving.line(points, self.thick, ink.with_alpha(line as f32));
             }
         }
     }
@@ -911,14 +1012,7 @@ impl Line {
             (point.0 + off.0 * part, point.1 + off.1 * part)
         };
         let points: Vec<Point> = loose.points.iter().enumerate().map(along).collect();
-        let ink = Ink::evenly(points[0], points[points.len() - 1], &loose.colours);
-        let points = up_to(points, loose.left * loose.left);
-        if loose.away {
-            let ink = ink.with_alpha(0.5 * loose.left as f32);
-            moving.dashes(&points, (0.0, self.thick * 2.6), self.thick, ink);
-        } else {
-            moving.line(points, self.thick, ink);
-        }
+        self.draw_looks(moving, &points, &loose.looks, loose.left * loose.left, (1.0, loose.left));
     }
 
     fn draw_piece(&self, moving: &mut Moving, at: usize) {
@@ -940,20 +1034,35 @@ impl Line {
             points.reverse();
         }
         let points = up_to(points, there);
-        let ink = Ink::evenly(from, to, &self.colours(at));
         // To whoever is waited for it's dots, and once they're there the line
         // goes to them.
         let (to_a, to_b) = (a.halves().0, b.halves().0);
-        let line = to_a.min(to_b);
-        if line < 1.0 {
-            moving.dashes(&points, (0.0, self.thick * 2.6), self.thick, ink.clone().with_alpha(0.5));
-        }
-        if line > 0.0 {
-            let mut points = points;
-            if line < 1.0 && (to_a < to_b) != back {
+        let far = to_a.min(to_b);
+        let line = (far > 0.0).then(|| {
+            let mut points = points.clone();
+            if far < 1.0 && (to_a < to_b) != back {
                 points.reverse();
             }
-            moving.line(up_to(points, line), self.thick, ink);
+            up_to(points, far)
+        });
+        // Over what it's like now there's what it was like while one of them
+        // had other colours, and over both what it was like with others on it.
+        let was = self.links[at].was.as_ref();
+        let left = was.map_or(0.0, Was::left);
+        let other = a.was().into_iter().chain(b.was()).map(|(_, left)| left).fold(0.0, f64::max);
+        let ((under, above), (now, before)) = (over(left), over(other));
+        for (earlier, solid, dots) in [(false, now, 1.0 - other), (true, before, other)] {
+            let ink = |seen: f64| Ink::evenly(from, to, &self.colours(at, earlier)).with_alpha(seen as f32);
+            let (solid, dots) = (solid * under, 0.5 * dots * (1.0 - left));
+            if far < 1.0 && dots > 0.0 {
+                moving.dashes(&points, (0.0, self.thick * 2.6), self.thick, ink(dots));
+            }
+            if let Some(line) = line.as_ref().filter(|_| solid > 0.0) {
+                moving.line(line.clone(), self.thick, ink(solid));
+            }
+        }
+        if let Some(was) = was {
+            self.draw_looks(moving, &points, &was.looks, 1.0, (above, left));
         }
     }
 
@@ -1012,6 +1121,10 @@ fn paint_knot(thick: f64, colour: gdk::RGBA, ground: gdk::RGBA, scale: f64) -> R
 }
 
 impl Knot {
+    fn was(&self) -> Option<(Hue, f64)> {
+        self.was.map(|(hue, left)| (hue, left.at.clamp(0.0, 1.0)))
+    }
+
     /// How much there is of the line to them, and of the ring round them that
     /// comes after that.
     fn halves(&self) -> (f64, f64) {
@@ -1196,6 +1309,42 @@ mod tests {
         assert!((back.0 - 750.0).abs() < 0.5 && (back.1 - 250.0).abs() < 0.5, "{back:?}");
     }
 
+    #[test]
+    fn whoever_gets_another_place_goes_no_further_than_that() {
+        let size = (900.0, 500.0);
+        let set = |line: &mut Line, high: f64, width: f64| {
+            let tied = |id: &str| Tied { id: id.into(), hue: None, away: false };
+            let seat = |at: usize| Seat::round((150.0 + 120.0 * at as f64, high), width);
+            let people: Vec<_> =
+                ["a", "b", "you"].into_iter().enumerate().map(|(at, id)| (tied(id), seat(at))).collect();
+            line.set(size, &people, None, None, false);
+        };
+        let mut line = Line::new(5.0, 1.1, gdk::RGBA::BLACK).with_floor();
+        set(&mut line, 100.0, 90.0);
+        run(&mut line, 8.0);
+        // From the top to the lower edge, as when somebody shares their screen.
+        set(&mut line, 460.0, 40.0);
+        let (mut lowest, mut dips) = (0.0_f64, 0.0_f64);
+        for step in 0..120 {
+            run(&mut line, 1.0 / 60.0);
+            let high = ["a", "b", "you"].map(|id| line.place(id).expect("on the line").at.1);
+            lowest = high.into_iter().fold(lowest, f64::max);
+            dips = all_of(&line).into_iter().map(|(_, y)| y).fold(dips, f64::max);
+            assert!(step < 24 || high.into_iter().all(|y| (y - 460.0).abs() < 8.0), "not there yet: {high:?}");
+        }
+        assert!(lowest < 463.0, "they go down to {lowest}");
+        assert!(dips > 470.0 && dips < 498.0, "the line swings down to {dips}");
+        // Whoever was pulled at still swings.
+        line.hold("b", Some((270.0, 380.0)));
+        run(&mut line, 1.0);
+        line.hold("b", None);
+        let swings = (0..60).map(|_| {
+            run(&mut line, 1.0 / 60.0);
+            line.place("b").expect("on the line").at.1
+        });
+        assert!(swings.fold(0.0, f64::max) > 465.0);
+    }
+
     /// Those of six seats, in that order, on a line that's been there.
     fn seated(line: &mut Line, who: &[&str]) {
         let (_, seats) = Rows { per: 3, ..Rows::default() }.seats(who.len(), (900.0, 500.0));
@@ -1237,13 +1386,13 @@ mod tests {
             let was = all_of(&line);
             seated(&mut line, after);
             let is = all_of(&line);
-            assert!(off(&is, &was) < 6.0 && off(&was, &is) < 6.0, "{after:?}: {} {}", off(&is, &was), off(&was, &is));
+            assert!(off(&is, &was) < 1.0 && off(&was, &is) < 1.0, "{after:?}: {} {}", off(&is, &was), off(&was, &is));
             // From there it moves, and comes to rest like any other.
             let mut before = is;
             for _ in 0..90 {
                 run(&mut line, 1.0 / 60.0);
                 let now = all_of(&line);
-                assert!(off(&now, &before) < 40.0, "{after:?}: it jumps by {}", off(&now, &before));
+                assert!(off(&now, &before) < 50.0, "{after:?}: it jumps by {}", off(&now, &before));
                 before = now;
             }
             assert!(!run(&mut line, 8.0), "it never stops");
@@ -1288,7 +1437,8 @@ mod tests {
             let was = all_of(&line);
             seated(&mut line, after);
             // It goes on through where they were.
-            assert!(off(&all_of(&line), &was) < 60.0, "{after:?}: {}", off(&all_of(&line), &was));
+            let is = all_of(&line);
+            assert!(off(&is, &was) < 1.0 && off(&was, &is) < 3.0, "{after:?}: {} {}", off(&is, &was), off(&was, &is));
             assert!(line.loose.is_empty());
             let tips = |line: &Line| {
                 let all = all_of(line);
@@ -1298,12 +1448,117 @@ mod tests {
             let (one, two) = tips(&line);
             assert!(length((one.0 - first.0, one.1 - first.1)) < 1.0, "{after:?}: {one:?} was {first:?}");
             assert!(length((two.0 - last.0, two.1 - last.1)) < 1.0, "{after:?}: {two:?} was {last:?}");
+            let mut before = is;
+            for _ in 0..60 {
+                run(&mut line, 1.0 / 60.0);
+                let now = all_of(&line);
+                assert!(off(&now, &before) < 30.0, "{after:?}: it jumps by {}", off(&now, &before));
+                before = now;
+            }
+            assert!(line.links.iter().all(|link| link.was.is_none()));
             assert!(!run(&mut line, 8.0), "it never stops");
             let mut other = Line::new(5.0, 1.1, gdk::RGBA::BLACK);
             seated(&mut other, after);
             run(&mut other, 9.0);
             assert!(off(&all_of(&line), &all_of(&other)) < 1.0);
         }
+    }
+
+    #[test]
+    fn a_piece_goes_from_one_side_of_them_to_the_other() {
+        // From one row to the next, around the left or the right, or straight on.
+        let seat =
+            |at: Point, into: f64, out: f64| Seat { into: (into, 0.0), out: (out, 0.0), ..Seat::round(at, 90.0) };
+        let left = [seat((300.0, 120.0), 1.0, -1.0), seat((300.0, 380.0), -1.0, 1.0)];
+        let right = [seat((600.0, 120.0), -1.0, 1.0), seat((600.0, 380.0), 1.0, -1.0)];
+        let straight = [seat((300.0, 450.0), -1.0, 1.0), seat((600.0, 450.0), -1.0, 1.0)];
+        let set = |line: &mut Line, size: f64, seats: &[Seat; 2]| {
+            let tied = |id: &str| Tied { id: id.into(), hue: None, away: false };
+            line.set((size, 500.0), &[(tied("a"), seats[0]), (tied("b"), seats[1])], None, None, false);
+        };
+        let mut line = Line::new(5.0, 1.1, gdk::RGBA::BLACK);
+        set(&mut line, 900.0, &left);
+        run(&mut line, 8.0);
+        for seats in [&straight, &right, &left, &straight, &left, &right] {
+            let mut before = all_of(&line);
+            set(&mut line, 900.0, seats);
+            let is = all_of(&line);
+            assert!(off(&is, &before) < 1.0 && off(&before, &is) < 1.0, "{} {}", off(&is, &before), off(&before, &is));
+            for _ in 0..60 {
+                run(&mut line, 1.0 / 60.0);
+                let now = all_of(&line);
+                assert!(off(&now, &before) < 60.0, "it jumps by {}", off(&now, &before));
+                before = now;
+            }
+            assert!(!run(&mut line, 8.0), "it never stops");
+            assert!(line.links[0].was.is_none());
+        }
+        // While the window changes its size, it goes along.
+        let mut other = Line::new(5.0, 1.1, gdk::RGBA::BLACK);
+        for step in 0..120 {
+            let size = 900.0 - 2.0 * f64::from(step);
+            set(&mut line, size, &right);
+            set(&mut other, size, &right);
+            other.settle();
+            run(&mut line, 1.0 / 60.0);
+        }
+        assert!(off(&all_of(&line), &all_of(&other)) < 30.0, "it's off by {}", off(&all_of(&line), &all_of(&other)));
+    }
+
+    #[test]
+    fn its_colours_do_not_change_at_once_either() {
+        let hues: Vec<Hue> = Hue::all().collect();
+        let seats = Rows { per: 3, ..Rows::default() }.seats(3, (900.0, 500.0)).1;
+        let set = |line: &mut Line, who: &[(&str, usize)]| {
+            let tied = |(id, hue): &(&str, usize)| Tied { id: (*id).into(), hue: Some(hues[*hue]), away: false };
+            let seat = |at: usize| Seat { width: 100.0, ..seats[at] };
+            let people: Vec<_> = who.iter().enumerate().map(|(at, who)| (tied(who), seat(at))).collect();
+            line.set((900.0, 500.0), &people, None, None, false);
+        };
+        let looks =
+            |line: &Line, at: usize| line.links[at].was.as_ref().map(|was| was.looks.clone()).unwrap_or_default();
+        let mut line = Line::new(5.0, 1.1, gdk::RGBA::BLACK);
+        set(&mut line, &[("a", 0), ("b", 1), ("you", 2)]);
+        run(&mut line, 8.0);
+        let (one, two) = (line.colours(0, false), line.colours(1, false));
+        // Somebody goes from between two: both pieces are still seen, and
+        // nothing where they were.
+        set(&mut line, &[("a", 0), ("you", 2)]);
+        let [first, second] = &looks(&line, 0)[..] else { panic!("{:?}", looks(&line, 0)) };
+        assert_eq!((&first.colours, &second.colours), (&one, &two));
+        assert!(
+            first.from == 0.0 && second.to > 0.999 && (0.1..0.3).contains(&(second.from - first.to)),
+            "{first:?} {second:?}"
+        );
+        run(&mut line, 1.0);
+        assert!(looks(&line, 0).is_empty());
+        // Somebody comes: each piece has its part of the one there was.
+        let all = line.colours(0, false);
+        set(&mut line, &[("a", 0), ("b", 1), ("you", 2)]);
+        let ([first], [second]) = (&looks(&line, 0)[..], &looks(&line, 1)[..]) else { panic!("not one each") };
+        assert_eq!((first.colours[0], second.colours[4]), (all[0], all[all.len() - 1]));
+        assert_eq!(first.colours[4], second.colours[0]);
+        // Who somebody is turns out: only the colours change.
+        run(&mut line, 1.0);
+        let (was, before) = (all_of(&line), line.colours(0, false));
+        line.rename("b", "c");
+        set(&mut line, &[("a", 0), ("c", 3), ("you", 2)]);
+        assert!(all_of(&line) == was && line.was("c") == Some((hues[1], 1.0)) && line.was("a").is_none());
+        let apart =
+            |one: &gdk::RGBA, other: &gdk::RGBA| (one.red() - other.red()).abs() + (one.blue() - other.blue()).abs();
+        let still = line.colours(0, true);
+        assert!(
+            still.len() == before.len() && still.iter().zip(&before).all(|(now, before)| apart(now, before) < 0.01)
+        );
+        assert!(line.colours(0, false).last().zip(still.last()).is_some_and(|(now, before)| apart(now, before) > 0.1));
+        run(&mut line, 0.1);
+        assert!(line.is_quick() && line.was("c").is_some_and(|(_, left)| (0.4..0.8).contains(&left)));
+        run(&mut line, 0.9);
+        assert!(line.was("c").is_none());
+        // Where nothing moves it has them at once.
+        set(&mut line, &[("a", 0), ("c", 4), ("you", 2)]);
+        line.calm();
+        assert!(line.was("c").is_none());
     }
 
     #[test]

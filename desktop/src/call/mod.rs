@@ -829,7 +829,9 @@ impl Calls {
             }
             return self.hang_up(None);
         }
-        if !hung_up {
+        if hung_up {
+            active.window.hung_up();
+        } else {
             self.show_status(active);
         }
         let coming = active.comings.get();
@@ -860,7 +862,7 @@ impl Calls {
     /// Keep asking for everyone's camera and screen in the size it's shown at.
     fn watch_sizes(&self, active: &Rc<Active>) {
         glib::timeout_add_local(
-            Duration::from_millis(250),
+            view::LOOKS_EVERY,
             clone!(
                 #[weak]
                 active,
@@ -870,6 +872,7 @@ impl Calls {
                     if active.over.get() {
                         return glib::ControlFlow::Break;
                     }
+                    active.window.look_for_screens();
                     if let Some(engine) = active.engine.borrow().as_ref() {
                         for identity in active.window.identities() {
                             for screen in [false, true] {

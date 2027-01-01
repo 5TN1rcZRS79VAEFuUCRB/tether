@@ -17,6 +17,7 @@ mod settings;
 mod thread;
 mod tips;
 mod turns;
+mod was;
 mod wave;
 mod wheel;
 
@@ -39,6 +40,7 @@ pub use settings::page as settings_page;
 pub use thread::{Bead, LINE, Piece, Reader, Strung, Thread};
 pub use tips::{is_covered, tip};
 pub use turns::Kind;
+pub use was::over;
 pub use wave::{Levels, Wave};
 pub use wheel::{Wheel, glide_in, scrolls_past};
 

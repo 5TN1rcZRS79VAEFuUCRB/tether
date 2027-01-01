@@ -44,6 +44,13 @@ const NOBODY: &str = "?";
 const WIDE: f64 = 16.0 / 9.0;
 /// Phones that stop sharing send a last picture of a few pixels.
 const TINY: u32 = 16;
+/// How often to look whether everybody is shown as large as before.
+pub const LOOKS_EVERY: Duration = Duration::from_millis(250);
+/// Only its first picture tells what shape a shared screen has, so it has no
+/// place before that. If none comes for so many looks, it gets one without.
+const WAITS: u32 = 6;
+/// A click on whoever is large waits so long whether there's a second one.
+const SECOND_CLICK: Duration = Duration::from_millis(250);
 /// In full screen the buttons get out of the way after this long.
 const IDLE_SECONDS: u32 = 3;
 /// How large a picture is made; it's then shown at the size there's room for.
@@ -73,6 +80,8 @@ struct Tile {
     slot: RefCell<Option<FrameSlot>>,
     /// How much wider than high their video is.
     shape: Cell<f64>,
+    /// How much longer this screen waits for its first picture.
+    waits: Cell<u32>,
     /// Their camera is off for now (muted, not gone): show the avatar.
     paused: Cell<bool>,
     /// How loud they and their screen play; not on your own tiles.
@@ -423,6 +432,11 @@ impl CallWindow {
         self.show_note();
     }
 
+    /// Whoever was there hung up: they aren't called any more, nor waited for.
+    pub fn hung_up(&self) {
+        self.waiting_status.set_label("");
+    }
+
     pub fn set_silent(&self, silent: bool) {
         if self.silent.replace(silent) != silent {
             self.silence_known.set(false);
@@ -447,7 +461,7 @@ impl CallWindow {
     fn place_absent(&self) {
         let alone = self.people() == 0;
         let any = !self.absent.is_empty();
-        self.absent.row.set_visible(any && alone);
+        self.stage.show_foot(any && alone);
         self.absent.button.set_visible(any && !(alone && self.absent.all_in_row()));
     }
 
@@ -664,11 +678,6 @@ impl CallWindow {
         overlay.add_css_class("call-tile");
         overlay.set_overflow(gtk::Overflow::Hidden);
         self.add_click(&overlay, key);
-        if screen && identity != ME {
-            // Someone new is sharing: that's what everyone looks at.
-            self.screen_large.set(true);
-            self.pinned.take();
-        }
         // You go last; others in the order they joined.
         {
             let mut order = self.order.borrow_mut();
@@ -695,6 +704,7 @@ impl CallWindow {
                 warning,
                 slot: RefCell::default(),
                 shape: Cell::new(WIDE),
+                waits: Cell::new(if screen { WAITS } else { 0 }),
                 paused: Cell::new(false),
                 volume,
                 full,
@@ -837,7 +847,7 @@ impl CallWindow {
 
     /// The tiles move with the first click, so the second of two can be on
     /// another one, or on none: what counts is where on the stage they were.
-    fn released(&self, key: Option<&str>, place: (f32, f32)) {
+    fn released(self: &Rc<Self>, key: Option<&str>, place: (f32, f32)) {
         let first = self.last_click.take().filter(|first| {
             let soon = Duration::from_millis(self.root.settings().gtk_double_click_time().max(0) as u64);
             first.when.elapsed() <= soon && (first.place.0 - place.0).hypot(first.place.1 - place.1) < 8.0
@@ -862,28 +872,54 @@ impl CallWindow {
         }
     }
 
-    fn clicked(&self, key: &str) {
+    fn clicked(self: &Rc<Self>, key: &str) {
         // Without a video there's nothing to see larger.
         if self.stage.is_round(key) {
             return self.stage.pluck(key, 330.0);
         }
-        let shown = self.shown();
-        let large = match self.layout(&shown) {
-            Layout::Spotlight(large) | Layout::Duo { large, .. } => Some(shown[large].as_str()),
-            _ => None,
-        };
-        if large != Some(key) {
+        if self.large().as_deref() != Some(key) {
             *self.pinned.borrow_mut() = Some(key.to_owned());
-        } else if shown.len() > 2 {
-            self.pinned.take();
-            self.screen_large.set(false);
+            return self.relayout();
         }
-        self.relayout();
+        if self.shown().len() <= 2 {
+            return;
+        }
+        // All as large as each other, unless this was the first of two clicks,
+        // for full screen: nobody goes anywhere just before that.
+        let when = self.last_click.borrow().as_ref().map(|click| click.when);
+        let key = key.to_owned();
+        glib::timeout_add_local_once(
+            SECOND_CLICK,
+            clone!(
+                #[weak(rename_to = view)]
+                self,
+                move || {
+                    let only = view.last_click.borrow().as_ref().map(|click| click.when) == when;
+                    if only && view.large().as_ref() == Some(&key) {
+                        view.pinned.take();
+                        view.screen_large.set(false);
+                        view.relayout();
+                    }
+                }
+            ),
+        );
+    }
+
+    /// Who is shown larger than the others.
+    fn large(&self) -> Option<String> {
+        let shown = self.shown();
+        match self.layout(&shown) {
+            Layout::Spotlight(large) | Layout::Duo { large, .. } => shown.into_iter().nth(large),
+            _ => None,
+        }
     }
 
     /// The keys of the tiles there are now, in order.
     fn shown(&self) -> Vec<String> {
-        let mut shown = self.order.borrow().clone();
+        let tiles = self.tiles.borrow();
+        let has_place = |key: &&String| tiles.get(*key).is_some_and(|tile| tile.waits.get() == 0);
+        let mut shown: Vec<String> = self.order.borrow().iter().filter(has_place).cloned().collect();
+        drop(tiles);
         if self.people() == 0 {
             shown.insert(0, NOBODY.to_owned());
         }
@@ -943,7 +979,7 @@ impl CallWindow {
                 hue: tile.hue,
                 kind: match key.as_str() {
                     MY_SCREEN => Kind::Mine(shape),
-                    // A screen has its place from the start.
+                    // A screen is large even without a picture.
                     _ if screen || showing_video(&tile.stack) => Kind::Video(shape),
                     _ => Kind::Picture,
                 },
@@ -1152,9 +1188,17 @@ impl CallWindow {
     pub fn shown_size(&self, identity: &str, screen: bool) -> i32 {
         let tiles = self.tiles.borrow();
         let tile = if screen { tiles.get(&format!("{identity}#screen")) } else { tiles.get(identity) };
-        let Some(tile) = tile.filter(|tile| tile.child.is_mapped() && !out_of_sight(&tile.child)) else { return 0 };
+        let Some(tile) = tile else { return 0 };
+        let waits = tile.waits.get() > 0;
+        if !(if waits { self.has_room_for_screen() } else { tile.child.is_mapped() && !out_of_sight(&tile.child) }) {
+            return 0;
+        }
         // Without a picture so far, as large as it will be with one.
-        let room = (!screen && !showing_video(&tile.stack)).then(|| self.stage.room_for(identity)).flatten();
+        let room = match (screen, waits) {
+            (true, true) => self.stage.room_for_screen(),
+            (false, _) if !showing_video(&tile.stack) => self.stage.room_for(identity),
+            _ => None,
+        };
         let (width, height) = room.unwrap_or_else(|| (tile.child.width(), tile.child.height()));
         let aspect = tile.picture.paintable().map(|picture| picture.intrinsic_aspect_ratio());
         // Until the first one is here a camera could be any shape: rather too
@@ -1167,6 +1211,42 @@ impl CallWindow {
             None => width.min(height),
         };
         size * tile.child.scale_factor()
+    }
+
+    /// Whether a screen would be seen if it came now.
+    fn has_room_for_screen(&self) -> bool {
+        self.stage.is_mapped() && !out_of_sight(&self.stage) && self.full.borrow().is_none()
+    }
+
+    /// Every `LOOKS_EVERY`: a shared screen whose first picture doesn't come
+    /// isn't waited for any longer.
+    pub fn look_for_screens(&self) {
+        if !self.has_room_for_screen() {
+            return;
+        }
+        let late = |(key, tile): (&String, &Tile)| {
+            let waits = tile.waits.get();
+            if waits > 1 {
+                tile.waits.set(waits - 1);
+            }
+            (waits == 1).then(|| key.clone())
+        };
+        let late: Vec<String> = self.tiles.borrow().iter().filter_map(late).collect();
+        for key in late {
+            self.screen_comes(&key);
+            self.relayout();
+        }
+    }
+
+    /// A shared screen gets its place: that's what everyone looks at.
+    fn screen_comes(&self, key: &str) {
+        if let Some(tile) = self.tiles.borrow().get(key) {
+            tile.waits.set(0);
+        }
+        if whose(key).0 != ME {
+            self.screen_large.set(true);
+            self.pinned.take();
+        }
     }
 
     /// How loud someone talks right now, from 0 to 1.
@@ -1217,12 +1297,18 @@ impl CallWindow {
         // size now.
         let turned = (tile.shape.replace(shape) - shape).abs() > shape * 0.01;
         tile.picture.set_paintable(Some(&picture));
-        let shown = tile.stack.clone();
+        let (shown, comes) = (tile.stack.clone(), tile.waits.get() > 0);
         drop(tiles);
+        if comes {
+            self.screen_comes(&tile_key);
+        }
         if turned && showing_video(&shown) {
             self.relayout();
         }
-        shown.set_visible_child_name("video");
+        // When there was none before, this lays them out anew. What only comes
+        // now has nothing to fade from.
+        let fades = if comes { gtk::StackTransitionType::None } else { shown.transition_type() };
+        shown.set_visible_child_full("video", fades);
     }
 
     /// Their camera went off (or came back) without the video going away:
