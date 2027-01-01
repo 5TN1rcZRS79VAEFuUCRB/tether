@@ -481,7 +481,10 @@ impl Calls {
                 }
                 calls.no_answer_timer(&active);
             }
-            calls.show_status(&active);
+            // Of whoever is there already it's told in a moment.
+            if engine.identities().is_empty() {
+                calls.show_status(&active);
+            }
             calls.show_absent(&active);
             drop(engine);
             loop {
@@ -695,7 +698,7 @@ impl Calls {
         } else if active.dm && active.someone_came.get() {
             Some("They lost their connection. Waiting for them…")
         } else if active.dm {
-            Some("Calling…")
+            Some(if active.joined { "Waiting for them…" } else { "Calling…" })
         } else {
             Some(WAITING)
         };

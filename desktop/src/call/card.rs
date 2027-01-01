@@ -2,12 +2,15 @@
 //! window's upper corner. It doesn't take the keyboard: whoever is writing
 //! would answer with their next Enter.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, time::Duration};
 
 use adw::prelude::*;
 use gtk::glib::{self, clone};
 
 use crate::{look, pictures, ui::Ui, zoom::px};
+
+/// As long as the style sheet takes to let it go.
+const GOES: Duration = Duration::from_millis(180);
 
 pub struct Card {
     root: gtk::Box,
@@ -152,9 +155,23 @@ impl Card {
 
 impl Drop for Card {
     fn drop(&mut self) {
-        match self.window.take() {
-            Some(window) => window.force_close(),
-            None => self.over.remove_overlay(&self.root),
+        if let Some(window) = self.window.take() {
+            window.force_close();
+            return;
         }
+        let (root, over) = (self.root.clone(), self.over.clone());
+        if !root.is_mapped() || !look::moves(&root) {
+            over.remove_overlay(&root);
+            return;
+        }
+        // On its way out there's nothing to click on any more.
+        root.set_can_target(false);
+        root.set_can_focus(false);
+        root.add_css_class("going");
+        glib::timeout_add_local_once(GOES, move || {
+            if root.parent().is_some() {
+                over.remove_overlay(&root);
+            }
+        });
     }
 }

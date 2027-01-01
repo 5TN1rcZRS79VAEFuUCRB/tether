@@ -146,6 +146,41 @@ pub fn around((x, y): Point, (wide, high): Point, round: f64) -> Vec<Point> {
     iter::once((x + round, y)).chain(turns).collect()
 }
 
+/// That part of such a way, from where it's met going out of its `middle` to
+/// that `side`: both ways round, until the two ends meet.
+pub fn part_around(around: &[Point], middle: Point, side: f64, part: f64) -> Vec<Point> {
+    let (sin, cos) = side.sin_cos();
+    let met = around.windows(2).enumerate().find_map(|(at, pair)| {
+        let beside = |point: Point| (point.1 - middle.1) * cos - (point.0 - middle.0) * sin;
+        let (one, two) = (beside(pair[0]), beside(pair[1]));
+        let on = one / (one - two);
+        let met = (mix(pair[0].0, pair[1].0, on), mix(pair[0].1, pair[1].1, on));
+        let ahead = (met.0 - middle.0) * cos + (met.1 - middle.1) * sin > 0.0;
+        ((0.0..=1.0).contains(&on) && ahead).then_some((at, met))
+    });
+    let (Some((at, met)), [_, points @ ..]) = (met, around) else { return Vec::new() };
+    let far = |a: Point, b: Point| length((b.0 - a.0, b.1 - a.1));
+    let half = around.windows(2).map(|two| far(two[0], two[1])).sum::<f64>() * part / 2.0;
+    let go = |points: &mut dyn Iterator<Item = &Point>| {
+        let (mut way, mut from, mut left) = (Vec::new(), met, half);
+        for to in points {
+            let next = far(from, *to);
+            if next >= left {
+                let on = left / next.max(f64::MIN_POSITIVE);
+                way.push((mix(from.0, to.0, on), mix(from.1, to.1, on)));
+                break;
+            }
+            way.push(*to);
+            (from, left) = (*to, left - next);
+        }
+        way
+    };
+    // The first point is the last one, too.
+    let ahead = go(&mut points.iter().cycle().skip(at).take(points.len()));
+    let back = go(&mut points.iter().rev().cycle().skip(points.len() - at).take(points.len()));
+    back.into_iter().rev().chain([met]).chain(ahead).collect()
+}
+
 /// Where the pixels of the screen are, seen from a widget.
 struct Grid {
     scale: f64,
@@ -490,6 +525,39 @@ mod tests {
             assert!(most < 0.07, "a pixel is off by {most}");
             assert!((all.0 / all.1 - 1.0).abs() < 0.02, "{} instead of {}", all.0, all.1);
         }
+    }
+
+    #[test]
+    fn a_part_of_an_outline_begins_at_a_side_and_goes_both_ways() {
+        let far = |a: Point, b: Point| length((b.0 - a.0, b.1 - a.1));
+        let long = |way: &[Point]| way.windows(2).map(|two| far(two[0], two[1])).sum::<f64>();
+        // A ring, a tile, and two that are neither.
+        for (wide, high, round) in
+            [(100.0, 100.0, 50.0), (900.0, 500.0, 16.0), (300.0, 120.0, 60.0), (80.0, 200.0, 5.0)]
+        {
+            let (middle, all) = ((20.0 + wide / 2.0, 30.0 + high / 2.0), around((20.0, 30.0), (wide, high), round));
+            for side in [0.0, 1.0, TAU / 4.0, TAU / 2.0, -TAU / 2.0, -2.0, 4.0] {
+                for part in [0.01, 0.3, 0.5, 0.99, 1.0] {
+                    let some = part_around(&all, middle, side, part);
+                    let what = format!("{part} of {wide}x{high} from {side}");
+                    assert!((long(&some) - long(&all) * part).abs() < 0.01, "{what}: {} long", long(&some));
+                    assert!(some.iter().all(|point| all.windows(2).any(|two| {
+                        (far(two[0], *point) + far(*point, two[1]) - far(two[0], two[1])).abs() < 0.001
+                    })));
+                    // As much to one side as to the other.
+                    let (sin, cos) = side.sin_cos();
+                    let met = some.iter().position(|(x, y)| {
+                        let (x, y) = (x - middle.0, y - middle.1);
+                        (y * cos - x * sin).abs() < 0.001 && x * cos + y * sin > 0.0
+                    });
+                    let met = met.unwrap_or_else(|| panic!("{what}: it isn't met"));
+                    assert!((long(&some[..=met]) - long(&some[met..])).abs() < 0.01, "{what}");
+                }
+            }
+            let whole = part_around(&all, middle, 1.0, 1.0);
+            assert!(far(whole[0], whole[whole.len() - 1]) < 0.01);
+        }
+        assert!(part_around(&[], (0.0, 0.0), 1.0, 0.5).is_empty());
     }
 
     #[test]

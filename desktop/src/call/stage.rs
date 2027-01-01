@@ -48,6 +48,8 @@ const GLIDE_MS: u32 = 260;
 const DRAG_FROM: f64 = 8.0;
 /// How many seconds they sway by themselves after something happened.
 const LIVELY: f64 = 7.0;
+/// And how long somebody is on their way out.
+const LEAVES: f64 = 0.24;
 /// While it rings the line twitches this often.
 const TWITCH: Duration = Duration::from_millis(1500);
 
@@ -200,6 +202,11 @@ impl Spot {
         Self { tied: Some((seat.into, seat.out)), ..Self::alone(place) }
     }
 
+    /// The large one: on no line, and not over anybody.
+    fn is_behind(&self) -> bool {
+        self.tied.is_none() && !self.floating
+    }
+
     /// With the name that's over or under a picture.
     fn with_name(&self) -> Place {
         let name = if self.round { NAME } else { 0.0 };
@@ -217,6 +224,13 @@ impl Spot {
             (false, true, false) => (EDGE, EDGE),
             (false, false, _) => (0.0, 0.0),
         }
+    }
+
+    /// The same on the way from a ring to a tile, or back: 1 is a ring.
+    fn edges_at(&self, round: f64) -> (f64, f64) {
+        let of = |round: bool| Self { round, ..*self }.edges();
+        let (tile, ring) = (of(false), of(true));
+        (tile.0 + (ring.0 - tile.0) * round, tile.1 + (ring.1 - tile.1) * round)
     }
 }
 
@@ -563,9 +577,59 @@ impl Member {
         [Some(&self.tile), Some(&self.tag), self.tools.as_ref()].into_iter().flatten()
     }
 
+    /// Whether it's their picture that is shown, and not a video.
+    fn shows_face(&self) -> bool {
+        let stack = self.avatar.parent().and_downcast::<gtk::Stack>();
+        stack.and_then(|stack| stack.visible_child()).is_none_or(|child| child == self.avatar)
+    }
+
     fn same(&self, other: &Self) -> bool {
         self.key == other.key && self.hue == other.hue && self.kind == other.kind && self.away == other.away
     }
+}
+
+/// How somebody is shown at the moment.
+#[derive(Clone, Copy)]
+struct Shown {
+    place: Place,
+    /// As large as they'd be if they had been there for a while.
+    whole: (f64, f64),
+    /// 1 in a ring, 0 in a tile, and between them on the way from one to the
+    /// other.
+    round: f64,
+    /// How much they're there, from 0 to 1.
+    there: f64,
+    /// How thick what's round them is, and how far their picture is from its
+    /// outside.
+    edges: (f64, f64),
+    /// They aren't where the line has them: they're on none, or on their way
+    /// to it.
+    own: bool,
+    /// They take the line along.
+    carried: bool,
+}
+
+/// Somebody who isn't there any more: they get smaller where they were, or
+/// fade.
+struct Leaving {
+    member: Member,
+    spot: Spot,
+    place: Place,
+    /// How much is left of them, from 1 to 0.
+    left: f64,
+    /// They're there under this key now, and only what was different goes.
+    renamed: Option<String>,
+}
+
+/// In a call with one other person, whoever was waited for is who comes, and
+/// whoever has lost their connection is waited for: who that is now. Of each
+/// it's given whether they're waited for.
+fn same_person(before: &[(String, bool)], now: &[(String, bool)]) -> Option<(String, String)> {
+    let new = |these: &[(String, bool)], those: &[(String, bool)]| {
+        these.iter().find(|(key, _)| those.iter().all(|(known, _)| known != key)).cloned()
+    };
+    let ((gone, was_away), (came, is_away)) = (new(before, now)?, new(now, before)?);
+    (was_away != is_away).then_some((gone, came))
 }
 
 /// What the pointer holds.
@@ -591,10 +655,13 @@ mod imp {
         /// How far something has been dragged from its corner.
         pub dragged: RefCell<Option<(String, (f64, f64))>>,
         /// Where each is, and where it was when the layout changed.
-        pub now: RefCell<HashMap<String, Place>>,
-        pub from: RefCell<HashMap<String, Place>>,
+        pub(super) now: RefCell<HashMap<String, Shown>>,
+        pub(super) from: RefCell<HashMap<String, Shown>>,
+        pub(super) leaving: RefCell<Vec<Leaving>>,
         /// How much of the way there they are.
         pub part: Cell<f64>,
+        /// How thick the line was then, and how thick it will be.
+        pub thick: Cell<(f64, f64)>,
         pub glide: RefCell<Option<adw::TimedAnimation>>,
         pub size: Cell<(i32, i32)>,
         /// How far down something lies over it.
@@ -624,7 +691,9 @@ mod imp {
                 dragged: RefCell::default(),
                 now: RefCell::default(),
                 from: RefCell::default(),
+                leaving: RefCell::default(),
                 part: Cell::new(1.0),
+                thick: Cell::default(),
                 glide: RefCell::default(),
                 size: Cell::default(),
                 above: Cell::default(),
@@ -701,6 +770,7 @@ mod imp {
             if let Some(ticking) = self.ticking.take() {
                 ticking.remove();
             }
+            self.all_left();
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
@@ -708,87 +778,144 @@ mod imp {
             if let Some(foot) = self.foot.borrow().as_ref() {
                 stage.snapshot_child(foot, snapshot);
             }
+            let leaving = self.leaving.borrow();
             let members = self.members.borrow();
             let spots = self.spots.borrow();
             let there = || members.iter().zip(spots.iter()).filter_map(|(member, spot)| Some((member, (*spot)?)));
             let on_line = there().any(|(_, spot)| spot.tied.is_some());
-            let mut moving = Moving::default();
-            for (member, spot) in there().filter(|(_, spot)| !spot.floating) {
-                self.draw_ring(snapshot, &mut moving, member, &spot);
-                stage.snapshot_child(&member.tile, snapshot);
+            // Somebody's screen, or whoever is as large as that, goes behind
+            // everybody: they pass in front of it on their way.
+            leaving.iter().filter(|gone| gone.spot.is_behind()).for_each(|gone| self.draw_leaving(snapshot, gone));
+            for (member, spot) in there().filter(|(_, spot)| spot.is_behind()) {
+                self.draw_tile(snapshot, member, &spot, false);
+                member.widgets().skip(1).for_each(|widget| stage.snapshot_child(widget, snapshot));
             }
+            // The line goes behind them, while it goes round somebody, too, and
+            // its knots are on their rings.
+            let mut moving = Moving::default();
+            for (member, spot) in there().filter(|(member, spot)| !spot.floating && self.closing(member).is_some()) {
+                self.draw_ring(snapshot, &mut moving, member, &spot);
+            }
+            let turning = on_line && self.line.borrow().is_turning();
             if on_line {
-                self.line.borrow_mut().draw(&*stage, snapshot, moving);
+                self.line.borrow().draw_line(&*stage, snapshot, moving);
             } else {
                 moving.show(&*stage, snapshot);
             }
-            for (member, _) in there().filter(|(_, spot)| !spot.floating) {
+            leaving.iter().filter(|gone| gone.spot.tied.is_some()).for_each(|gone| self.draw_leaving(snapshot, gone));
+            // Whoever comes from being the large one is behind the others yet.
+            let is_own = |member: &Member| self.now.borrow().get(&member.key).is_some_and(|shown| shown.own);
+            for (member, spot) in there().filter(|(member, spot)| spot.tied.is_some() && is_own(member)) {
+                self.draw_tile(snapshot, member, &spot, turning);
+                member.widgets().skip(1).for_each(|widget| stage.snapshot_child(widget, snapshot));
+            }
+            for (member, spot) in there().filter(|(member, spot)| spot.tied.is_some() && !is_own(member)) {
+                self.draw_tile(snapshot, member, &spot, turning);
+            }
+            if on_line {
+                self.line.borrow_mut().draw_knots(&*stage, snapshot);
+            }
+            for (member, _) in there().filter(|(member, spot)| spot.tied.is_some() && !is_own(member)) {
                 member.widgets().skip(1).for_each(|widget| stage.snapshot_child(widget, snapshot));
             }
             for (member, spot) in there().filter(|(_, spot)| spot.floating) {
                 let mut moving = Moving::default();
-                self.draw_ring(snapshot, &mut moving, member, &spot);
+                if self.closing(member).is_some() {
+                    self.draw_ring(snapshot, &mut moving, member, &spot);
+                }
                 moving.show(&*stage, snapshot);
-                member.widgets().for_each(|widget| stage.snapshot_child(widget, snapshot));
+                self.draw_tile(snapshot, member, &spot, false);
+                member.widgets().skip(1).for_each(|widget| stage.snapshot_child(widget, snapshot));
             }
+            leaving.iter().filter(|gone| gone.spot.floating).for_each(|gone| self.draw_leaving(snapshot, gone));
         }
     }
 
     impl Stage {
         /// Where somebody is right now, and how large.
-        fn place_of(&self, member: &Member, spot: &Spot) -> Place {
-            let mut place = spot.place;
-            if self.part.get() < 1.0
-                && let Some(from) = self.from.borrow().get(&member.key)
-            {
-                place = from.towards(place, self.part.get());
+        fn shown(&self, member: &Member, spot: &Spot) -> Shown {
+            let (mut place, mut round, mut there) = (spot.place, f64::from(u8::from(spot.round)), 1.0);
+            let (mut edges, mut whole) = (spot.edges_at(round), (place.width, place.height));
+            let on = spot.tied.and_then(|_| self.line.borrow().place(&member.key));
+            let scale = on.as_ref().map_or(1.0, |on| on.scale.max(0.001));
+            let scaled = |at: (f64, f64), place: Place| Place::around(at, place.width * scale, place.height * scale);
+            let on_line = |place: Place| on.as_ref().map_or(place, |on| scaled(on.at, place));
+            let part = self.part.get();
+            let from = self.from.borrow().get(&member.key).copied().filter(|_| part < 1.0);
+            let own = on.is_none() || from.is_some_and(|from| from.own);
+            // Of two, whoever gets that much larger or smaller would hang out
+            // of the window if they didn't get there as soon.
+            let two = matches!(self.layout.get(), Layout::Duo { .. });
+            let carried = !own && two && from.is_some_and(|from| !spot.round || from.round < 1.0);
+            match from {
+                Some(from) => {
+                    let mix = |a: f64, b: f64| a + (b - a) * part;
+                    (round, there) = (mix(from.round, round), mix(from.there, 1.0));
+                    let to = spot.edges_at(round);
+                    edges = (mix(from.edges.0, to.0), mix(from.edges.1, to.1));
+                    if own {
+                        // Whoever was the large one gets to the line from
+                        // there: it has only just taken them.
+                        place = from.place.towards(on_line(place), part);
+                    } else {
+                        let size = from.place.towards(place, part);
+                        place = if carried { scaled(size.middle(), size) } else { on_line(size) };
+                        whole = (size.width, size.height);
+                    }
+                }
+                // What isn't tied to the others comes up where it belongs.
+                None if part < 1.0 && on.is_none() => {
+                    let size = 0.94 + 0.06 * part;
+                    place = Place::around(place.middle(), place.width * size, place.height * size);
+                    there = part;
+                }
+                None => place = on_line(place),
             }
             if let Some((_, (x, y))) = self.dragged.borrow().as_ref().filter(|(key, _)| *key == member.key) {
                 place.x += x;
                 place.y += y;
             }
-            if spot.tied.is_some()
-                && let Some(on) = self.line.borrow().place(&member.key)
-            {
-                let scale = on.scale.max(0.001);
-                return Place::around(on.at, place.width * scale, place.height * scale);
-            }
-            place
+            Shown { place, whole, round, there, edges, own, carried }
         }
 
         pub(super) fn place_all(&self) {
             let zoom = zoom();
             let members = self.members.borrow();
             let spots = self.spots.borrow();
+            let leaving = self.leaving.borrow();
             let mut now = HashMap::with_capacity(members.len());
+            let ((was, will), part) = (self.thick.get(), self.part.get());
+            self.line.borrow_mut().set_thick(was + (will - was) * part, part >= 1.0);
             for (member, spot) in members.iter().zip(spots.iter()) {
                 let Some(spot) = spot else { continue };
-                let place = self.place_of(member, spot);
-                now.insert(member.key.clone(), place);
-                put(&member.tile, place.within(spot.edges().1 * zoom));
-                let natural = |widget: &gtk::Widget| {
-                    let (_, wide, ..) = widget.measure(gtk::Orientation::Horizontal, -1);
-                    let (_, high, ..) = widget.measure(gtk::Orientation::Vertical, wide);
-                    (f64::from(wide), f64::from(high))
-                };
-                let (wide, high) = natural(&member.tag);
-                let (middle, _) = place.middle();
-                let wide = wide.min(spot.name * zoom);
-                let at = if spot.round {
-                    let gap = if spot.small { 5.0 } else { 9.0 } * zoom;
-                    let y = if spot.above { place.y - gap - high } else { place.y + place.height + gap };
-                    Place::new(middle - wide / 2.0, y, wide, high)
-                } else {
-                    let wide = wide.min(place.width - 2.0);
-                    Place::new(place.x, place.y + place.height - high, wide, high)
-                };
-                put(&member.tag, at);
+                let shown = self.shown(member, spot);
+                let Shown { place, round, .. } = shown;
+                self.line.borrow_mut().set_size(&member.key, shown.whole);
+                if shown.carried {
+                    self.line.borrow_mut().carry(&member.key, place.middle());
+                }
+                now.insert(member.key.clone(), shown);
+                let edge = shown.edges.1 * zoom;
+                let before = leaving.iter().filter(|gone| gone.is_now(member)).map(|gone| &gone.member.tile);
+                for tile in before.chain([&member.tile]) {
+                    if spot.round && round >= 1.0 {
+                        draw(tile, place.within(edge), spot.place.within(edge));
+                    } else {
+                        put(tile, place.within(edge));
+                    }
+                }
+                // Their name comes as they do, and where it goes when their ring
+                // turns into a tile, or back.
+                let come = self.line.borrow().place(&member.key).filter(|_| !shown.own);
+                let turned = if spot.round { round } else { 1.0 - round };
+                member.tag.set_opacity(come.map_or(shown.there, |on| on.scale.clamp(0.0, 1.0)) * turned);
+                put_name(&member.tag, spot, place);
                 if let Some(tools) = &member.tools {
                     let (wide, high) = natural(tools);
                     let at = if spot.round {
                         // On the ring, on the upper right.
-                        let off = place.width / 2.0 * std::f64::consts::FRAC_1_SQRT_2;
-                        Place::around((middle + off, place.middle().1 - off), wide, high)
+                        let (off, (x, y)) = (place.width / 2.0 * std::f64::consts::FRAC_1_SQRT_2, place.middle());
+                        Place::around((x + off, y - off), wide, high)
                     } else {
                         let edge = if spot.small { 6.0 } else { 10.0 } * zoom;
                         Place::new(place.x + place.width - wide - edge, place.y + edge, wide, high)
@@ -796,41 +923,114 @@ mod imp {
                     put(tools, at);
                 }
             }
+            for gone in leaving.iter() {
+                let (place, edge) = (gone.place_now(), gone.spot.edges().1 * zoom);
+                if gone.renamed.is_none() {
+                    let whole = if gone.spot.round { gone.spot.place } else { gone.place };
+                    draw(&gone.member.tile, place.within(edge), whole.within(edge));
+                }
+                put_name(&gone.member.tag, &gone.spot, place);
+            }
             self.now.replace(now);
+        }
+
+        fn draw_leaving(&self, snapshot: &gtk::Snapshot, gone: &Leaving) {
+            snapshot.push_opacity(gone.there());
+            if gone.renamed.is_some() {
+                self.obj().snapshot_child(&gone.member.tag, snapshot);
+                snapshot.pop();
+                return;
+            }
+            let (thick, colour) = (gone.spot.edges().0 * zoom(), gone.member.hue.line());
+            let round = f64::from(u8::from(gone.spot.round));
+            if thick > 0.0 && gone.member.away {
+                let mut moving = Moving::default();
+                dots(&mut moving, &outline(gone.place_now(), round, thick), &gone.spot, thick, colour);
+                moving.show(&*self.obj(), snapshot);
+            } else if thick > 0.0 {
+                if gone.spot.round {
+                    fill(snapshot, gone.place_now());
+                }
+                ring(snapshot, gone.place_now(), round, thick, colour);
+            }
+            self.obj().snapshot_child(&gone.member.tile, snapshot);
+            self.obj().snapshot_child(&gone.member.tag, snapshot);
+            snapshot.pop();
+        }
+
+        /// Nobody is on their way out any more.
+        pub(super) fn all_left(&self) {
+            for gone in self.leaving.take() {
+                gone.member.widgets().for_each(|widget| widget.unparent());
+            }
+        }
+
+        /// Somebody's ring with their picture, or their tile.
+        fn draw_tile(&self, snapshot: &gtk::Snapshot, member: &Member, spot: &Spot, turning: bool) {
+            let Shown { place, round, there, edges: edge, .. } = self.shown(member, spot);
+            if there < 1.0 {
+                snapshot.push_opacity(there);
+            }
+            if self.closing(member).is_none() {
+                if turning && round == 1.0 {
+                    fill(snapshot, place);
+                }
+                self.draw_ring(snapshot, &mut Moving::default(), member, spot);
+            }
+            // Between the two it has neither's corners.
+            let turns = round > 0.0 && !(spot.round && round >= 1.0);
+            if turns {
+                let round = (corner(place, round, edge.0 * zoom()) - edge.1 * zoom()).max(0.0);
+                let within = place.within(edge.1 * zoom());
+                snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(within.rect(), round as f32));
+            }
+            self.obj().snapshot_child(&member.tile, snapshot);
+            for gone in self.leaving.borrow().iter().filter(|gone| gone.is_now(member)) {
+                snapshot.push_opacity(gone.there());
+                self.obj().snapshot_child(&gone.member.tile, snapshot);
+                snapshot.pop();
+            }
+            if turns {
+                snapshot.pop();
+            }
+            if there < 1.0 {
+                snapshot.pop();
+            }
+        }
+
+        /// While there isn't all of their ring yet, or not any more: how much
+        /// there is, and from which side it goes round them.
+        fn closing(&self, member: &Member) -> Option<(f64, f64)> {
+            self.line.borrow().closing(&member.key).or(member.away.then_some((0.0, 0.0)))
         }
 
         fn draw_ring(&self, snapshot: &gtk::Snapshot, moving: &mut Moving, member: &Member, spot: &Spot) {
             let zoom = zoom();
-            let thick = spot.edges().0 * zoom;
+            let Shown { place, round, edges, .. } = self.shown(member, spot);
+            let thick = edges.0 * zoom;
             if thick <= 0.0 {
                 return;
             }
-            let place = self.place_of(member, spot);
             let colour = member.hue.line();
-            let border = |place: Place, thick: f64, colour: gtk::gdk::RGBA| {
-                let round = if spot.round { place.height / 2.0 } else { 16.0 * zoom + (thick - EDGE * zoom).max(0.0) };
-                let outline = gsk::RoundedRect::from_rect(place.rect(), round as f32);
-                snapshot.append_border(&outline, &[thick as f32; 4], &[colour; 4]);
-            };
+            if let Some((part, side)) = self.closing(member) {
+                // None while there's only room for one.
+                if place.width > thick {
+                    let outline = outline(place, round, thick);
+                    dots(moving, &outline, spot, thick, colour);
+                    if part > 0.0 {
+                        let closed = look::part_around(&outline, place.middle(), side, part);
+                        moving.line(closed, thick, Ink::One(colour));
+                    }
+                }
+                return;
+            }
             // Whoever talks has a shine around them.
             let loud = self.line.borrow().place(&member.key).map_or(0.0, |on| on.loud);
             if loud > 0.01 {
                 let wide = loud * if spot.small { 6.0 } else { 9.0 } * zoom;
-                border(place.within(-wide), wide + 1.0, colour.with_alpha(0.28));
+                ring(snapshot, place.within(-wide), round, wide + 1.0, colour.with_alpha(0.28));
             }
-            if member.away {
-                // None while there's only room for one.
-                if place.width <= thick {
-                    return;
-                }
-                // As many dots at every size it has on its way.
-                let gap = thick * 2.2 * place.width / spot.place.width.max(1.0);
-                let edge = place.within(thick / 2.0);
-                let edge = look::around((edge.x, edge.y), (edge.width, edge.height), place.height / 2.0);
-                moving.dashes(&edge, (0.0, gap), thick * 0.8, Ink::One(colour.with_alpha(0.6)));
-                return;
-            }
-            border(place, thick, colour);
+            ring(snapshot, place, round, thick, colour);
         }
 
         /// Whose place that is, the one on top first.
@@ -839,7 +1039,7 @@ mod imp {
             let spots = self.spots.borrow();
             let now = self.now.borrow();
             let hits = |member: &Member, spot: &Spot| {
-                let Some(place) = now.get(&member.key) else { return false };
+                let Some(Shown { place, .. }) = now.get(&member.key) else { return false };
                 let (middle_x, middle_y) = place.middle();
                 let inside = if spot.round {
                     (middle_x - x).hypot(middle_y - y) < place.width / 2.0
@@ -864,13 +1064,113 @@ mod imp {
         }
     }
 
+    impl Leaving {
+        /// On the line they get smaller, as they got larger when they came.
+        /// Whoever was still to come, or is large, only fades.
+        fn shrinks(&self) -> bool {
+            self.spot.tied.is_some() && !self.member.away && self.renamed.is_none()
+        }
+
+        fn is_now(&self, member: &Member) -> bool {
+            self.renamed.as_ref() == Some(&member.key)
+        }
+
+        fn place_now(&self) -> Place {
+            let size = if self.shrinks() { (self.left * (2.0 - self.left)).max(0.001) } else { 1.0 };
+            Place::around(self.place.middle(), self.place.width * size, self.place.height * size)
+        }
+
+        fn there(&self) -> f64 {
+            if self.shrinks() { (self.left * 2.0).min(1.0) } else { self.left }
+        }
+    }
+
+    /// How round the corners are of something with an edge that's this thick.
+    fn corner(place: Place, round: f64, thick: f64) -> f64 {
+        let (tile, ring) = (16.0 * zoom() + (thick - EDGE * zoom()).max(0.0), place.width.min(place.height) / 2.0);
+        tile + (ring - tile) * round
+    }
+
+    /// A ring around a picture, or the edge of a tile.
+    fn ring(snapshot: &gtk::Snapshot, place: Place, round: f64, thick: f64, colour: gtk::gdk::RGBA) {
+        let outline = gsk::RoundedRect::from_rect(place.rect(), corner(place, round, thick) as f32);
+        snapshot.append_border(&outline, &[thick as f32; 4], &[colour; 4]);
+    }
+
+    /// So nothing is seen between a ring and the picture in it.
+    fn fill(snapshot: &gtk::Snapshot, place: Place) {
+        let place = place.within(1.0);
+        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(place.rect(), place.height as f32 / 2.0));
+        snapshot.append_color(&Shade::Ground.rgba(), &place.rect());
+        snapshot.pop();
+    }
+
+    /// Along the middle of a ring or an edge, once around.
+    fn outline(place: Place, round: f64, thick: f64) -> Vec<(f64, f64)> {
+        let along = place.within(thick / 2.0);
+        look::around((along.x, along.y), (along.width, along.height), corner(place, round, thick) - thick / 2.0)
+    }
+
+    /// Around somebody who isn't there yet: as many at every size it has on its
+    /// way.
+    fn dots(moving: &mut Moving, along: &[(f64, f64)], spot: &Spot, thick: f64, colour: gtk::gdk::RGBA) {
+        let long = |way: &[(f64, f64)]| {
+            way.windows(2).map(|two| (two[1].0 - two[0].0).hypot(two[1].1 - two[0].1)).sum::<f64>()
+        };
+        let whole = long(&outline(spot.place, f64::from(u8::from(spot.round)), thick));
+        let gap = thick * 2.2 * long(along) / whole.max(1.0);
+        moving.dashes(along, (0.0, gap), thick * 0.8, Ink::One(colour.with_alpha(0.6)));
+    }
+
+    /// How large it would like to be.
+    fn natural(widget: &gtk::Widget) -> (f64, f64) {
+        let (_, wide, ..) = widget.measure(gtk::Orientation::Horizontal, -1);
+        let (_, high, ..) = widget.measure(gtk::Orientation::Vertical, wide);
+        (f64::from(wide), f64::from(high))
+    }
+
+    /// The name goes under a ring, or into the corner of a tile.
+    fn put_name(tag: &gtk::Widget, spot: &Spot, place: Place) {
+        let (zoom, (wide, high)) = (zoom(), natural(tag));
+        let wide = wide.min(spot.name * zoom);
+        let at = if spot.round {
+            let gap = if spot.small { 5.0 } else { 9.0 } * zoom;
+            let y = if spot.above { place.y - gap - high } else { place.y + place.height + gap };
+            Place::new(place.middle().0 - wide / 2.0, y, wide, high)
+        } else {
+            let wide = wide.min(place.width - 2.0);
+            Place::new(place.x, place.y + place.height - high, wide, high)
+        };
+        put(tag, at);
+    }
+
+    /// Something that's made as large as it's to be, and drawn as large as it
+    /// is on its way there: a picture in a ring can't be made smaller.
+    fn draw(widget: &gtk::Widget, now: Place, whole: Place) {
+        let wide = (whole.width.round() as i32).max(widget.measure(gtk::Orientation::Horizontal, -1).0);
+        let high = (whole.height.round() as i32).max(widget.measure(gtk::Orientation::Vertical, wide).0);
+        let size = (now.width / whole.width).min(now.height / whole.height);
+        let at = Place::around(now.middle(), whole.width * size, whole.height * size);
+        let to = gsk::Transform::new().translate(&graphene::Point::new(at.x as f32, at.y as f32));
+        // Not even a little when it's there: that makes it less sharp.
+        let there = (at.width - whole.width).abs() < 0.5;
+        widget.allocate(wide, high, -1, Some(if there { to } else { to.scale(size as f32, size as f32) }));
+    }
+
     fn put(widget: &gtk::Widget, place: Place) {
         let (least_wide, ..) = widget.measure(gtk::Orientation::Horizontal, -1);
         let wide = (place.width.round() as i32).max(least_wide);
         let (least_high, ..) = widget.measure(gtk::Orientation::Vertical, wide);
         let high = (place.height.round() as i32).max(least_high);
-        let to = gsk::Transform::new().translate(&graphene::Point::new(place.x as f32, place.y as f32));
-        widget.allocate(wide, high, -1, Some(to));
+        // What can't be made as small as that stays in the middle of it.
+        let beside = |least: i32, most: f64| (f64::from(least) - most.max(1.0)).max(0.0).floor() / 2.0;
+        let (x, y) = (place.x - beside(wide, place.width.round()), place.y - beside(high, place.height.round()));
+        widget.allocate(
+            wide,
+            high,
+            -1,
+            Some(gsk::Transform::new().translate(&graphene::Point::new(x as f32, y as f32))),
+        );
     }
 }
 
@@ -895,10 +1195,9 @@ impl Stage {
             if same && imp.layout.get() == layout {
                 return;
             }
-            for gone in before.iter().filter(|gone| !members.iter().any(|member| member.tile == gone.tile)) {
-                gone.widgets().for_each(|widget| widget.unparent());
-            }
         }
+        // Whoever was waited for before, and already is again.
+        imp.leaving.borrow_mut().retain(|gone| members.iter().all(|member| member.tile != gone.member.tile));
         // Pictures, then names, then buttons: from the bottom to the top.
         for part in 0..3 {
             for widget in members.iter().filter_map(|member| match part {
@@ -916,12 +1215,56 @@ impl Stage {
             member.tag.set_can_target(false);
             member.widgets().for_each(|widget| look::wear(widget, member.hue));
         }
-        imp.members.replace(members);
+        // With more people it's the group that is waited for.
+        let same = if imp.quiet.get() {
+            None
+        } else {
+            let whom = |members: &[Member]| {
+                let people = members.iter().filter(|member| !matches!(member.kind, Kind::Mine(_)));
+                people.map(|member| (member.key.clone(), member.away)).collect::<Vec<_>>()
+            };
+            same_person(&whom(&imp.members.borrow()), &whom(&members))
+        };
+        let is_there = |tile: &gtk::Widget| imp.members.borrow().iter().any(|member| member.tile == *tile);
+        let (before, spots) = (imp.members.replace(members), imp.spots.take());
+        for (gone, spot) in before.into_iter().zip(spots).filter(|(gone, _)| !is_there(&gone.tile)) {
+            let renamed = same.as_ref().filter(|(from, _)| *from == gone.key).map(|(_, to)| to.clone());
+            self.see_off(gone, spot, renamed);
+        }
+        if let Some((from, to)) = same {
+            imp.line.borrow_mut().rename(&from, &to);
+            for shown in [&imp.now, &imp.from] {
+                let mut shown = shown.borrow_mut();
+                if let Some(they) = shown.remove(&from) {
+                    shown.insert(to.clone(), they);
+                }
+            }
+        }
         imp.layout.set(layout);
         self.seat();
         self.twitch();
         self.glide();
         self.start();
+    }
+
+    /// Somebody is gone, but not from one moment to the next.
+    fn see_off(&self, member: Member, spot: Option<Spot>, renamed: Option<String>) {
+        let imp = self.imp();
+        let shown = imp.now.borrow().get(&member.key).copied();
+        let (Some(spot), Some(shown), true) = (spot, shown, self.is_mapped() && look::moves(self)) else {
+            member.widgets().for_each(|widget| widget.unparent());
+            return;
+        };
+        // Their name may not have been where it would go by now.
+        let turned = if spot.round { shown.round } else { 1.0 - shown.round };
+        member.tag.set_opacity(member.tag.opacity().min(turned));
+        if let Some(tools) = &member.tools {
+            tools.unparent();
+        }
+        let member = Member { tools: None, ..member };
+        member.tile.set_can_target(false);
+        member.tile.set_can_focus(false);
+        imp.leaving.borrow_mut().push(Leaving { member, spot, place: shown.place, left: 1.0, renamed });
     }
 
     /// How loud somebody talks, from 0 to 1.
@@ -1040,12 +1383,19 @@ impl Stage {
         let mut line = imp.line.borrow_mut();
         let small = spots.iter().flatten().any(|spot| spot.small && spot.tied.is_some());
         let upright = matches!(imp.layout.get(), Layout::Duo { .. });
-        line.thick = if small && !upright { THIN } else { THICK } * zoom;
+        let thick = if small && !upright { THIN } else { THICK } * zoom;
+        let before = imp.thick.get().0;
+        imp.thick.set((if before > 0.0 { before } else { thick }, thick));
+        let now = imp.now.borrow();
         let mut people = Vec::new();
         for (member, spot) in members.iter().zip(&spots) {
             member.widgets().for_each(|widget| widget.set_child_visible(spot.is_some()));
             let Some(spot) = spot else { continue };
-            set_class(&member.tile, "round", spot.round);
+            // A tile that turns into a ring is round once it has got there.
+            let turns = spot.round && now.get(&member.key).is_some_and(|shown| shown.round < 1.0);
+            if !turns || !look::moves(self) {
+                set_class(&member.tile, "round", spot.round);
+            }
             set_class(&member.tile, "small", spot.small);
             set_class(&member.tile, "strung", spot.tied.is_some());
             set_class(&member.tag, "under", spot.round);
@@ -1059,7 +1409,10 @@ impl Stage {
             member.tag.set_child_visible(spot.name >= 34.0 && !low && !(spot.floating && spot.round));
             let (side, edge) = (spot.place.width.min(spot.place.height), spot.edges().1 * zoom);
             let across = if spot.round { side - 2.0 * edge } else { (side * 0.44).min(196.0 * zoom) };
-            member.avatar.set_size(across.max(8.0) as i32);
+            // Not while it fades: a video has taken its place.
+            if spot.round || member.shows_face() {
+                member.avatar.set_size(across.max(8.0) as i32);
+            }
             if let Some((into, out)) = spot.tied {
                 let tied = Tied { id: member.key.clone(), hue: Some(member.hue), away: member.away };
                 let tall = (!spot.round).then_some(spot.place.height);
@@ -1082,13 +1435,21 @@ impl Stage {
             imp.part.set(1.0);
             return;
         }
-        imp.from.replace(imp.now.borrow().clone());
+        let whole = |shown: &Shown| {
+            let (width, height) = if shown.own { (shown.place.width, shown.place.height) } else { shown.whole };
+            Shown { place: Place::around(shown.place.middle(), width, height), ..*shown }
+        };
+        imp.thick.set((imp.line.borrow().thick, imp.thick.get().1));
+        imp.from.replace(imp.now.borrow().iter().map(|(key, shown)| (key.clone(), whole(shown))).collect());
         imp.part.set(0.0);
         let target = adw::CallbackAnimationTarget::new(glib::clone!(
             #[weak(rename_to = stage)]
             self,
             move |part| {
                 stage.imp().part.set(part);
+                if part >= 1.0 {
+                    stage.turned();
+                }
                 stage.queue_allocate();
             }
         ));
@@ -1096,6 +1457,17 @@ impl Stage {
         glide.set_easing(adw::Easing::EaseOutCubic);
         glide.play();
         imp.glide.replace(Some(glide));
+    }
+
+    /// Whoever has turned from a tile into a ring is as round as that from now
+    /// on.
+    fn turned(&self) {
+        let imp = self.imp();
+        for (member, spot) in imp.members.borrow().iter().zip(imp.spots.borrow().iter()) {
+            if let Some(spot) = spot {
+                set_class(&member.tile, "round", spot.round);
+            }
+        }
     }
 
     /// While somebody isn't there yet, the line twitches now and then: it's
@@ -1159,12 +1531,14 @@ impl Stage {
         if !look::moves(self) {
             // That was switched off just now.
             imp.line.borrow_mut().calm();
+            imp.all_left();
             self.queue_allocate();
             imp.ticking.take();
             return glib::ControlFlow::Break;
         }
         let last = imp.last.get();
-        if last != 0 && now - last < STEP && !imp.line.borrow().is_quick() {
+        let quick = !imp.leaving.borrow().is_empty() || imp.line.borrow().is_quick();
+        if last != 0 && now - last < STEP && !quick {
             return glib::ControlFlow::Continue;
         }
         imp.last.set(now);
@@ -1174,8 +1548,16 @@ impl Stage {
         // The last seconds of it, less and less.
         let sway = ((LIVELY - alone) / 4.0).clamp(0.0, 1.0);
         let busy = imp.line.borrow_mut().step(passed, 0.7 * sway * sway * (3.0 - 2.0 * sway));
+        let left: Vec<Leaving> = {
+            let mut leaving = imp.leaving.borrow_mut();
+            leaving.iter_mut().for_each(|gone| gone.left -= passed.min(0.03) / LEAVES);
+            leaving.extract_if(.., |gone| gone.left <= 0.0).collect()
+        };
+        for gone in left {
+            gone.member.widgets().for_each(|widget| widget.unparent());
+        }
         self.queue_allocate();
-        if busy {
+        if busy || quick {
             return glib::ControlFlow::Continue;
         }
         imp.ticking.take();
@@ -1274,7 +1656,7 @@ impl Stage {
                 self.start();
             }
             Some(Held::Floating(key)) if imp.dragged.borrow().is_some() => {
-                if let Some((x, y)) = imp.now.borrow().get(&key).map(Place::middle) {
+                if let Some((x, y)) = imp.now.borrow().get(&key).map(|shown| shown.place.middle()) {
                     let left = x < f64::from(self.width()) / 2.0;
                     let top = y < f64::from(self.height() + imp.above.get() - imp.below.get()) / 2.0;
                     let corner = match (top, left) {
@@ -1579,6 +1961,24 @@ mod tests {
         let spots = spots(1100.0, 700.0, &all, Layout::Spotlight(1), HERE);
         assert!(!spots[1].unwrap().floating && spots[1].unwrap().place.width > 900.0);
         assert!(spots[0].unwrap().small && spots[2].unwrap().small);
+    }
+
+    #[test]
+    fn whoever_was_waited_for_is_who_comes() {
+        let these = |people: &[(&str, bool)]| people.iter().map(|(key, away)| ((*key).to_owned(), *away)).collect();
+        let same = |before: &[(&str, bool)], now: &[(&str, bool)]| {
+            let (before, now): (Vec<_>, Vec<_>) = (these(before), these(now));
+            same_person(&before, &now)
+        };
+        let (waits, talks) = (&[("away", true), ("you", false)], &[("b", false), ("you", false)]);
+        assert_eq!(same(waits, talks), Some(("away".into(), "b".into())));
+        // They've lost their connection.
+        assert_eq!(same(talks, waits), Some(("b".into(), "away".into())));
+        // Nobody else has come, or it's somebody else.
+        assert_eq!(same(waits, waits), None);
+        assert_eq!(same(&waits[1..], waits), None);
+        assert_eq!(same(talks, &[("c", false), ("you", false)]), None);
+        assert_eq!(same(talks, &talks[1..]), None);
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub use coming::arrive;
 pub use eased::{Eased, GENTLY, PULL, Since, Way, come_up};
 pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};
-pub use moving::{Ink, Moving, around};
+pub use moving::{Ink, Moving, around, part_around};
 pub use name::name;
 pub use pages::{Flight, Pages, Turn};
 pub use rope::{Leaving, Mate, Rope};

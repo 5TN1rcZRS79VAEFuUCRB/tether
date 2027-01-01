@@ -121,7 +121,7 @@ pub struct CallWindow {
     /// They know, and closed the line that says so.
     silence_known: Cell<bool>,
     /// The line over the tiles that says the most important of it.
-    note: gtk::Box,
+    note: gtk::Revealer,
     note_text: gtk::Label,
     choose_microphone: gtk::Button,
     close_note: gtk::Button,
@@ -219,16 +219,18 @@ impl CallWindow {
         let close_note = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Hide").build();
         close_note.add_css_class("circular");
         close_note.add_css_class("flat");
-        let note = gtk::Box::builder()
-            .spacing(px(10))
-            .visible(false)
+        let status = gtk::Box::builder().spacing(px(10)).css_classes(["call-status"]).build();
+        status.append(&note_text);
+        status.append(&choose_microphone);
+        status.append(&close_note);
+        let note = gtk::Revealer::builder()
+            .child(&status)
+            .transition_type(gtk::RevealerTransitionType::Crossfade)
+            .transition_duration(180)
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Start)
+            .can_target(false)
             .build();
-        note.add_css_class("call-status");
-        note.append(&note_text);
-        note.append(&choose_microphone);
-        note.append(&close_note);
         let content = gtk::Overlay::builder().child(&stage).build();
         content.add_overlay(&note);
 
@@ -412,8 +414,11 @@ impl CallWindow {
     }
 
     pub fn set_status(&self, text: Option<&str>) {
-        // A sentence a line.
-        self.waiting_status.set_label(&text.unwrap_or("").replace(". ", ".\n"));
+        // A sentence a line. Without one somebody has come, and the last one
+        // fades.
+        if let Some(text) = text {
+            self.waiting_status.set_label(&text.replace(". ", ".\n"));
+        }
         *self.status.borrow_mut() = text.map(str::to_owned);
         self.show_note();
     }
@@ -462,13 +467,18 @@ impl CallWindow {
             }
             None => self.weak_connection(),
         };
-        self.note.set_visible(text.is_some());
-        self.choose_microphone.set_visible(silent);
-        self.close_note.set_visible(silent);
-        self.note_text.set_label(text.as_deref().unwrap_or_default());
-        // Nobody should be under it. Hidden, it's nothing high.
-        let (_, high, ..) = self.note.measure(gtk::Orientation::Vertical, -1);
-        self.stage.leave_room(high);
+        self.note.set_reveal_child(text.is_some());
+        // Unseen, it still is as large, over somebody's picture.
+        self.note.set_can_target(text.is_some());
+        // While it goes it says what it said.
+        if let Some(text) = &text {
+            self.choose_microphone.set_visible(silent);
+            self.close_note.set_visible(silent);
+            self.note_text.set_label(text);
+        }
+        // Nobody should be under it.
+        let high = self.note.child().filter(|_| text.is_some());
+        self.stage.leave_room(high.map_or(0, |status| status.measure(gtk::Orientation::Vertical, -1).1));
         self.bar_name.set_label(text.as_deref().unwrap_or(&self.title.label()));
     }
 
@@ -536,19 +546,29 @@ impl CallWindow {
             // true picture, as they'd see you in person.
             picture.add_css_class("mirrored");
         }
-        let stack = gtk::Stack::new();
+        // Only as large as what's shown in it: a face behind a video asks for
+        // no room.
+        let stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .transition_duration(200)
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
         stack.add_named(&avatar, Some("avatar"));
         stack.add_named(&picture, Some("video"));
         stack.set_visible_child_name("avatar");
+        // A video's last picture stays until it has faded.
+        stack.connect_transition_running_notify(clone!(
+            #[weak]
+            picture,
+            move |stack| forget_video(stack, &picture)
+        ));
         stack.add_css_class("call-picture");
         // With a video they're a tile, without one a picture in a ring.
         stack.connect_visible_child_name_notify(clone!(
             #[weak(rename_to = view)]
             self,
-            move |stack| {
-                set_class(stack, "video", showing_video(stack));
-                view.relayout();
-            }
+            move |_| view.relayout()
         ));
 
         let shown = match (identity == ME, screen) {
@@ -1212,8 +1232,8 @@ impl CallWindow {
         let Some(tile) = tiles.get(&tile_key) else { return };
         tile.paused.set(paused);
         if paused {
-            tile.picture.set_paintable(None::<&gdk::Paintable>);
             tile.stack.set_visible_child_name("avatar");
+            forget_video(&tile.stack, &tile.picture);
         }
     }
 
@@ -1236,8 +1256,8 @@ impl CallWindow {
         }
         if let Some(tile) = self.tiles.borrow().get(key) {
             tile.slot.borrow_mut().take();
-            tile.picture.set_paintable(None::<&gdk::Paintable>);
             tile.stack.set_visible_child_name("avatar");
+            forget_video(&tile.stack, &tile.picture);
         }
     }
 }
@@ -1402,6 +1422,13 @@ fn whose_connection(names: &[&str]) -> Option<String> {
         [one] => Some(format!("{one}'s connection is weak")),
         [one, two] => Some(format!("{one} and {two} have a weak connection")),
         [first, others @ ..] => Some(format!("{first} and {} others have a weak connection", others.len())),
+    }
+}
+
+/// Once nothing is seen of a video any more, its last picture goes.
+fn forget_video(stack: &gtk::Stack, picture: &gtk::Picture) {
+    if !showing_video(stack) && !stack.is_transition_running() {
+        picture.set_paintable(None::<&gdk::Paintable>);
     }
 }
 

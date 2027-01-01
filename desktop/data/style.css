@@ -1357,7 +1357,8 @@ button.emoji-choose:hover .emoji-tile {
 .call-tile.muted avatar {
     filter: saturate(0.3) brightness(0.72);
 }
-.call-picture.video {
+/* What's beside a video comes with it, as the picture fades in. */
+.call-picture > picture {
     background-color: #0a0b0d;
 }
 .call-window:focus {
@@ -1375,7 +1376,7 @@ button.emoji-choose:hover .emoji-tile {
     background-color: black;
     box-shadow: none;
 }
-.call-full .call-picture.video {
+.call-full .call-picture > picture {
     background-color: black;
 }
 .call-status {
@@ -1653,6 +1654,9 @@ button.answer:hover {
     box-shadow: 0 10px 34px 4px rgb(0 0 0 / 0.5);
     animation: dropping 400ms cubic-bezier(0.2, 0.9, 0.3, 1);
 }
+.ringing.corner.going {
+    animation: lifting 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
 .ringing-window > floating-sheet > sheet {
     background-color: var(--t2);
     border-radius: 17px;
@@ -1691,6 +1695,9 @@ button.answer:hover {
 }
 @keyframes dropping {
     from { opacity: 0; transform: translateY(-24px); }
+}
+@keyframes lifting {
+    to { opacity: 0; transform: translateY(-24px); }
 }
 @keyframes ringing {
     from { box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 40%, transparent), 0 0 0 2px var(--under); }
