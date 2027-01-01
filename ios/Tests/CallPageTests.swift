@@ -811,6 +811,8 @@ final class CallPageTests: XCTestCase {
         defer { window.isHidden = true }
         func assertFinds(_ names: [String], line: UInt = #line) async throws {
             try await Task.sleep(for: .seconds(0.6))
+            // What belongs beside a screen comes once that's there, and a busy Mac takes its time.
+            for _ in 0..<50 where found(window).sorted() != names.sorted() { try await Task.sleep(for: .seconds(0.1)) }
             XCTAssertEqual(found(window).sorted(), names.sorted(), line: line)
         }
         let beside = ["Full Screen", "Stream Volume for bob"]

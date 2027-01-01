@@ -53,7 +53,7 @@ final class CallTests: XCTestCase {
 
         XCTAssertEqual(said.flatMap(\.stopped), [], "nothing stopped by itself")
         XCTAssertEqual(said.flatMap(\.decryption), [CallDecryption(identity: "friend", works: true)])
-        XCTAssertFalse(said.contains(where: \.tooSlow))
+        XCTAssertFalse(said.contains(where: \.tooSlow), said.flatMap(\.notes).joined(separator: "\n"))
     }
 
     func testACameraGoesOffWithoutABlackPicture() async throws {
