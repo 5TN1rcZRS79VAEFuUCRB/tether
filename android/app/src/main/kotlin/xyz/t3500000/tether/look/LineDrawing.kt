@@ -197,6 +197,9 @@ class LineBrush(private val line: Line) {
 /** Something that moves for as long as there's a reason to. */
 abstract class Moves {
     private var last = 0L
+
+    /** How many seconds it went on by then. */
+    private var each = 0f
     private val woken = Channel<Unit>(Channel.CONFLATED)
 
     /** Asked before each picture, where voices make it tremble. Whether there are any. */
@@ -245,9 +248,11 @@ abstract class Moves {
 
     /** Goes on until then. Whether anything still moves. */
     private fun until(now: Long): Boolean {
-        // When a picture takes long, because a lot is new, they go on from where they were seen last, and don't make up for it.
-        val passed = if (last == 0L) 1 / 60f else ((now - last) / 1e9f).coerceIn(0f, 0.035f)
+        // When a picture takes long, because a lot is new, they go on from where they were seen last, and don't make up for it:
+        // the next one is there as soon as ever, and it would look like a jump.
+        val passed = if (last == 0L) 1 / 60f else min(((now - last) / 1e9f).coerceIn(0f, 0.035f), each * 1.25f)
         last = now
+        each = max(passed, 1 / 120f)
         // In small steps, also where the screen is slower.
         val steps = max(ceil(passed / 0.02f).toInt(), 1)
         var busy = false
