@@ -12,11 +12,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -24,23 +31,37 @@ import kotlinx.coroutines.launch
 import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.ui.App
 import xyz.t3500000.tether.ui.Today
+import xyz.t3500000.tether.ui.isLocked
 
 class MainActivity : ComponentActivity() {
     private val tether get() = (application as TetherApp).tether
+
+    /** There's a call to be seen, over the lock screen too. */
+    private var shows = false
+
+    /** Tether may be over the lock screen, with nothing but that call: it has been allowed there since it was last out of sight. */
+    private var overLock by mutableStateOf(false)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Always dark, with light signs on the bars.
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
-        setContent { App(tether) }
+        setContent { App(tether, overLock) }
         if (savedInstanceState == null) handle(intent)
         // A ringing or ongoing call shows over the lock screen and wakes it;
         // not one tucked behind the chat, which would show the chat there.
         lifecycleScope.launch {
             val callShown = tether.calls.active.flatMapLatest { call -> call?.hidden?.map { !it } ?: flowOf(false) }
-            combine(tether.calls.ringing, callShown) { ringing, shown -> ringing != null || shown }
-                .collect(::showWhenLocked)
+            combine(tether.calls.ringing, callShown) { ringing, shown -> ringing != null || shown }.distinctUntilChanged().collectLatest { shown ->
+                if (shows && !shown) {
+                    // When it's answered, there's neither for an instant.
+                    delay(50)
+                    // Over the lock screen Tether was only there for that, and goes with it: Android 16 takes five seconds to cover it.
+                    if (isLocked && started) moveTaskToBack(true)
+                }
+                showWhenLocked(shown)
+            }
         }
     }
 
@@ -49,6 +70,13 @@ class MainActivity : ComponentActivity() {
         Looks.follow(this)
         Today.look(this)
     }
+
+    override fun onStop() {
+        super.onStop()
+        overLock = shows
+    }
+
+    private val started get() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     /** As for the phone's own calls: a key for the volume makes the ringing quiet. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -100,6 +128,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showWhenLocked(on: Boolean) {
+        shows = on
+        overLock = on || overLock && started
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(on)
             setTurnScreenOn(on)

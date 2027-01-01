@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.InputMode
@@ -102,10 +103,12 @@ import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.TetherTheme
 import xyz.t3500000.tether.look.drawn
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.passed
 import xyz.t3500000.tether.toast
 
+/** With [overLock], it may be over the lock screen, where a call came up. */
 @Composable
-fun App(tether: Tether) {
+fun App(tether: Tether, overLock: Boolean) {
     val client by tether.client.collectAsStateWithLifecycle()
     val starting by tether.starting.collectAsStateWithLifecycle()
     val problem by tether.problem.collectAsStateWithLifecycle()
@@ -150,7 +153,9 @@ fun App(tether: Tether) {
     val over = current?.takeIf { !callHidden } ?: incoming
     val scope = rememberCoroutineScope()
     val rise = remember { Rise<Any>(over) }
-    rise.go(over, Looks.still || shrunk)
+    // Over a locked phone there's only the call to be seen. It stays until the lock screen is back.
+    val locked = overLock && over == null && phoneIsLocked()
+    if (!locked) rise.go(over, Looks.still || shrunk)
     // The bar is there before the call has gone down to it, and only goes once that's over it again.
     val bars = remember { arrayOf<Call?>(null) }
     if (over == null || rise.covers) bars[0] = current?.takeIf { callHidden }
@@ -164,13 +169,16 @@ fun App(tether: Tether) {
     Box(Modifier.fillMaxSize().background(Shade.side).focusWhenAsked()) {
         val signedIn = client
         // Screen readers don't read the chat behind a call.
-        val covered = over != null
+        val covered = over != null || locked
         // Nor does its keyboard stay over the call.
         val focus = LocalFocusManager.current
         LaunchedEffect(covered) { if (covered) focus.clearFocus() }
         CompositionLocalProvider(LocalCovered provides (covered || shrunk), LocalEmojis provides tether.emojis) {
         AsItWas(shrunk) {
-        Column(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
+        Column(
+            Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)
+                .then(if (locked) passed.drawWithContent {} else Modifier),
+        ) {
             if (bar != null) CallBar(tether, bar, onReturn = { bar.hidden.value = false })
             // The bar already keeps clear of the status bar.
             Box(Modifier.weight(1f).then(if (bar != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
@@ -205,15 +213,17 @@ fun App(tether: Tether) {
                     Shown.keep()
                     what.hidden.value = true
                 }
-                CallScreen(what, page, tether.calls, there = rise.up, onHide = hide) {
-                    // Their chat is already there when the call goes down.
-                    scope.launch {
-                        tether.openRequest.value = what.conversationId
-                        withTimeoutOrNull(700) {
-                            tether.openRequest.first { it == null }
-                            drawn()
+                CallScreen(what, page, tether.calls, there = rise.up, onHide = { context.unlocked(hide) }) {
+                    context.unlocked {
+                        // Their chat is already there when the call goes down.
+                        scope.launch {
+                            tether.openRequest.value = what.conversationId
+                            withTimeoutOrNull(700) {
+                                tether.openRequest.first { it == null }
+                                drawn()
+                            }
+                            hide()
                         }
-                        hide()
                     }
                 }
             } else if (what is Ringing) {
