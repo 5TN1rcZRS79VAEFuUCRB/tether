@@ -23,7 +23,7 @@ use crate::{
     dialogs,
     emojis::{self, Said, Sign},
     files, forward,
-    look::{self, Bead, Flight, Head, Hue, Leaving, Thread},
+    look::{self, Bead, Flight, Head, Hue, Leaving, Thread, What},
     media::{self, Video},
     moving, people, pictures, rt,
     selection::{self, Piece, Selection, Spot},
@@ -36,9 +36,11 @@ use crate::{
 mod finding;
 mod mentions;
 mod request;
+mod sending;
 
 use finding::Finding;
 use mentions::Mentions;
+use sending::Going;
 
 /// How wide and tall an album's pages are at most.
 const ALBUM_PAGE: u32 = 320;
@@ -72,6 +74,8 @@ pub struct ConversationView {
     pub id: String,
     ui: Weak<Ui>,
     root: adw::ToolbarView,
+    /// All of it. What's sent flies through it.
+    air: look::Air,
     title: gtk::Label,
     subtitle: gtk::Label,
     face: adw::Avatar,
@@ -144,10 +148,20 @@ pub struct ConversationView {
     /// The adjustment's height and page as last laid out.
     laid_out: Cell<(f64, f64)>,
     gliding: Cell<Glide>,
+    /// It's for something new, rather than to get somewhere.
+    gentle: Cell<bool>,
     /// Which one that is: one that's over doesn't move anything any more.
     glides: Cell<u32>,
-    /// How often something was sent from here.
+    /// When there's something new: a message from before that, or where the
+    /// chat began, and how far below the top of the view it was.
+    before: RefCell<Option<(Option<String>, f64)>>,
+    /// What there is has been drawn once.
+    drawn: Cell<bool>,
+    /// How often something was sent from here, and what isn't in the chat yet.
     sent: Cell<u32>,
+    going: RefCell<Vec<Going>>,
+    /// Another chat is open now.
+    left: Cell<bool>,
     /// What stays put on screen while messages around it change size.
     anchor: RefCell<Option<Anchor>>,
     /// The app is moving the scrollbar, not the person.
@@ -316,6 +330,8 @@ struct Row {
     beads: Vec<(gtk::Widget, Hue)>,
     /// When it came: older ones are fetched from before the first.
     received_at: i64,
+    /// Since when it has been coming up, if it's new.
+    comes: Option<look::Since>,
     /// Drawn anew next time, though it's the same.
     stale: bool,
 }
@@ -626,7 +642,7 @@ impl ConversationView {
         hint.add_css_class("composer-hint");
         let writing = gtk::Overlay::builder().child(&writing).build();
         writing.add_overlay(&hint);
-        let typed = look::Eased::new(&writing).of_words();
+        let typed = look::Eased::new(&writing).of_words(&input);
         typed.set_hexpand(true);
         typed.set_valign(gtk::Align::Center);
         let round = |icon: &str, label: &str| {
@@ -829,11 +845,13 @@ impl ConversationView {
         root.set_content(Some(&over));
         root.add_bottom_bar(&bottom);
         root.add_bottom_bar(&instead);
+        let air = look::Air::new(&root, &scroller, &hint, &typing);
 
         let view = Rc::new(Self {
             id: id.to_owned(),
             ui: Rc::downgrade(ui),
             root,
+            air,
             title,
             subtitle,
             face,
@@ -881,8 +899,13 @@ impl ConversationView {
             stick_to_bottom: Cell::new(true),
             laid_out: Cell::new((0.0, 0.0)),
             gliding: Cell::new(Glide::No),
+            gentle: Cell::new(false),
             glides: Cell::new(0),
+            before: RefCell::default(),
+            drawn: Cell::new(false),
             sent: Cell::new(0),
+            going: RefCell::default(),
+            left: Cell::new(false),
             anchor: RefCell::default(),
             placing: Cell::new(false),
             rows: RefCell::default(),
@@ -977,6 +1000,10 @@ impl ConversationView {
             move |buffer| {
                 let Some(ui) = view.ui.upgrade() else { return };
                 let typing = buffer.char_count() > 0;
+                if typing {
+                    view.gently(false);
+                    view.air.overwritten();
+                }
                 view.show_send();
                 view.keep_draft_soon();
                 let (client, id) = (ui.client.clone(), view.id.clone());
@@ -1284,9 +1311,9 @@ impl ConversationView {
         if recorder.elapsed() < voice::SHORTEST {
             return ui.toast("Too short to send.");
         }
-        self.expect();
+        self.expect(PATIENCE);
         self.down_to_what_goes();
-        let reply_to = self.answered();
+        let reply_to = self.answered().map(|message| message.id);
         self.keep_draft();
         let (client, id) = (ui.client.clone(), self.id.clone());
         glib::spawn_future_local(async move {
@@ -1610,7 +1637,7 @@ impl ConversationView {
         let today = crate::clock::today();
         if self.more.get() {
             self.thread.set_beginning(None);
-        } else if self.began_on.replace(today) != today || !self.thread.has_beginning() {
+        } else if self.began_on.replace(today) != today || self.thread.beginning().is_none() {
             self.thread.set_beginning(self.beginning(&ui));
         }
     }
@@ -1687,6 +1714,7 @@ impl ConversationView {
                 self.reply_picture.set_visible(picture.is_some());
                 self.reply_picture.set_child(picture.as_ref());
                 *self.replying_to.borrow_mut() = Some(message.clone());
+                self.gently(false);
                 self.reply_bar.reveal(true);
                 self.input.grab_focus();
             }
@@ -1699,6 +1727,11 @@ impl ConversationView {
 
     pub fn root(&self) -> &adw::ToolbarView {
         &self.root
+    }
+
+    /// With what flies through it.
+    pub fn page(&self) -> &look::Air {
+        &self.air
     }
 
     pub fn title(&self) -> String {
@@ -1882,6 +1915,21 @@ impl ConversationView {
                 }
             });
         }
+        // The oldest ones go as new ones come. The others glide from where they
+        // were.
+        let before = self.before.take().filter(|_| self.gliding.get() != Glide::No);
+        let moved = before.and_then(|(id, y)| {
+            let rows = self.rows.borrow();
+            let row = |id: &String| rows.iter().find(|row| row.shown.message.id == *id).map(|row| row.widget.clone());
+            Some(self.top_of(&id.as_ref().map_or_else(|| self.thread.beginning(), row)?)? - y)
+        });
+        // Unless they glide they aren't below their place.
+        let least = if self.gliding.get() == Glide::No { 0.0 } else { -adjustment.page_size() };
+        let value = (self.at() + moved.unwrap_or(0.0)).clamp(least, bottom);
+        if (value - self.at()).abs() >= 0.5 {
+            // Looked at again after the layout this causes.
+            return self.place(value);
+        }
         let begins = self.begins.take();
         if self.gliding.get() == Glide::Wanted {
             self.set_out(begins);
@@ -1894,7 +1942,7 @@ impl ConversationView {
                 return;
             }
             let there = if seeks { self.goal() } else { bottom };
-            if (there - adjustment.value()).abs() >= 0.5 {
+            if (there - self.at()).abs() >= 0.5 {
                 // Looked at again after the layout this causes.
                 return self.place(there);
             }
@@ -2093,9 +2141,16 @@ impl ConversationView {
         row.compute_point(&self.scroller, &gtk::graphene::Point::zero()).map(|point| f64::from(point.y()))
     }
 
+    /// How far down the messages are scrolled, or less than nothing if they're
+    /// that far below their place, as there's nothing to scroll.
+    fn at(&self) -> f64 {
+        self.scroller.vadjustment().value() - self.thread.under()
+    }
+
     /// Scroll there, without it counting as the person's doing.
     fn place(&self, value: f64) {
-        let adjustment = self.scroller.vadjustment();
+        self.thread.set_under((-value).max(0.0));
+        let (adjustment, value) = (self.scroller.vadjustment(), value.max(0.0));
         let (when, at, speed) = self.motion.get();
         self.motion.set((when, at + value - adjustment.value(), speed));
         self.placing.set(true);
@@ -2171,20 +2226,26 @@ impl ConversationView {
 
     /// One that's running already gets there, too.
     fn want_glide(&self) {
+        self.gentle.set(false);
         if self.gliding.get() != Glide::Running {
             self.gliding.set(Glide::Wanted);
         }
     }
 
-    /// How much room the messages are still going to get from what's below.
+    /// What's below the messages: that takes room from them.
+    fn below(&self) -> [&look::Eased; 3] {
+        [&self.typed, &self.reply_bar, &self.picked_bar]
+    }
+
+    /// How much room the messages are still going to get from there.
     fn sinks(&self) -> f64 {
-        [&self.typed, &self.reply_bar, &self.picked_bar].into_iter().map(look::Eased::sinks).sum()
+        self.below().into_iter().map(look::Eased::sinks).sum()
     }
 
     /// Where the newest message is in view, once what's below has its height.
     fn end(&self) -> f64 {
         let adjustment = self.scroller.vadjustment();
-        (adjustment.upper() - adjustment.page_size() - self.sinks()).max(0.0)
+        adjustment.upper() - adjustment.page_size() - self.sinks()
     }
 
     /// Where the messages are going: down to the newest one, or to the one
@@ -2196,7 +2257,7 @@ impl ConversationView {
         let rows = self.rows.borrow();
         let row = rows.iter().find(|row| row.shown.message.id == *id);
         let away = row.and_then(|row| self.top_of(&row.widget)).map_or(0.0, |top| top - below);
-        (adjustment.value() + away).clamp(0.0, (adjustment.upper() - adjustment.page_size()).max(0.0))
+        (self.at() + away).clamp(0.0, (adjustment.upper() - adjustment.page_size()).max(0.0))
     }
 
     /// Everything has its place now: glide to where the messages are to be,
@@ -2208,7 +2269,7 @@ impl ConversationView {
             return;
         }
         let adjustment = self.scroller.vadjustment();
-        let (value, goal, page) = (adjustment.value(), self.goal(), adjustment.page_size());
+        let (value, goal, page) = (self.at(), self.goal(), adjustment.page_size());
         // From far away, only the last of the way is gone: all of it would
         // just be a blur.
         let left = begins.unwrap_or(value - goal).clamp(-page, page);
@@ -2243,8 +2304,9 @@ impl ConversationView {
             }
             let now = clock.frame_time();
             let (goal, mut going) = (view.goal(), way.get());
-            going.left = scroller.vadjustment().value() - goal;
-            going.go_on(look::PULL, (now - last.replace(now)) as f64 / 1e6);
+            going.left = view.at() - goal;
+            let pull = if view.gentle.get() { look::GENTLY } else { look::PULL };
+            going.go_on(pull, (now - last.replace(now)) as f64 / 1e6);
             way.set(going);
             let there = going.is_done();
             view.place(if there { goal } else { goal + going.left });
@@ -2258,29 +2320,6 @@ impl ConversationView {
         });
     }
 
-    /// Something's being sent, and will be the newest message in a moment.
-    /// Until then what it was written in doesn't get lower: the messages would
-    /// drop into that room, only to be pushed up again right away.
-    fn expect(self: &Rc<Self>) {
-        let this = self.sent.get().wrapping_add(1);
-        self.sent.set(this);
-        self.wait(true);
-        let view = Rc::downgrade(self);
-        glib::timeout_add_local_once(PATIENCE, move || {
-            if let Some(view) = view.upgrade()
-                && view.sent.get() == this
-            {
-                view.wait(false);
-            }
-        });
-    }
-
-    fn wait(&self, waits: bool) {
-        for one in [&self.typed, &self.reply_bar, &self.picked_bar] {
-            one.wait(waits);
-        }
-    }
-
     pub fn reload(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
         let before = self.until.get().map(|until| until.saturating_add(1));
@@ -2289,8 +2328,15 @@ impl ConversationView {
             Err(error) => return ui.toast(&error.to_string()),
         };
         self.more.set(messages.len() as u32 >= self.limit.get());
-        let first = self.rows.borrow().is_empty();
+        let first = !self.drawn.replace(true);
+        // Something's new only if somebody sees it come.
+        let news = !first && !self.older.get() && self.scroller.is_mapped();
         let last = self.rows.borrow().last().map(|row| row.shown.message.id.clone());
+        let before = match self.rows.borrow().iter().rfind(|row| row.widget.height() > 0) {
+            Some(row) => Some((Some(row.shown.message.id.clone()), row.widget.clone())),
+            None => self.thread.beginning().map(|beginning| (None, beginning)),
+        };
+        let before = before.and_then(|(id, widget)| Some((id, self.top_of(&widget)?)));
         let typing = self.editing.borrow().as_ref().is_some_and(|editing| editing.editor.has_focus());
         let mut old: HashMap<String, Row> =
             self.rows.take().into_iter().map(|row| (row.shown.message.id.clone(), row)).collect();
@@ -2328,23 +2374,34 @@ impl ConversationView {
                     parts,
                     beads,
                     received_at,
+                    comes,
                 }) if before.same_but_for_notes(&shown) && !shown.notes.is_empty() => {
                     notes.set_label(&shown.notes);
-                    Row { notes: Some(notes), stale: false, shown, widget, label, parts, beads, received_at }
+                    Row { notes: Some(notes), stale: false, shown, widget, label, parts, beads, received_at, comes }
                 }
                 before => {
-                    let seen = before.as_ref().filter(|row| !self.older.get() && row.widget.is_mapped());
+                    // It may not have had a place yet.
+                    let seen = |row: &&Row| !self.older.get() && row.widget.is_mapped() && row.widget.height() > 0;
+                    let seen = before.as_ref().filter(seen);
                     let Drawn { widget, label, notes, parts, beads } = self.message_widget(&ui, &shown, seen);
-                    if before.is_none() && !first && !self.older.get() {
-                        once(&widget, "arriving");
-                        self.thread.arrives();
+                    let comes = match &before {
+                        // A file is drawn once more as soon as it's on the server.
+                        Some(row) => row.comes.clone(),
+                        None => news.then(look::Since::default),
+                    };
+                    if let Some(since) = &comes {
+                        if self.air.brings(&message.id, &widget) {
+                            since.set(since.get().or(Some(glib::monotonic_time())));
+                        } else {
+                            look::come_up(&widget, since);
+                        }
                     }
                     self.place_row(&widget, above.as_ref());
                     if let Some(before) = before {
                         self.remove_row(&before.widget, Some(&widget));
                     }
                     let received_at = message.received_at;
-                    Row { shown, widget, label, notes, parts, beads, received_at, stale: false }
+                    Row { shown, widget, label, notes, parts, beads, received_at, comes, stale: false }
                 }
             };
             if !self.follows(&row.widget, above.as_ref()) {
@@ -2373,10 +2430,15 @@ impl ConversationView {
         if mine {
             self.wait(false);
         }
-        if newest.is_some() && !self.older.get() && self.gliding.get() == Glide::No {
+        if news && newest.is_some() && self.before.borrow().is_none() {
+            *self.before.borrow_mut() = before;
+        }
+        if news && newest.is_some() && self.gliding.get() == Glide::No {
             self.gliding.set(Glide::Wanted);
+            self.gentle.set(true);
             self.thread.shake(if mine { 8.0 } else { 6.0 });
         }
+        self.went(|id| rows.iter().any(|row| row.shown.message.id == id));
         *self.rows.borrow_mut() = rows;
         if let Some(editing) = self.editing.borrow().as_ref().filter(|editing| typing && !editing.editor.has_focus()) {
             self.without_scrolling(|| {
@@ -2442,7 +2504,7 @@ impl ConversationView {
             let Drawn { widget, label, notes, parts, beads } = self.message_widget(&ui, &shown, None);
             block.append(&widget);
             let received_at = message.received_at;
-            rows.push(Row { shown, widget, label, notes, parts, beads, received_at, stale: false });
+            rows.push(Row { shown, widget, label, notes, parts, beads, received_at, comes: None, stale: false });
             previous = Some(message);
         }
         // What was first may now carry on from the one before it.
@@ -2521,7 +2583,7 @@ impl ConversationView {
     fn back_to_newest(self: &Rc<Self>) {
         self.seeks.take();
         // From further up, or as far from the end as it was.
-        let away = self.scroller.vadjustment().value() - self.end();
+        let away = self.at() - self.end();
         let away = if self.until.get().is_some() { f64::MIN } else { away };
         let many = self.limit.get() > MANY && self.selection.borrow().is_none();
         if self.until.take().is_some() || many {
@@ -3064,7 +3126,8 @@ impl ConversationView {
                 self,
                 move |_| view.show_message(&original)
             ));
-            apart(jump.upcast_ref());
+            let jump = self.air.place(&message.id, &What::Answered, jump.upcast(), None);
+            apart(&jump);
             content.append(&jump);
         }
         let text_label = |text: &str| {
@@ -3082,8 +3145,9 @@ impl ConversationView {
                 let label = text_label(text);
                 label.add_css_class("message-text");
                 label.set_cursor_from_name(Some("text"));
+                let shown = self.format(ui, &label, text, emojis);
                 words = Some(label.clone());
-                self.format(ui, &label, text, emojis)
+                self.air.place(&message.id, &What::Words, shown, Some(&label))
             }
             MessageBody::Attachment(attachment) if attachment.voice => self.voice_widget(ui, attachment),
             MessageBody::Attachment(_) if let Part::Leads(members) = part => self.album_widget(ui, members),
@@ -3191,7 +3255,7 @@ impl ConversationView {
                 let meta = gtk::Label::builder().label(notes).xalign(0.0).build();
                 meta.add_css_class("meta");
                 if before.is_some_and(|before| before.shown.notes.is_empty()) {
-                    once(&meta, "appearing");
+                    look::come_up(&meta, &look::Since::default());
                 }
                 if message.status == MessageStatus::Failed {
                     meta.add_css_class("error");
@@ -3244,7 +3308,7 @@ impl ConversationView {
                 }
                 let was = |before: &Row| before.shown.message.reactions.iter().any(|was| Sign::from(was) == sign);
                 if before.is_some_and(|before| !was(before)) {
-                    once(&pill, "appearing");
+                    look::come_up(&pill, &look::Since::default());
                 }
                 let (id, mine) = (message.id.clone(), reaction.mine);
                 pill.connect_clicked(clone!(
@@ -3307,6 +3371,9 @@ impl ConversationView {
         let said = sight.attachment.caption.clone().unwrap_or_else(|| "Photo".into());
         picture.set_alternative_text(Some(&said));
         let attachment = sight.attachment.clone();
+        if let Some(sent) = sight.message.as_ref().and_then(|message| self.sent_picture(&message.id)) {
+            files::remember(ui, &attachment, &sent);
+        }
         let click = gtk::GestureClick::new();
         click.connect_released(clone!(
             #[weak]
@@ -3478,7 +3545,8 @@ impl ConversationView {
         );
         follow();
         pages.connect_position_notify(move |_| follow());
-        carousel.append(&overlay);
+        let first = attachments.first().map_or("", |(message, _)| message.id.as_str());
+        carousel.append(&self.air.place(first, &What::Pictures, overlay.upcast(), None));
         if media.len() > 1 {
             let dots = adw::CarouselIndicatorDots::builder().carousel(&pages).halign(gtk::Align::Center).build();
             carousel.append(&dots);
@@ -3491,16 +3559,16 @@ impl ConversationView {
             column.append(&file);
         }
         // A caption goes on one of them (the last, from Tether).
-        for (caption, emojis) in
-            attachments.iter().filter_map(|(_, attachment)| Some((attachment.caption.as_deref()?, &attachment.emojis)))
-        {
-            column.append(&self.caption(ui, caption, emojis));
+        for (message, attachment) in &attachments {
+            if let Some(caption) = &attachment.caption {
+                column.append(&self.caption(ui, &message.id, caption, &attachment.emojis));
+            }
         }
         column.upcast()
     }
 
     /// What was written with a file, formatted like any other text.
-    fn caption(&self, ui: &Ui, text: &str, emojis: &[CustomEmoji]) -> gtk::Widget {
+    fn caption(&self, ui: &Ui, id: &str, text: &str, emojis: &[CustomEmoji]) -> gtk::Widget {
         let label = gtk::Label::builder()
             .label(text)
             .wrap(true)
@@ -3508,15 +3576,18 @@ impl ConversationView {
             .xalign(0.0)
             .css_classes(["message-text"])
             .build();
-        self.format(ui, &label, text, emojis)
+        let shown = self.format(ui, &label, text, emojis);
+        self.air.place(id, &What::Words, shown, Some(&label))
     }
 
     /// A video that plays in the conversation. It's the same one when its
     /// message is drawn again.
     fn video_widget(&self, ui: &Rc<Ui>, message_id: &str, attachment: &Attachment) -> gtk::Widget {
         if let Some(video) = self.videos.borrow().get(message_id) {
-            if let Some(parent) = video.root.parent().and_downcast::<gtk::Box>() {
-                parent.remove(&video.root);
+            match video.root.parent().and_downcast::<adw::Clamp>() {
+                Some(page) => page.set_child(None::<&gtk::Widget>),
+                None if video.root.parent().is_some() => video.root.unparent(),
+                None => {}
             }
             return video.root.clone().upcast();
         }
@@ -3625,19 +3696,20 @@ impl ConversationView {
 
     fn attachment_widget(self: &Rc<Self>, ui: &Rc<Ui>, message: &Message, attachment: &Attachment) -> gtk::Widget {
         let column = gtk::Box::new(gtk::Orientation::Vertical, px(6));
+        let place = |what: What, shown| column.append(&self.air.place(&message.id, &what, shown, None));
         if files::is_video(attachment) {
-            column.append(&self.video_widget(ui, &message.id, attachment));
+            place(What::Pictures, self.video_widget(ui, &message.id, attachment));
         } else if files::viewable(attachment) {
             let sight = Sight { attachment: attachment.clone(), message: Some(message.clone()) };
-            column.append(&self.picture_widget(ui, sight));
+            place(What::Pictures, self.picture_widget(ui, sight));
         } else {
             if files::mime_of(attachment).starts_with("audio/") {
                 column.append(&self.voice_widget(ui, attachment));
             }
-            column.append(&files::card(ui, attachment));
+            place(What::File(message.id.clone()), files::card(ui, attachment));
         }
         if let Some(caption) = &attachment.caption {
-            column.append(&self.caption(ui, caption, &attachment.emojis));
+            column.append(&self.caption(ui, &message.id, caption, &attachment.emojis));
         }
         column.upcast()
     }
@@ -3661,6 +3733,7 @@ impl ConversationView {
 
     /// Leaving this conversation: keep what was being written for next time.
     pub fn stash(&self) {
+        self.left.set(true);
         let Some(ui) = self.ui.upgrade() else { return };
         let buffer = self.input.buffer();
         let (start, end) = buffer.bounds();
@@ -4491,14 +4564,14 @@ impl ConversationView {
         line.append(&hint);
         line.append(&cancel);
         line.append(&save);
-        let typed = look::Eased::new(&field).of_words().instead_of(high([&body]));
+        let typed = look::Eased::new(&field).of_words(&editor).instead_of(high([&body]));
         typed.add_css_class("around");
         let under = look::Eased::new(&line).instead_of(0);
         content.insert_child_after(&typed, Some(&body));
         content.insert_child_after(&under, Some(&typed));
         body.set_visible(false);
         once(&typed, "boxed");
-        once(&line, "appearing");
+        look::come_up(&line, &look::Since::default());
         row.parts.body.extend([typed.clone().upcast(), under.clone().upcast()]);
         drop(rows);
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -4683,49 +4756,6 @@ impl ConversationView {
         }
     }
 
-    fn send_text(self: &Rc<Self>) {
-        if let Some(recorder) = self.stop_recording() {
-            return self.send_recording(recorder);
-        }
-        let Some(ui) = self.ui.upgrade() else { return };
-        let buffer = self.input.buffer();
-        let (start, end) = buffer.bounds();
-        let text = buffer.text(&start, &end, false).trim().to_owned();
-        if !self.picked.borrow().is_empty() {
-            self.expect();
-            // What's written goes with them, as their caption.
-            buffer.set_text("");
-            let picked = self.picked.take();
-            self.show_picked();
-            self.down_to_what_goes();
-            let reply_to = self.answered();
-            self.keep_draft();
-            glib::spawn_future_local(self.clone().send_picked(ui, picked, text, reply_to));
-            return;
-        }
-        if text.is_empty() {
-            return;
-        }
-        self.expect();
-        buffer.set_text("");
-        self.down_to_what_goes();
-        let reply_to = self.answered();
-        self.keep_draft();
-        let (client, id) = (ui.client.clone(), self.id.clone());
-        glib::spawn_future_local(async move {
-            let sent = rt::run(async move { client.send_reply(&id, &text, reply_to.as_deref()).await }).await;
-            if let Err(error) = sent {
-                ui.toast(&format!("Not sent: {error}"));
-            }
-        });
-    }
-
-    /// Down to what's being sent, also from further up.
-    fn down_to_what_goes(self: &Rc<Self>) {
-        self.new_from.take();
-        self.head_for_newest();
-    }
-
     /// Glide down to the newest message, from however far up.
     fn head_for_newest(self: &Rc<Self>) {
         self.wheel.stop();
@@ -4736,13 +4766,6 @@ impl ConversationView {
             self.gliding.set(Glide::Wanted);
         }
         self.scroller.queue_allocate();
-    }
-
-    /// The message that what's being sent answers; the next one doesn't.
-    fn answered(&self) -> Option<String> {
-        let id = self.replying_to.borrow().as_ref().map(|message| message.id.clone());
-        self.set_reply(None);
-        id
     }
 
     /// Put the files someone picks above the box, to go with the next message.
@@ -4791,13 +4814,17 @@ impl ConversationView {
         match pictures::copied(&clipboard).await {
             Ok(Some(texture)) => {
                 // A whole screen takes a moment to compress: not while the window waits.
-                let png = texture.clone();
-                let Ok(bytes) = gio::spawn_blocking(move || png.save_to_png_bytes()).await else { return };
+                let made = gio::spawn_blocking(move || {
+                    let bytes = texture.save_to_png_bytes();
+                    let picture = pictures::thumbnail(&bytes).unwrap_or(texture);
+                    (bytes, Some(picture))
+                });
+                let Ok((bytes, picture)) = made.await else { return };
                 self.add_picked(Pending {
                     name: "Pasted picture.png".into(),
                     mime: "image/png".into(),
                     bytes,
-                    picture: Some(texture),
+                    picture,
                 });
             }
             Ok(None) => {}
@@ -4837,6 +4864,9 @@ impl ConversationView {
 
     fn add_picked(self: &Rc<Self>, pending: Pending) {
         self.picked.borrow_mut().push(pending);
+        self.gently(false);
+        // What was sent from there and isn't in the chat yet would be over it.
+        self.air.give_up();
         self.show_picked();
         self.input.grab_focus();
     }
@@ -4924,22 +4954,6 @@ impl ConversationView {
                 shown.set_cursor_from_name(Some("pointer"));
             }
             self.picked_row.append(&tile);
-        }
-    }
-
-    /// Send files in the order they were picked; the caption goes with the
-    /// last, right under them all.
-    async fn send_picked(self: Rc<Self>, ui: Rc<Ui>, picked: Vec<Pending>, caption: String, reply_to: Option<String>) {
-        let files = picked
-            .into_iter()
-            .map(|Pending { name, mime, bytes, .. }| NewFile { name, mime, content: Content::Bytes(bytes.to_vec()) })
-            .collect();
-        let caption = (!caption.is_empty()).then_some(caption);
-        let (client, id) = (ui.client.clone(), self.id.clone());
-        let result =
-            rt::run(async move { client.send_files(&id, files, caption.as_deref(), reply_to.as_deref()).await }).await;
-        if let Err(error) = result {
-            ui.toast(&error.to_string());
         }
     }
 }

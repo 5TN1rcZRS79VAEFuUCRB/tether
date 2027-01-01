@@ -1,17 +1,25 @@
 //! What gets higher or lower smoothly, rather than from one frame to the next.
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gtk::{glib, prelude::*, subclass::prelude::*};
 
 /// How hard something is pulled to where it's going: most of the way takes a
 /// seventh of a second. The phones do the same.
 pub const PULL: f64 = 20.0;
+/// A chat is pulled up more gently for something new, and with it what was
+/// sent, as that's what one looks at. After half a second it's there.
+pub const GENTLY: f64 = 12.57;
 /// What's new on the screen may take that long to find out how high it is, in
 /// microseconds. Nothing eases then.
 const SETTLES: i64 = 250_000;
 /// Room for words to find out in how high they are.
 const ROOM: i32 = 400;
+/// How long something new takes to come up, in microseconds.
+const COMES: f64 = 250_000.0;
 
 /// The rest of a way, gone as if a spring pulled at it that doesn't swing.
 /// Whatever sets out in the same frame stays side by side.
@@ -22,6 +30,11 @@ pub struct Way {
 }
 
 impl Way {
+    /// It has just set out.
+    pub fn new(left: f64) -> Self {
+        Self { left, speed: 0.0 }
+    }
+
     /// That much later, pulled that hard.
     pub fn go_on(&mut self, pull: f64, seconds: f64) {
         // A computer that's too busy to draw doesn't leave part of the way out.
@@ -35,6 +48,35 @@ impl Way {
     pub fn is_done(&self) -> bool {
         self.left.abs() < 0.5 && self.speed.abs() < 15.0
     }
+}
+
+/// When something new began to come up, once it has.
+pub type Since = Rc<Cell<Option<i64>>>;
+
+/// How much there is to see of it that much later, in microseconds.
+pub fn strong(gone: i64) -> f64 {
+    let left = 1.0 - (gone as f64 / COMES).clamp(0.0, 1.0);
+    1.0 - left * left
+}
+
+/// Something new comes up out of nothing. What's drawn instead of it meanwhile
+/// goes on from there. (An animation of the style sheet would begin again each
+/// time something else is put in beside it.)
+pub fn come_up(widget: &impl IsA<gtk::Widget>, since: &Since) {
+    let shows = strong(since.get().map_or(0, |since| glib::monotonic_time() - since));
+    if shows == 1.0 || !widget.settings().is_gtk_enable_animations() {
+        return;
+    }
+    widget.set_opacity(shows);
+    let since = since.clone();
+    widget.add_tick_callback(move |widget, clock| {
+        let now = clock.frame_time();
+        let began = since.get().unwrap_or(now);
+        since.set(Some(began));
+        let shows = strong(now - began);
+        widget.set_opacity(shows);
+        if shows < 1.0 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+    });
 }
 
 glib::wrapper! {
@@ -63,6 +105,7 @@ impl Eased {
     /// Have it come out, or go.
     pub fn reveal(&self, shown: bool) {
         if self.imp().hidden.replace(!shown) == shown {
+            self.imp().fade();
             self.queue_resize();
         }
     }
@@ -71,25 +114,40 @@ impl Eased {
     /// along with it.
     pub fn wait(&self, waits: bool) {
         if self.imp().waits.replace(waits) != waits {
+            self.imp().fade();
             self.queue_resize();
         }
     }
 
+    /// From now on it goes along with something that's sent, or it doesn't.
+    pub fn gently(&self, gently: bool) {
+        self.imp().gently.set(gently);
+    }
+
     /// There are words to write in. They only know how high they are once
     /// they've had the room for it: needs `settle`.
-    pub fn of_words(self) -> Self {
+    pub fn of_words(self, view: &gtk::TextView) -> Self {
         self.imp().words.set(true);
+        self.imp().writes.set(Some(view));
+        // While something else moves GTK may paint before a text view has seen
+        // that its words are others now. One that's to be drawn looks first.
+        view.buffer().connect_changed(glib::clone!(
+            #[weak]
+            view,
+            move |_| view.queue_draw()
+        ));
         self
     }
 
     /// Right after a layout: if the words have just found out how high they
-    /// are, there's another one before anything is drawn.
+    /// are, or haven't noticed it, there's another one before anything is
+    /// drawn.
     pub fn settle(&self) -> bool {
         let again = self.imp().roomy.take();
         if again {
             self.queue_resize();
         }
-        again
+        self.imp().unscroll() || again
     }
 
     /// How much lower it's still going to get, seen from the last layout.
@@ -110,6 +168,7 @@ mod imp {
         pub child: RefCell<Option<gtk::Widget>>,
         pub hidden: Cell<bool>,
         pub waits: Cell<bool>,
+        pub gently: Cell<bool>,
         /// How high it's going to be, once it has a place.
         pub goal: Cell<Option<f64>>,
         /// It begins as high as what it replaces.
@@ -117,6 +176,10 @@ mod imp {
         pub words: Cell<bool>,
         /// The words were given more room than there is.
         pub roomy: Cell<bool>,
+        /// Where they're written.
+        pub writes: glib::WeakRef<gtk::TextView>,
+        /// They were made to look at their height once more.
+        looks: Cell<bool>,
         way: Cell<Way>,
         wide: Cell<i32>,
         /// Until when changes are taken over at once.
@@ -209,6 +272,39 @@ mod imp {
     }
 
     impl Eased {
+        /// While GTK scrolls to the cursor, as it does for every new line, words
+        /// don't take over a new height: they would stay a bit too far up, with
+        /// room below them.
+        pub fn unscroll(&self) -> bool {
+            let Some(words) = self.writes.upgrade() else { return false };
+            let Some(scrolled) = words.vadjustment() else { return false };
+            if (scrolled.page_size() - f64::from(words.height())).abs() < 1.0 {
+                // Those that don't fit still go where the cursor is.
+                if self.looks.take() {
+                    words.scroll_mark_onscreen(&words.buffer().get_insert());
+                }
+                return false;
+            }
+            if self.looks.replace(true) {
+                return false;
+            }
+            // That ends the scrolling.
+            scrolled.set_value(scrolled.value());
+            words.queue_allocate();
+            true
+        }
+
+        /// What closes fades as it goes: something may come over it.
+        pub fn fade(&self) {
+            let child = self.child.borrow();
+            let Some(child) = child.as_ref() else { return };
+            if self.hidden.get() && !self.waits.get() {
+                child.add_css_class("closing");
+            } else {
+                child.remove_css_class("closing");
+            }
+        }
+
         fn high(&self) -> Option<f64> {
             self.goal.get().map(|goal| goal + self.way.get().left)
         }
@@ -255,7 +351,7 @@ mod imp {
             let seconds = (now - self.last.replace(now)) as f64 / 1e6;
             let (mut way, high) = (self.way.get(), self.high());
             if self.moves() {
-                way.go_on(PULL, seconds);
+                way.go_on(if self.gently.get() { GENTLY } else { PULL }, seconds);
                 if way.is_done() {
                     way = Way::default();
                 }

@@ -23,8 +23,6 @@ const READER: i32 = 16;
 /// does after the chat was opened.
 const MOVING: i64 = 450_000;
 const SETTLES: i64 = 1_000_000;
-/// By then a new message is where it belongs (`arriving` in style.css).
-const ARRIVING: i64 = 350_000;
 
 /// What the line runs through: somebody's picture, or a mark for a new day.
 #[derive(Debug, Clone)]
@@ -69,6 +67,18 @@ impl Thread {
             move |_| thread.queue_draw()
         ));
         self.imp().view.replace(Some(view.clone()));
+    }
+
+    /// The messages are so far below their place. Few of them can't get there
+    /// by scrolling: there's nothing to scroll.
+    pub fn set_under(&self, under: f64) {
+        if self.imp().under.replace(under) != under {
+            self.queue_allocate();
+        }
+    }
+
+    pub fn under(&self) -> f64 {
+        self.imp().under.get()
     }
 
     /// The colours it comes from above and goes on below in.
@@ -116,8 +126,8 @@ impl Thread {
         self.queue_resize();
     }
 
-    pub fn has_beginning(&self) -> bool {
-        self.imp().beginning.borrow().is_some()
+    pub fn beginning(&self) -> Option<gtk::Widget> {
+        self.imp().beginning.borrow().as_ref().map(|(all, _)| all.clone())
     }
 
     /// Small pictures on the line, as far down as everybody has read. They move
@@ -164,16 +174,6 @@ impl Thread {
         }
         drop(marks);
         self.queue_allocate();
-    }
-
-    /// A new message glides to its place, and what's on the line goes along.
-    pub fn arrives(&self) {
-        if !self.is_mapped() || !super::moves(self) {
-            return;
-        }
-        let Some(clock) = self.frame_clock() else { return };
-        self.imp().arriving.set(clock.frame_time() + ARRIVING);
-        self.run();
     }
 
     /// Something came or went at the lower end, and the line feels it.
@@ -236,9 +236,9 @@ impl Thread {
         let ticking = self.add_tick_callback(move |thread, clock| {
             let imp = thread.imp();
             let now = clock.frame_time();
-            let mut moving = now < imp.arriving.get();
+            let mut moving = false;
             // Nobody moves on: only the line does, and not fast.
-            let calm = !moving && imp.marks.borrow().iter().all(|mark| mark.moving.is_none());
+            let calm = imp.marks.borrow().iter().all(|mark| mark.moving.is_none());
             if calm && now - last.get() < STEP {
                 return glib::ControlFlow::Continue;
             }
@@ -382,8 +382,8 @@ mod imp {
         pub marks: RefCell<Vec<Mark>>,
         /// When it was last opened.
         pub since: Cell<i64>,
-        /// Until when a new message may still be on its way.
-        pub arriving: Cell<i64>,
+        /// How far below their place the messages are.
+        pub under: Cell<f64>,
         places: RefCell<Vec<Place>>,
         /// From where to where each of the beads is.
         spans: RefCell<Vec<(f64, f64)>>,
@@ -639,7 +639,7 @@ mod imp {
             let parts: Vec<_> = self.parts().collect();
             let high = |part: &gtk::Widget| part.measure(gtk::Orientation::Vertical, width).1;
             // Few messages are at the lower end, where they're written.
-            let mut y = (height - parts.iter().map(high).sum::<i32>()).max(0);
+            let mut y = (height - parts.iter().map(high).sum::<i32>()).max(0) + self.under.get().round() as i32;
             for part in &parts {
                 let tall = high(part);
                 part.allocate(width, tall, -1, Some(gsk::Transform::new().translate(&point(0.0, y as f32))));

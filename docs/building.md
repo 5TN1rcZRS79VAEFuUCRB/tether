@@ -160,7 +160,8 @@ allows GTK's own way only where it's the very same path each time
 (`desktop/clippy.toml`).
 
 Nothing is to jump there. What gets higher or lower is an `Eased` (`eased.rs`),
-and the mouse wheel glides (`wheel.rs`).
+the mouse wheel glides (`wheel.rs`), and what you send flies over the chat into
+its place (`air.rs`).
 
 The icon is a letter t whose bar is a line tied round it with a clove hitch.
 `design/icons/mark.mjs` draws it, `draw.mjs` writes it for Linux together with

@@ -37,8 +37,11 @@ pub fn is_video(attachment: &Attachment) -> bool {
 /// Shown as itself, rather than as a file: a video, or a picture that isn't
 /// huge.
 pub fn viewable(attachment: &Attachment) -> bool {
-    let mime = mime_of(attachment);
-    (mime.starts_with("image/") && attachment.size <= INLINE_LIMIT) || mime.starts_with("video/")
+    shows(&mime_of(attachment), attachment.size)
+}
+
+pub fn shows(mime: &str, size: u64) -> bool {
+    (mime.starts_with("image/") && size <= INLINE_LIMIT) || mime.starts_with("video/")
 }
 
 /// Says how many percent of a file are here while it's being fetched, and

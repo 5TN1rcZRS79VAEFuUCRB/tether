@@ -1,6 +1,7 @@
 //! How Tether looks: dark, with a medium colour for everybody, and one line
 //! that ties them all together.
 
+mod air;
 mod colour;
 mod eased;
 mod head;
@@ -20,8 +21,9 @@ use std::cell::{Cell, RefCell};
 
 use gtk::{gdk, glib, gsk, pango, prelude::*};
 
+pub use air::{Air, Small, Stands, Start, Tile, What, Words, looks_of};
 pub use colour::{Hue, Shade, hue_of, know};
-pub use eased::{Eased, PULL, Way};
+pub use eased::{Eased, GENTLY, PULL, Since, Way, come_up};
 pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};
 pub use moving::{Ink, Moving, around};

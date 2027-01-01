@@ -924,17 +924,9 @@ button.speed {
 .message.found > .content {
     animation: found 1500ms ease-in-out forwards;
 }
-@keyframes arriving {
-    from { opacity: 0; transform: translateY(10px); }
-}
-@keyframes appearing {
-    from { opacity: 0; }
-}
-.arriving {
-    animation: arriving 220ms ease-out;
-}
-.appearing {
-    animation: appearing 300ms ease-out;
+.closing {
+    opacity: 0;
+    transition: opacity 120ms linear;
 }
 .link-card {
     margin: 4px 0;

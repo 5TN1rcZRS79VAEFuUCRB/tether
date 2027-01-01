@@ -1868,7 +1868,7 @@ impl Ui {
             None => Turn::AtOnce,
         };
         self.at_home.set(false);
-        self.show_page(view.root(), &view.title(), turn);
+        self.show_page(view.page(), view.root(), &view.title(), turn);
         *self.current.borrow_mut() = Some(view.clone());
         self.keep_open(id);
         self.split.set_show_content(true);
@@ -1896,7 +1896,7 @@ impl Ui {
             Err(error) => return self.toast(&error.to_string()),
         };
         if !self.showing_call.get() {
-            self.show_page(view.root(), &view.title(), Turn::AtOnce);
+            self.show_page(view.page(), view.root(), &view.title(), Turn::AtOnce);
         }
         *self.current.borrow_mut() = Some(view.clone());
         self.keep_open(&now);
@@ -1950,7 +1950,7 @@ impl Ui {
 
     fn show_empty(self: &Rc<Self>) {
         let page = self.home.borrow_mut().get_or_insert_with(|| Home::new(self)).root.clone();
-        self.show_page(&page, "Tether", Turn::Fades);
+        self.show_page(&page, &page, "Tether", Turn::Fades);
         self.at_home.set(true);
         self.fill_home();
     }
@@ -2015,14 +2015,14 @@ impl Ui {
     }
 
     /// Put a conversation (or the empty page) on the content side.
-    fn show_page(&self, page: &adw::ToolbarView, title: &str, turn: Turn) {
+    fn show_page(&self, page: &impl IsA<gtk::Widget>, bars: &adw::ToolbarView, title: &str, turn: Turn) {
         // The call's bar comes along, under the page's own: over it, "Leave"
         // would be in the corner that closes the window.
         let before = self.call_bar.ancestor(adw::ToolbarView::static_type());
         if let Some(before) = before.and_downcast::<adw::ToolbarView>() {
             before.remove(&self.call_bar);
         }
-        page.add_top_bar(&self.call_bar);
+        bars.add_top_bar(&self.call_bar);
         self.pages.show_page(page, turn);
         self.content.set_title(title);
         self.showing_call.set(false);
@@ -2066,7 +2066,7 @@ impl Ui {
         let current = self.current.borrow().clone();
         match current {
             Some(view) => {
-                self.show_page(view.root(), &view.title(), Turn::Fades);
+                self.show_page(view.page(), view.root(), &view.title(), Turn::Fades);
                 view.focus_composer();
                 if self.present() {
                     self.come_back();
