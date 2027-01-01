@@ -66,8 +66,8 @@ android {
         applicationId = "xyz.t3500000.tether"
         minSdk = 26
         targetSdk = 36
-        versionCode = 68
-        versionName = "0.3.8"
+        versionCode = 69
+        versionName = "0.3.9"
         // Firebase starts itself from these.
         firebase.forEach { (name, value) -> resValue("string", name, value) }
         // Some libraries bring parts for other CPUs too. Google would give those phones an app without a core.
