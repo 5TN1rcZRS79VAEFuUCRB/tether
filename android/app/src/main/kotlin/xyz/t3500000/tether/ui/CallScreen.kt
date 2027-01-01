@@ -741,6 +741,7 @@ private fun SoloScreen(
     }
     val there = come || late || tile.undecryptable
     val seen by animateFloatAsState(if (there) 1f else 0f, tween(250), label = "seen")
+    zoom.LetsGo(shows.goes) { page.screen.lies(it(page.screen.place)) }
     Box(
         modifier.drawnAt(page.screen, corner, seen = there, Looks.still, { page.all.takeIf { !shows.goes } }, shape) {
             alpha = if (shows.taken(SCREEN)) 0f else seen
@@ -824,11 +825,6 @@ private fun AnimatedVisibilityScope.FullDisplay(
             Shown.keep()
         }
         onDispose { if (shows.goes) Shown.forget() }
-    }
-    DisposableEffect(page, zoom, density) {
-        val zoomed = { place: Rect -> zoom.of(place, density) }
-        page.zoomed = zoomed
-        onDispose { if (page.zoomed === zoomed) page.zoomed = null }
     }
     Box(
         Modifier.fillMaxSize().pulls(!zoom.zoomed && !shows.goes, { solo.pull(it / density) }) { thrown ->

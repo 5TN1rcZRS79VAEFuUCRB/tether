@@ -99,6 +99,9 @@ android {
         resValues = true
     }
 
+    // A page that comes and goes in a test tells Android's own recorder about it, which there isn't on a computer.
+    testOptions.unitTests.isReturnDefaultValues = true
+
     // One APK per kind of phone CPU, instead of one carrying both.
     splits {
         abi {

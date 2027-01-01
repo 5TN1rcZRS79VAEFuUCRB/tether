@@ -136,15 +136,20 @@ class Stage(private val ways: Ways = ::way) : Moves() {
         /** It goes on from where they were shown till now. */
         internal fun begins(spot: Spot) {
             settle()
-            moment[X] = spot.place.left
-            moment[Y] = spot.place.top
-            moment[WIDTH] = spot.place.width
-            moment[HEIGHT] = spot.place.height
             moment[FACE] = spot.face
             moment[ROUND] = spot.round * 100
             moment[RING] = spot.ring
             moment[LIFT] = 0f
             for (which in CORNERS until ALL) moment[which] = spot.corner
+            lies(spot.place)
+        }
+
+        /** That's where it's to be seen now. */
+        internal fun lies(place: Rect) {
+            moment[X] = place.left
+            moment[Y] = place.top
+            moment[WIDTH] = place.width
+            moment[HEIGHT] = place.height
             show()
         }
 
@@ -313,6 +318,11 @@ class Stage(private val ways: Ways = ::way) : Moves() {
         knots = emptyList()
         strung = emptyList()
         beyond = null
+    }
+
+    /** Somebody has zoomed into it: that's [where] it's to be seen, for where it is. It goes on from there. */
+    fun lies(id: String, where: (Rect) -> Rect) {
+        pane(id)?.run { lies(where(place)) }
     }
 
     /** Where everybody is, and what they look like there. */

@@ -1,8 +1,18 @@
 package xyz.t3500000.tether.ui
 
+import androidx.compose.runtime.AbstractApplier
+import androidx.compose.runtime.Composition
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.key
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import kotlin.coroutines.EmptyCoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -14,6 +24,7 @@ import xyz.t3500000.tether.core.CallPane
 import xyz.t3500000.tether.core.CallPanes
 import xyz.t3500000.tether.core.PaneKind
 import xyz.t3500000.tether.look.Line
+import xyz.t3500000.tether.look.Spot
 import xyz.t3500000.tether.look.hueAt
 
 /** Whose picture there is in a video call, and which page that makes. */
@@ -291,24 +302,80 @@ class CallPicturesTest {
         assertTrue("${page.screen.place.top}", page.screen.place.top < there - 1)
     }
 
-    /** It goes back from where it was to be seen, in whichever way. */
-    @Test
-    fun zoomedIntoItGoesBackFromThere() {
-        val seen = whole.translate(-60f, 30f).inflate(100f)
-        for (next in listOf(Way.PICTURES, Way.STRIP)) {
-            val page = CallPage()
-            page.over(Way.STRIP)
-            page.over(Way.FULL)
-            page.screen.belongs(whole, 0f, 400f, seen = true, still = true)
-            page.zoomed = { it.translate(-60f, 30f).inflate(100f) }
-            assertEquals(seen, page.over(next)[SCREEN]?.place)
-            if (next == Way.PICTURES) continue
-            page.screen.belongs(Rect(8f, 300f, 392f, 516f), 14f, 400f, seen = true, still = false)
-            assertEquals(seen, page.screen.place)
-            // That's over then.
-            assertEquals(seen, page.over(Way.PICTURES)[SCREEN]?.place)
+    /** One way goes and another one comes, as on the page: there each of them tells [CallPage.over] what it shows once it's there. */
+    private class Ways(private val page: CallPage, private val lies: ((Rect) -> Rect) -> Unit) {
+        private object Nothing : AbstractApplier<Unit>(Unit) {
+            override fun insertTopDown(index: Int, instance: Unit) {}
+            override fun insertBottomUp(index: Int, instance: Unit) {}
+            override fun remove(index: Int, count: Int) {}
+            override fun move(from: Int, to: Int, count: Int) {}
+            override fun onClear() {}
+        }
+
+        /** What's zoomed into, 2.5 pixels for each dp. */
+        val zoom = Zoom()
+        private val all = Composition(Nothing, Recomposer(EmptyCoroutineContext))
+
+        /** Where everybody is who was shown in [before], or in none, now that it's [now]. */
+        fun show(now: Way, before: Way? = null, zooms: Boolean = true): Map<String, Spot> {
+            var spots = emptyMap<String, Spot>()
+            all.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(2.5f)) {
+                    for (way in listOfNotNull(now, before)) key(way) {
+                        if (way == (before ?: now) && zooms) zoom.LetsGo(goes = way != now, lies)
+                        DisposableEffect(way == now) {
+                            if (way == now) spots = page.over(way)
+                            onDispose {}
+                        }
+                    }
+                }
+            }
+            return spots
         }
     }
+
+    /** It goes on from where it was to be seen, in whichever way, also onto the whole display. */
+    @Test
+    fun zoomedIntoItGoesOnFromThere() {
+        for ((before, next) in listOf(Way.FULL to Way.PICTURES, Way.FULL to Way.STRIP, Way.STRIP to Way.FULL, Way.STRIP to Way.PICTURES)) {
+            val page = CallPage()
+            val ways = Ways(page) { page.screen.lies(it(page.screen.place)) }
+            page.over(Way.LINE)
+            ways.show(before)
+            page.screen.belongs(whole, 0f, 400f, seen = true, still = true)
+            ways.zoom.to(1.5f, Offset.Zero, IntSize(1000, 2000), pan = Offset(-150f, 75f))
+            ways.show(before)
+            assertEquals("as long as nothing else comes, it's where it was", whole, page.screen.place)
+            val seen = whole.inflate(100f, 53f).translate(-60f, 30f)
+            assertEquals("$before $next", seen, ways.show(next, before)[SCREEN]?.place)
+            // It's been there for long when the other way is finally gone.
+            page.screen.belongs(whole, 14f, 400f, seen = true, still = true)
+            ways.show(next, zooms = false)
+            assertEquals("only once", whole, page.screen.place)
+        }
+    }
+
+    /** Nobody is zoomed into any more once there's somebody else to see. */
+    @Test
+    fun whoeverIsZoomedIntoMakesRoomFromThere() {
+        val page = CallPage()
+        val ways = Ways(page) { page.stage.lies("bob", it) }
+        ways.show(Way.PICTURES)
+        page.pictures()
+        val place = page.stage.pane("bob")!!.place
+        ways.zoom.to(2f, Offset.Zero, IntSize(1000, 2000), pan = Offset(100f, 0f))
+        ways.show(Way.PICTURES)
+        assertEquals(place, page.stage.pane("bob")!!.place)
+        ways.show(Way.PICTURES, zooms = false)
+        val seen = ways.zoom.of(place, 2.5f)
+        assertNotEquals(place, seen)
+        assertEquals(seen, page.stage.pane("bob")!!.place)
+        page.stage.step(1 / 60f)
+        val next = page.stage.pane("bob")!!.place
+        assertTrue("$next goes on from there", next.width < seen.width && next.width > seen.width * 0.9f)
+    }
+
+    private fun Rect.inflate(across: Float, down: Float) = Rect(left - across, top - down, right + across, bottom + down)
 
     /** As long as the buttons are there, a name or another button would lie under them. */
     @Test

@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -24,6 +25,8 @@ import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.center
 import androidx.compose.ui.unit.toOffset
@@ -125,10 +128,25 @@ fun Modifier.zooms(zoom: Zoom, shape: Float?, onTap: () -> Unit): Modifier {
     }.pinches(zoom)
 }
 
+/**
+ * Once it's shown in another way, as this one [goes], or there's somebody else
+ * to see as well, it isn't zoomed any more, but goes on from where it was to be
+ * seen: [lies] is told where that is, for where it lies.
+ */
+@Composable
+internal fun Zoom.LetsGo(goes: Boolean, lies: ((Rect) -> Rect) -> Unit) {
+    val density = LocalDensity.current.density
+    val told by rememberUpdatedState(lies)
+    DisposableEffect(this, goes) {
+        onDispose { if (zoomed && !goes) told { of(it, density) } }
+    }
+}
+
 /** Two fingers zoom, and one looks around in what's zoomed into. */
 internal fun Modifier.pinches(zoom: Zoom, enabled: Boolean = true): Modifier {
     if (!enabled) return this
-    return pointerInput(zoom) {
+    // Also when the phone is turned it's never past the picture's edges.
+    return onSizeChanged { zoom.to(zoom.scale, Offset.Zero, it) }.pointerInput(zoom) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false)
             // A finger is never quite still: only past this does it move anything.

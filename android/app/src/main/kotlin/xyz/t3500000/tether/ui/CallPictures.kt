@@ -239,9 +239,6 @@ internal class CallPage {
     /** The shared screen over that one, or by itself. */
     val screen = Solo()
 
-    /** Where that is to be seen on the whole display, when somebody has zoomed into it. */
-    var zoomed: ((Rect) -> Rect)? = null
-
     /** What they're shown on. */
     var all: LayoutCoordinates? = null
 
@@ -259,7 +256,6 @@ internal class CallPage {
         val asked = listOfNotNull(called).toMap()
         // Somebody you've called may have a place of their own from now on.
         if (before == way) return if (way == Way.PICTURES) asked else emptyMap()
-        if (before == Way.FULL) zoomed?.let { screen.lies(it(screen.place)) }
         val shared = listOfNotNull(screen.spot?.let { SCREEN to it })
         val spots = when (before) {
             Way.PICTURES -> stage.spots() + asked
@@ -421,6 +417,7 @@ internal fun CallPictures(
                     key(mate.id) {
                         val place = places.people[at]
                         val zoom = remember(at == alone) { Zoom() }
+                        if (at == alone) zoom.LetsGo(shows.goes) { stage.lies(mate.id, it) }
                         val touch = if (mate.you) {
                             Modifier.yours(stage, mate.id, place.kind, corner, size, actions.onTap)
                         } else {
