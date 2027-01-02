@@ -154,9 +154,17 @@ pub struct Tile {
 
 /// How that looks at the moment, as seen from its corner.
 pub fn looks_of(widget: &impl IsA<gtk::Widget>) -> Option<gsk::RenderNode> {
-    let (wide, high) = (f64::from(widget.width()), f64::from(widget.height()));
+    looked(&gtk::WidgetPaintable::new(Some(widget)))
+}
+
+/// What it looked like when it was drawn last. One that's made in time still
+/// knows that after something has changed in the widget; GTK itself doesn't.
+fn looked(widget: &gtk::WidgetPaintable) -> Option<gsk::RenderNode> {
+    let (image, widget) = (widget.current_image(), widget.widget()?);
     let snapshot = gtk::Snapshot::new();
-    gtk::WidgetPaintable::new(Some(widget)).current_image().snapshot(&snapshot, wide, high);
+    // The picture goes as far as its border does.
+    snapshot.translate(&widget.compute_bounds(&widget)?.top_left());
+    image.snapshot(&snapshot, image.intrinsic_width().into(), image.intrinsic_height().into());
     snapshot.to_node()
 }
 
@@ -256,6 +264,9 @@ impl Air {
         if !shown && moves {
             self.leave(widget);
         }
+        if shown && !imp.shows.borrow().iter().any(|one| one.widget().as_ref() == Some(widget)) {
+            imp.shows.borrow_mut().push(gtk::WidgetPaintable::new(Some(widget)));
+        }
         imp.coming.borrow_mut().retain(|(one, _)| one.upgrade().is_some_and(|one| one != *widget));
         widget.set_opacity(if shown && moves { 0.0 } else { 1.0 });
         widget.set_visible(shown);
@@ -271,8 +282,10 @@ impl Air {
         if !self.is_mapped() || !self.settings().is_gtk_enable_animations() {
             return;
         }
-        let (looks, at) = (looks_of(widget), widget.compute_point(self, &Point::zero()));
-        if let (Some(looks), Some(at)) = (looks, at) {
+        let shows =
+            self.imp().shows.borrow().iter().find(|one| one.widget().as_ref() == Some(widget.as_ref())).cloned();
+        let looks = shows.map_or_else(|| looks_of(widget), |shows| looked(&shows));
+        if let (Some(looks), Some(at)) = (looks, widget.compute_point(self, &Point::zero())) {
             self.imp().leaving.borrow_mut().push(Leaving { looks, at, gone: 0.0 });
             self.goes();
         }
@@ -749,6 +762,8 @@ mod imp {
         pub(super) leaving: RefCell<Vec<Leaving>>,
         /// What comes up, and how much of it has by now.
         pub(super) coming: RefCell<Vec<(glib::WeakRef<gtk::Widget>, f32)>>,
+        /// What comes and goes.
+        pub(super) shows: RefCell<Vec<gtk::WidgetPaintable>>,
         pub ticking: RefCell<Option<gtk::TickCallbackId>>,
         /// When the last frame was.
         pub last: Cell<Option<i64>>,

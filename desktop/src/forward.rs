@@ -6,7 +6,7 @@ use adw::prelude::*;
 use gtk::glib::{self, clone};
 use tether_core::{Conversation, ConversationState};
 
-use crate::{dialogs, people, rt, ui::Ui, zoom::px};
+use crate::{dialogs, look, people, rt, ui::Ui, zoom::px};
 
 /// Choose where to send these messages on to, and do.
 pub fn show(ui: &Rc<Ui>, from: &str, messages: Vec<String>) {
@@ -77,7 +77,10 @@ pub fn show(ui: &Rc<Ui>, from: &str, messages: Vec<String>) {
     search.connect_search_changed(clone!(
         #[weak]
         list,
-        move |_| list.invalidate_filter()
+        move |_| {
+            look::turn(&list);
+            list.invalidate_filter();
+        }
     ));
     // Enter ticks the first one found, and sends when nothing's typed.
     search.connect_activate(clone!(
@@ -114,7 +117,7 @@ pub fn show(ui: &Rc<Ui>, from: &str, messages: Vec<String>) {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
     toolbar.add_top_bar(&top);
-    toolbar.set_content(Some(&scroller));
+    toolbar.set_content(Some(&look::Melts::new(&scroller)));
     toolbar.add_bottom_bar(&bottom);
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&toolbar));

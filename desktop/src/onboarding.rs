@@ -11,7 +11,12 @@ use adw::prelude::*;
 use gtk::glib::{self, clone};
 use tether_core::{Client, ClientConfig, FoundServer};
 
-use crate::{default_server, people, platform, rt, zoom::px};
+use crate::{
+    default_server,
+    look::{Melts, shows},
+    people, platform, rt,
+    zoom::px,
+};
 
 type Done = Rc<dyn Fn(Client)>;
 
@@ -58,7 +63,7 @@ fn page(title: &str, content: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
     toolbar.add_top_bar(&adw::HeaderBar::new());
     let clamp = adw::Clamp::builder().maximum_size(480).child(content).build();
     let scroller = gtk::ScrolledWindow::builder().child(&clamp).vexpand(true).build();
-    toolbar.set_content(Some(&scroller));
+    toolbar.set_content(Some(&Melts::new(&scroller)));
     adw::NavigationPage::builder().title(title).child(&toolbar).build()
 }
 
@@ -281,7 +286,7 @@ fn server_page(navigation: &adw::NavigationView, server: &Server, chosen: Rc<dyn
             this.set_sensitive(false);
             shown.set_reveal_child(false);
             let complete = tether_core::server_url(&typed).is_some();
-            looking.set_visible(complete);
+            shows(&looking, complete);
             if !complete {
                 return;
             }
@@ -304,7 +309,7 @@ fn server_page(navigation: &adw::NavigationView, server: &Server, chosen: Rc<dyn
                     if turn.get() != now {
                         return;
                     }
-                    looking.set_visible(false);
+                    shows(&looking, false);
                     let good = result.is_ok();
                     first.set_css_classes(&[if good { "accent" } else { "error" }]);
                     kind.set_visible(good);
@@ -456,7 +461,7 @@ fn create_page(config: ClientConfig, server: Server, done: Done) -> adw::Navigat
         #[weak]
         error,
         move |_| {
-            error.set_visible(false);
+            shows(&error, false);
             ask(server.invite_only());
         }
     ));
@@ -479,7 +484,7 @@ fn create_page(config: ClientConfig, server: Server, done: Done) -> adw::Navigat
             let (done, ask, check) = (done.clone(), ask.clone(), check.clone());
             button.set_sensitive(false);
             button.set_label("Creating…");
-            error.set_visible(false);
+            shows(&error, false);
             glib::spawn_future_local(clone!(
                 #[weak]
                 button,
@@ -496,7 +501,7 @@ fn create_page(config: ClientConfig, server: Server, done: Done) -> adw::Navigat
                         Ok(client) => done(client),
                         Err(problem) => {
                             error.set_label(&problem.to_string());
-                            error.set_visible(true);
+                            shows(&error, true);
                             button.set_label("Agree and Create Account");
                             if problem.code() == Some("invite_needed") {
                                 ask(true);
@@ -573,7 +578,7 @@ fn restore_page(config: ClientConfig, server: Server, done: Done) -> adw::Naviga
             let done = done.clone();
             button.set_sensitive(false);
             button.set_label("Restoring…");
-            error.set_visible(false);
+            shows(&error, false);
             glib::spawn_future_local(clone!(
                 #[weak]
                 button,
@@ -588,7 +593,7 @@ fn restore_page(config: ClientConfig, server: Server, done: Done) -> adw::Naviga
                         Ok(client) => done(client),
                         Err(problem) => {
                             error.set_label(&problem.to_string());
-                            error.set_visible(true);
+                            shows(&error, true);
                             button.set_sensitive(true);
                             button.set_label("Restore Account");
                         }
@@ -669,7 +674,7 @@ fn link_page(config: ClientConfig, server: Server, done: Done) -> adw::Navigatio
             let device_name = device.text().to_string();
             let done = done.clone();
             button.set_sensitive(false);
-            error.set_visible(false);
+            shows(&error, false);
             glib::spawn_future_local(clone!(
                 #[weak]
                 button,
@@ -690,24 +695,24 @@ fn link_page(config: ClientConfig, server: Server, done: Done) -> adw::Navigatio
                         Ok(pending) => pending,
                         Err(problem) => {
                             error.set_label(&problem.to_string());
-                            error.set_visible(true);
+                            shows(&error, true);
                             button.set_sensitive(true);
                             return;
                         }
                     };
                     code.set_label(&pending.code());
                     copy.set_label("Copy Code");
-                    code_group.set_visible(true);
-                    form.set_visible(false);
+                    shows(&code_group, true);
+                    shows(&form, false);
                     // Not the code: a selectable label that's focused shows up selected.
                     copy.grab_focus();
                     match rt::run(pending.wait()).await {
                         Ok(client) => done(client),
                         Err(problem) => {
-                            code_group.set_visible(false);
+                            shows(&code_group, false);
                             error.set_label(&format!("Linking didn't finish: {problem}"));
-                            error.set_visible(true);
-                            form.set_visible(true);
+                            shows(&error, true);
+                            shows(&form, true);
                             button.set_sensitive(true);
                         }
                     }

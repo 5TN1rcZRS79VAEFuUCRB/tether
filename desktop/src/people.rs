@@ -14,7 +14,7 @@ use gtk::{
 };
 use tether_core::Person;
 
-use crate::{dialogs, pictures, rt, ui::Ui, zoom::px};
+use crate::{dialogs, look, pictures, rt, ui::Ui, zoom::px};
 
 /// Someone (or a chat) in a list, with their picture.
 pub fn row(name: &str, picture: Option<&gdk::Texture>) -> adw::ActionRow {
@@ -209,6 +209,7 @@ impl Picker {
     }
 
     fn filter(&self, nothing: &gtk::Label) {
+        look::turn(&self.list);
         let text = self.search.text().trim().trim_start_matches('@').to_lowercase();
         let rows = self.rows.borrow();
         for (name, row) in rows.iter() {
@@ -244,7 +245,7 @@ fn dialog_around(
     if let Some(above) = above {
         toolbar.add_top_bar(above);
     }
-    toolbar.set_content(Some(&picker.root));
+    toolbar.set_content(Some(&look::Melts::new(&picker.root)));
     if let Some(below) = below {
         toolbar.add_bottom_bar(below);
     }

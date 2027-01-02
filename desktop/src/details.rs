@@ -51,7 +51,7 @@ impl Details {
             .build();
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
-        toolbar.set_content(Some(&scroller));
+        toolbar.set_content(Some(&look::Melts::new(&scroller)));
         let first = adw::NavigationPage::builder().title("Details").tag("details").child(&toolbar).build();
         let pages = adw::NavigationView::new();
         pages.add(&first);
@@ -150,6 +150,7 @@ impl Details {
         }
         *self.drawn.borrow_mut() = wanted;
         let focused = self.place.root().and_then(|root| root.focus()).and_then(|focus| place_in(&focus, &self.place));
+        look::turn(&self.place);
         self.place.set_child(Some(&self.content(&conversation, picture.as_ref())));
         // The keyboard stays where it was: with nowhere to go, Escape
         // wouldn't close this any more either.

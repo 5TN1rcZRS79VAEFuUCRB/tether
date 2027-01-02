@@ -610,7 +610,7 @@ impl Ui {
         // Under the chats: coming in over them, it would move them away from
         // under the pointer.
         sidebar_toolbar.add_bottom_bar(&updates.banner);
-        sidebar_toolbar.add_bottom_bar(&myself);
+        sidebar_toolbar.add_bottom_bar(&look::Melts::new(&myself));
         let sidebar_content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar_content.append(&search);
         sidebar_content.append(&list_melts);
@@ -899,7 +899,7 @@ impl Ui {
         if self.quiet_button.get_visible() == quiet.is_some() {
             return;
         }
-        self.quiet_button.set_visible(quiet.is_some());
+        look::shows(&self.quiet_button, quiet.is_some());
         if quiet.is_none() {
             return;
         }

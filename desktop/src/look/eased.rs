@@ -120,6 +120,12 @@ impl Eased {
         self
     }
 
+    /// It's as high in any width: it may get wider as it comes out.
+    pub fn of_one_line(self) -> Self {
+        self.imp().line.set(true);
+        self
+    }
+
     /// Have it come out, or go.
     pub fn reveal(&self, shown: bool) {
         let imp = self.imp();
@@ -202,6 +208,7 @@ mod imp {
         /// It begins as high as what it replaces.
         pub replaces: Cell<bool>,
         pub words: Cell<bool>,
+        pub line: Cell<bool>,
         /// The words were given more room than there is.
         pub roomy: Cell<bool>,
         /// Where they're written.
@@ -348,7 +355,7 @@ mod imp {
         }
 
         fn is_as_wide(&self, width: i32) -> bool {
-            [0, width].contains(&self.wide.get())
+            self.line.get() || [0, width].contains(&self.wide.get())
         }
 
         /// How high it is in this layout, if what's in it likes to be that high.

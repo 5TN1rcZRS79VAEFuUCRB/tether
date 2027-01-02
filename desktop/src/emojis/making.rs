@@ -237,7 +237,7 @@ impl Making {
             .build();
         let toolbar = adw::ToolbarView::builder().css_classes(["emoji-making"]).build();
         toolbar.add_top_bar(&adw::HeaderBar::new());
-        toolbar.set_content(Some(&scroller));
+        toolbar.set_content(Some(&look::Melts::new(&scroller)));
         self.dialog.set_child(Some(&toolbar));
         if new {
             self.take_whats_given(&toolbar);
@@ -507,7 +507,7 @@ impl Making {
     /// Say what's missing, or how to use it, and let it be added once it can.
     fn settle(&self) {
         let name = self.name.text();
-        self.unnamed.set_visible(name.is_empty());
+        look::shows(&self.unnamed, name.is_empty());
         let own = self.ui.upgrade().map(|ui| ui.emojis.own()).unwrap_or_default();
         let id = match &self.about {
             About::Own(emoji) => Some(emoji.id()),

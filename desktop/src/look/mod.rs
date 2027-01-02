@@ -33,7 +33,7 @@ pub use coming::{arrive, fade, swaps};
 pub use eased::{Eased, GENTLY, PULL, Since, Way, come_up};
 pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};
-pub use melts::Melts;
+pub use melts::{Melts, shows, turn};
 pub use moving::{Ink, Moving, around, part_around};
 pub use name::name;
 pub use pages::{Flight, Landing, Pages, Turn, Whereabouts};

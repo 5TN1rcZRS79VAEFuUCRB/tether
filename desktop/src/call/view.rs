@@ -220,8 +220,10 @@ impl CallWindow {
             let word = move |_: &glib::Binding, narrow: bool| Some(if narrow { "" } else { word });
             header.back.bind_property("visible", content, "label").transform_to(word).sync_create().build();
         }
-        header.end.append(&absent.button);
-        header.end.append(&chat);
+        let beside = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
+        beside.append(&absent.button);
+        beside.append(&chat);
+        header.end.append(&look::Melts::new(&beside));
 
         let hue = look::hue_of(conversation);
         let (waiting, waiting_status) = stand_in(NOBODY, conversation, picture);
@@ -242,7 +244,7 @@ impl CallWindow {
         status.append(&choose_microphone);
         status.append(&close_note);
         let note = gtk::Revealer::builder()
-            .child(&status)
+            .child(&look::Melts::new(&status))
             .transition_type(gtk::RevealerTransitionType::Crossfade)
             .transition_duration(180)
             .halign(gtk::Align::Center)
@@ -446,7 +448,7 @@ impl CallWindow {
     /// known: their user ids, names and pictures.
     pub fn joins(&self, people: impl IntoIterator<Item = (String, String, Option<gdk::Texture>)>) {
         self.joining.set(true);
-        self.joining_said.set_visible(true);
+        look::shows(&self.joining_said, true);
         for (user_id, name, picture) in people {
             let (member, status) = stand_in(&user_id, &name, picture.as_ref());
             status.set_visible(false);
@@ -498,7 +500,7 @@ impl CallWindow {
         let alone = self.people() == 0;
         let any = !self.absent.is_empty();
         self.stage.show_foot(any && alone);
-        self.absent.button.set_visible(any && !(alone && self.absent.all_in_row()));
+        look::shows(&self.absent.button, any && !(alone && self.absent.all_in_row()));
     }
 
     /// The line over the tiles, which takes the name's place in the bar over
@@ -522,6 +524,9 @@ impl CallWindow {
         self.note.set_can_target(text.is_some());
         // While it goes it says what it said.
         if let Some(text) = &text {
+            if self.note_text.label() != *text {
+                look::turn(&self.note_text);
+            }
             self.choose_microphone.set_visible(silent);
             self.close_note.set_visible(silent);
             self.note_text.set_label(text);
@@ -550,7 +555,7 @@ impl CallWindow {
         self.connected.set(true);
         self.update_subtitle();
         if self.joining.get() {
-            self.joining_said.set_visible(false);
+            look::shows(&self.joining_said, false);
             self.stage.set_ringing(!self.group);
             // Whoever is there has their own tile in a moment.
             let gone = |user: &String| !there.iter().any(|identity| user_of(identity) == user);
@@ -661,10 +666,13 @@ impl CallWindow {
         // Its room around the words, too.
         let tag = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["call-tag"]).build();
         words.set_halign(gtk::Align::Center);
-        tag.append(&words);
+        let said = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        said.append(&words);
         if key == ME {
-            tag.append(&self.joining_said);
+            said.append(&self.joining_said);
         }
+        // It gets wider and narrower with what it says about them.
+        tag.append(&look::Melts::new(&said));
         let warning = gtk::Label::builder()
             .label("Can't decrypt")
             .tooltip_text(
@@ -1036,7 +1044,7 @@ impl CallWindow {
             let shape = if small && !screen { WIDE } else { tile.shape.get() };
             let full = matches!(layout, Layout::Only(_));
             tile.picture.set_content_fit(if full { gtk::ContentFit::Contain } else { gtk::ContentFit::Cover });
-            tile.sharing.set_visible(!screen && tiles.contains_key(&format!("{key}#screen")));
+            look::shows(&tile.sharing, !screen && tiles.contains_key(&format!("{key}#screen")));
             tile.less.set_visible(layout == Layout::Spotlight(index) && shown.len() > 2);
             Member {
                 key: key.clone(),
@@ -1245,7 +1253,7 @@ impl CallWindow {
 
     pub fn set_muted(&self, key: &str, muted: bool) {
         if let Some(tile) = self.tiles.borrow().get(key) {
-            tile.muted.set_visible(muted);
+            look::shows(&tile.muted, muted);
             set_class(&tile.child, "muted", muted);
         }
     }
@@ -1257,6 +1265,9 @@ impl CallWindow {
                 Connection::Weak => "Weak connection",
                 Connection::Lost => "Connection lost",
             };
+            if tile.connection.label() != text {
+                look::turn(&tile.connection);
+            }
             tile.connection.set_label(text);
             tile.connection.set_visible(!text.is_empty());
             let since = tile.bad.get().or_else(|| Some(Instant::now()));

@@ -32,7 +32,7 @@ use self::linux as system;
 use self::windows as system;
 
 use super::Press;
-use crate::{dialogs, ui::Ui, zoom::px};
+use crate::{dialogs, look, ui::Ui, zoom::px};
 
 pub use system::{Held, hold};
 
@@ -142,6 +142,7 @@ pub fn group(ui: &Rc<Ui>) -> adw::PreferencesGroup {
         rows,
         move || {
             let settings = settings();
+            look::turn(&rows[0].0);
             for (action, (row, bin)) in ACTIONS.iter().zip(rows.iter()) {
                 row.set_visible(settings.on);
                 let keys = settings.keys.get(action.name).map(|keys| system::said(keys)).unwrap_or_default();

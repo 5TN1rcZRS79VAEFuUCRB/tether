@@ -3,15 +3,15 @@
 
 use std::cell::{Cell, RefCell};
 
-use gtk::{glib, gsk, prelude::*, subclass::prelude::*};
-
-use super::looks_of;
+use gtk::{glib, graphene::Rect, gsk, prelude::*, subclass::prelude::*};
 
 /// How long that takes, in microseconds.
 const TURNS: f64 = 160_000.0;
 /// If it goes on changing meanwhile, it turns out of what there is to see of it
-/// by then. That's only put into each other so often.
-const DEEP: u32 = 4;
+/// by then. After so many more there's nothing left to see of the first.
+const LAYERS: usize = 5;
+/// A row is that quickly in its new place, in microseconds.
+const PLACED: i64 = 50_000;
 
 glib::wrapper! {
     /// One thing, and another one instead of it. What's the same in both stays
@@ -34,10 +34,29 @@ impl Melts {
         if !self.is_mapped() || !self.settings().is_gtk_enable_animations() {
             return;
         }
-        let deep = if imp.was.borrow().is_some() { imp.deep.get() + 1 } else { 0 };
-        imp.deep.set(if deep > DEEP { 0 } else { deep });
-        let was = if deep > DEEP { self.first_child().and_then(|child| looks_of(&child)) } else { looks_of(self) };
-        imp.was.replace(was);
+        // Not yet drawn since the last change: it still turns out of the same.
+        let Some(looks) = imp.looks.take() else { return };
+        imp.was.borrow_mut().push((looks, imp.now.replace(0.0) as f32));
+        if imp.was.borrow().len() > LAYERS {
+            imp.was.borrow_mut().remove(0);
+        }
+        self.set_out();
+    }
+
+    /// It comes instead of that one, which is still in its place, and turns out
+    /// of that.
+    pub fn instead_of(&self, before: &Melts) {
+        before.turn();
+        let (imp, before) = (self.imp(), before.imp());
+        imp.was.replace(before.was.take());
+        imp.now.set(0.0);
+        if !imp.was.borrow().is_empty() {
+            self.set_out();
+        }
+    }
+
+    fn set_out(&self) {
+        let imp = self.imp();
         imp.since.set(None);
         self.queue_draw();
         if imp.ticking.borrow().is_none() {
@@ -56,18 +75,37 @@ impl Melts {
     }
 }
 
+/// Something is about to change in what it's in.
+pub fn turn(widget: &impl IsA<gtk::Widget>) {
+    if let Some(melts) = widget.ancestor(Melts::static_type()).and_downcast::<Melts>() {
+        melts.turn();
+    }
+}
+
+/// It's there from now on, or not any more, and what it's in turns into that.
+pub fn shows(widget: &impl IsA<gtk::Widget>, shown: bool) {
+    if widget.get_visible() != shown {
+        turn(widget);
+        widget.set_visible(shown);
+    }
+}
+
 mod imp {
     use super::*;
 
     #[derive(Default)]
     pub struct Melts {
-        /// What it was like.
-        pub was: RefCell<Option<gsk::RenderNode>>,
-        pub deep: Cell<u32>,
+        /// What it was like, one after the other, and how much each covered
+        /// those before it.
+        pub was: RefCell<Vec<(gsk::RenderNode, f32)>>,
+        /// What it's like now, once that has been drawn.
+        pub looks: RefCell<Option<gsk::RenderNode>>,
         pub since: Cell<Option<i64>>,
         /// How much it is what it's like now.
-        now: Cell<f64>,
+        pub now: Cell<f64>,
         pub ticking: RefCell<Option<gtk::TickCallbackId>>,
+        /// When it was taken out of what's shown.
+        gone_since: Cell<Option<i64>>,
     }
 
     #[glib::object_subclass]
@@ -103,13 +141,44 @@ mod imp {
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let drawn = gtk::Snapshot::new();
+            self.parent_snapshot(&drawn);
+            let looks = drawn.to_node();
             let was = self.was.borrow();
-            let Some(was) = &*was else { return self.parent_snapshot(snapshot) };
-            snapshot.push_cross_fade(if self.since.get().is_some() { self.now.get() } else { 0.0 });
-            snapshot.append_node(was);
-            snapshot.pop();
-            self.parent_snapshot(snapshot);
-            snapshot.pop();
+            let was = was.iter().fold(None, |under: Option<gsk::RenderNode>, (looks, over)| match under {
+                Some(under) => Some(gsk::CrossFadeNode::new(under, looks, *over).upcast()),
+                None => Some(looks.clone()),
+            });
+            if let Some(was) = &was {
+                snapshot.push_cross_fade(self.now.get());
+                // What gets lower covers it from below.
+                let (wide, high) = (self.obj().width() as f32, self.obj().height() as f32);
+                snapshot.push_clip(&Rect::new(-wide, 0.0, 3.0 * wide, high));
+                snapshot.append_node(was);
+                snapshot.pop();
+                snapshot.pop();
+            }
+            if let Some(looks) = &looks {
+                snapshot.append_node(looks);
+            }
+            if was.is_some() {
+                snapshot.pop();
+            }
+            self.looks.replace(looks);
+        }
+
+        fn unmap(&self) {
+            self.parent_unmap();
+            self.gone_since.set(Some(glib::monotonic_time()));
+        }
+
+        fn map(&self) {
+            // One that only changes its place still knows what it was like.
+            if self.gone_since.take().is_some_and(|since| glib::monotonic_time() - since > PLACED) {
+                self.looks.take();
+                self.was.take();
+            }
+            self.parent_map();
         }
     }
 
@@ -123,7 +192,7 @@ mod imp {
                 return glib::ControlFlow::Continue;
             }
             self.was.take();
-            self.deep.set(0);
+            self.now.set(0.0);
             self.ticking.take();
             glib::ControlFlow::Break
         }

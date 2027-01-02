@@ -83,12 +83,16 @@ pub struct ConversationView {
     air: look::Air,
     title: gtk::Label,
     subtitle: gtk::Label,
+    under_name: look::Eased,
     face: adw::Avatar,
     /// What's round it.
     ring: look::Ring,
     menu: gtk::MenuButton,
     call: gtk::Button,
     video_call: gtk::Button,
+    /// Whether there can be calls, and in a narrow window; whether there's one
+    /// to join or to go back to.
+    offers: Cell<Option<(bool, bool, Option<bool>)>>,
     /// What a click on it does, where there's room.
     call_word: gtk::Label,
     /// From their picture on top down to where the messages begin.
@@ -601,8 +605,10 @@ impl ConversationView {
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         heading.append(&ring);
         let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
-        words.append(&title);
-        words.append(&subtitle);
+        words.append(&look::Melts::new(&title));
+        // The name goes up for what's under it, and back down.
+        let under_name = look::Eased::new(&look::Melts::new(&subtitle)).of_one_line();
+        words.append(&under_name);
         heading.append(&words);
         let details = gtk::Button::builder()
             .child(&heading)
@@ -626,19 +632,21 @@ impl ConversationView {
         call_content.append(&gtk::Image::from_icon_name("call-start-symbolic"));
         call_content.append(&call_word);
         call.set_child(Some(&call_content));
-        header.end.append(&call);
-        let quiet = |icon: &str, label: &str| {
+        let calls = gtk::Box::new(gtk::Orientation::Horizontal, px(4));
+        calls.append(&call);
+        let quiet = |place: &gtk::Box, icon: &str, label: &str| {
             let button = gtk::Button::builder()
                 .icon_name(icon)
                 .tooltip_text(label)
                 .valign(gtk::Align::Center)
                 .css_classes(["flat"])
                 .build();
-            header.end.append(&button);
+            place.append(&button);
             button
         };
-        let video_call = quiet("camera-web-symbolic", "Video Call");
-        let find = quiet("edit-find-symbolic", "Search in This Chat");
+        let video_call = quiet(&calls, "camera-web-symbolic", "Video Call");
+        header.end.append(&look::Melts::new(&calls));
+        let find = quiet(&header.end, "edit-find-symbolic", "Search in This Chat");
         find.set_action_name(Some("conv.find"));
         header.end.append(&menu);
         // The line comes from their picture.
@@ -925,11 +933,13 @@ impl ConversationView {
             air,
             title,
             subtitle,
+            under_name,
             face,
             ring,
             menu,
             call,
             video_call,
+            offers: Cell::default(),
             call_word,
             above,
             find_button: find,
@@ -1922,13 +1932,11 @@ impl ConversationView {
             Some(true) => ("Join", "Join the Call"),
             Some(false) => ("Return", "Return to the Call"),
         };
-        let shows = |button: &gtk::Button, shown: bool| {
-            if shown && !button.is_visible() && self.root.is_mapped() {
-                look::come_up(button, &look::Since::default());
-            }
-            button.set_visible(shown);
-        };
-        shows(&self.call, active);
+        let offers = Some((active, narrow, to_join));
+        if self.offers.replace(offers) != offers {
+            look::turn(&self.call);
+        }
+        self.call.set_visible(active);
         // It says so already, but in a narrow window.
         self.call.set_tooltip_text((narrow || what != word).then_some(what));
         if to_join == Some(true) {
@@ -1938,7 +1946,7 @@ impl ConversationView {
         }
         self.call_word.set_label(word);
         self.call_word.set_visible(!narrow);
-        shows(&self.video_call, active && !narrow && going.is_none());
+        self.video_call.set_visible(active && !narrow && going.is_none());
     }
 
     pub fn refresh_header(&self) {
@@ -1954,7 +1962,6 @@ impl ConversationView {
         self.thread.set_ends(hue, look::hue_of(&username));
         let mine = pictures::avatar(MINE, &username, ui.picture(&ui.client.account().user_id).as_ref());
         self.mine.set_child(Some(&mine));
-        self.title.set_label(&conversation.title);
         self.face.set_text(Some(&conversation.title));
         pictures::show(&self.face, picture.as_ref());
         self.hint.set_label(&format!("Message {}", conversation.title));
@@ -1975,8 +1982,18 @@ impl ConversationView {
             (true, false) => format!("{subtitle} · {}", actions::muted_note(&conversation).to_lowercase()),
             _ => subtitle,
         };
-        self.subtitle.set_label(&subtitle);
-        self.subtitle.set_visible(!subtitle.is_empty());
+        let says = |label: &gtk::Label, text: &str| {
+            if label.label() != text {
+                look::turn(label);
+                label.set_label(text);
+            }
+        };
+        says(&self.title, &conversation.title);
+        // It still says so as it goes.
+        if !subtitle.is_empty() {
+            says(&self.subtitle, &subtitle);
+        }
+        self.under_name.reveal(!subtitle.is_empty());
         self.warning.set_title(conversation.warning.as_deref().unwrap_or(""));
         self.warning.set_revealed(conversation.warning.is_some());
         // Replying waits for Accept; leaving ends it.
@@ -2543,6 +2560,10 @@ impl ConversationView {
                     }
                     self.place_row(&widget, above.as_ref());
                     if let Some(before) = before {
+                        let rows = (widget.downcast_ref(), before.widget.downcast_ref::<look::Melts>());
+                        if let (Some(row), Some(before)) = rows {
+                            look::Melts::instead_of(row, before);
+                        }
                         self.remove_row(&before.widget, Some(&widget));
                     }
                     let received_at = message.received_at;
@@ -3144,7 +3165,7 @@ impl ConversationView {
         let was = before.map(|Row { parts, .. }| [high(&parts.body), high(&parts.notes), high(&parts.reactions)]);
         let mut parts = Parts::default();
         let nothing = |widget: gtk::Box| Drawn {
-            widget: widget.upcast(),
+            widget: look::Melts::new(&widget).upcast(),
             label: None,
             notes: None,
             parts: Parts::default(),
@@ -3486,7 +3507,7 @@ impl ConversationView {
         self.add_message_menu(&bubble, message, part);
         row.append(&bubble);
         self.bubbles.borrow_mut().insert(message.id.clone(), bubble);
-        Drawn { widget: row.upcast(), label: words, notes: under, parts, beads }
+        Drawn { widget: look::Melts::new(&row).upcast(), label: words, notes: under, parts, beads }
     }
 
     /// Who can be mentioned here: nobody in a chat with one person.

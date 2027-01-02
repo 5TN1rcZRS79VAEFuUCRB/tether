@@ -34,7 +34,7 @@ use crate::{
         ring::{self, Sound},
     },
     devices::{self, Devices},
-    look::scrolls_past,
+    look::{scrolls_past, shows},
     zoom::px,
 };
 
@@ -760,7 +760,7 @@ pub fn page(there: Devices, changed: impl Fn(Change) + 'static) -> adw::Preferen
                          then Advanced."
                     ));
                 }
-                uneven.set_visible(found.is_some());
+                shows(&uneven, found.is_some());
             });
         }
     ));

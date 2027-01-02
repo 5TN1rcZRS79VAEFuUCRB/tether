@@ -23,7 +23,7 @@ use gtk::{
 use tether_core::{Client, Error, Release};
 use tokio::{sync::Notify, task::AbortHandle};
 
-use crate::{autostart, rt, ui::Ui, zoom::px};
+use crate::{autostart, look, rt, ui::Ui, zoom::px};
 
 /// A click this soon after the button became another one was a double click
 /// on the one before.
@@ -514,6 +514,7 @@ fn say_on(page: &gtk::Overlay) -> (gtk::Label, gtk::Button) {
     glib::timeout_add_local_once(SLOW, move || {
         if let Some(later) = slow.upgrade() {
             later.set_visible(true);
+            look::come_up(&later, &look::Since::default());
         }
     });
     (says, later)

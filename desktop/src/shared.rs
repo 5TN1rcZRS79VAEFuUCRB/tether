@@ -27,7 +27,7 @@ pub type Reveal = Rc<dyn Fn(&str)>;
 
 /// Three pages in one, for a dialog. `reveal` shows a message where it is.
 pub fn page(ui: &Rc<Ui>, conversation_id: &str, reveal: Reveal) -> adw::NavigationPage {
-    let stack = adw::ViewStack::new();
+    let stack = adw::ViewStack::builder().enable_transitions(true).transition_duration(120).build();
     let add = |name: &str, title: &str, icon: &str, child: gtk::Widget| {
         stack.add_titled_with_icon(&child, Some(name), title, icon);
     };

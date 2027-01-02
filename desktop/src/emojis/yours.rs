@@ -6,7 +6,7 @@ use adw::prelude::*;
 use gtk::{glib, glib::clone, pango};
 
 use super::making;
-use crate::{ui::Ui, zoom::px};
+use crate::{look, ui::Ui, zoom::px};
 
 /// How large they are there.
 const SIDE: i32 = 50;
@@ -36,7 +36,7 @@ pub fn page(ui: &Rc<Ui>, over: &adw::Dialog) -> adw::NavigationPage {
     let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&column).build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&scroller));
+    toolbar.set_content(Some(&look::Melts::new(&scroller)));
     let page = adw::NavigationPage::builder().title("Your Emojis").child(&toolbar).build();
 
     let fill = clone!(
@@ -57,6 +57,7 @@ pub fn page(ui: &Rc<Ui>, over: &adw::Dialog) -> adw::NavigationPage {
 }
 
 fn fill(ui: &Rc<Ui>, over: &adw::Dialog, grid: &gtk::FlowBox, words: &gtk::Label) {
+    look::turn(grid);
     let own = ui.emojis.own();
     grid.remove_all();
     let new = tile(&gtk::Image::builder().icon_name("list-add-symbolic").pixel_size(px(22)).build(), "New");

@@ -423,6 +423,7 @@ impl Devices {
         if *self.devices.borrow() == devices {
             return;
         }
+        look::turn(&self.group);
         self.sign_out.set_visible(!devices.is_empty());
         for row in self.rows.take() {
             self.group.remove(&row);
@@ -587,7 +588,7 @@ fn portrait(ui: &Rc<Ui>, dialog: &adw::Dialog, me: &str, username: &str) -> gtk:
                         ui.picture_changed(&me);
                         let picture = ui.picture(&me);
                         pictures::show(&avatar, picture.as_ref());
-                        remove.set_visible(picture.is_some());
+                        look::shows(&remove, picture.is_some());
                     }
                     Err(error) => say(&dialog, &format!("Couldn't change your picture: {error}")),
                 }
@@ -663,6 +664,7 @@ fn recovery(ui: &Rc<Ui>, dialog: &adw::Dialog) -> adw::PreferencesGroup {
         enabled,
         move |on: bool| {
             enabled.set(on);
+            look::turn(&status);
             status.set_title(if on { "On" } else { "Off" });
             status.set_subtitle(if on {
                 "If you lose all your devices, your username and this key bring back your account and chats on a new one."
@@ -811,7 +813,7 @@ fn blocked_page(ui: &Rc<Ui>, dialog: &adw::Dialog) -> adw::NavigationPage {
                 glib::spawn_future_local(async move {
                     match rt::run(async move { client.unblock(&id).await }).await {
                         Ok(()) => {
-                            row.set_visible(false);
+                            look::shows(&row, false);
                             left.replace_with(|left| *left - 1);
                             if *left.borrow() == 0 {
                                 stack.set_visible_child_name("none");
@@ -829,6 +831,6 @@ fn blocked_page(ui: &Rc<Ui>, dialog: &adw::Dialog) -> adw::NavigationPage {
     }
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&stack));
+    toolbar.set_content(Some(&look::Melts::new(&stack)));
     adw::NavigationPage::builder().title("Blocked People").child(&toolbar).build()
 }

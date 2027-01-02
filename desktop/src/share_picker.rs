@@ -276,7 +276,7 @@ fn card(source: &Source) -> gtk::Widget {
         .pixel_size(48)
         .build();
     placeholder.add_css_class("dim-label");
-    let stack = gtk::Stack::new();
+    let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
     stack.add_named(&placeholder, Some("icon"));
     stack.add_named(&preview, Some("preview"));
     stack.add_css_class("share-preview");
