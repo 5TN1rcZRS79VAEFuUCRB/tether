@@ -175,6 +175,23 @@ pub enum Body {
         #[serde(with = "serde_bytes_compat")]
         sealed: Vec<u8>,
     },
+    /// The sender restored their account on a new device, which asks the
+    /// others to say again what they said since a time (the server's): no
+    /// device of the sender's could hear it (see missed.rs).
+    Missed {
+        since: i64,
+        /// An X25519 key for the answers.
+        #[serde(with = "serde_bytes_compat")]
+        key: Vec<u8>,
+    },
+    /// The answer, for the device with the key `to`: where that is, and what
+    /// opens it.
+    Again {
+        #[serde(with = "serde_bytes_compat")]
+        to: Vec<u8>,
+        #[serde(with = "serde_bytes_compat")]
+        sealed: Vec<u8>,
+    },
     /// Anything this version doesn't understand.
     #[serde(other)]
     Unknown,

@@ -510,13 +510,16 @@ impl Client {
                     // Someone else in the conversation: they may come back on
                     // a restored account.
                     let provider = Provider::new(self.crypto(), connection);
-                    if user != self.account().user_id
+                    let me = self.account();
+                    if user != me.user_id
                         && crate::groups::member_ids(&provider, connection, &item.group_id).contains(&user)
                     {
                         connection.execute(
                             "INSERT OR IGNORE INTO rejoins (group_id, user_id) VALUES (?1, ?2)",
                             params![item.group_id, user],
                         )?;
+                        let own = (me.user_id.as_str(), me.device_id.as_str());
+                        crate::missed::gone(&provider, connection, &item.group_id, (&user, &device), own)?;
                     }
                     todo::add(connection, Task::GoneDevice, &item.group_id, &user, &device)?;
                 }
@@ -563,6 +566,7 @@ impl Client {
             }
         }
         let was_behind = crate::behind::back_in(connection, &id)?;
+        crate::behind::came_in(connection, &group, (me, &self.account().device_id), item.server_time)?;
         if was_behind && todo::is_there(connection, Task::Leave, &id, "")? {
             // Only to be able to say it's leaving.
             return Ok(());
@@ -590,6 +594,8 @@ impl Client {
                         .unwrap_or(false)
             });
         let state = if trusted { "active" } else { "request" };
+        // One that was begun just now has nothing from before.
+        let missed = crate::missed::since(connection, &id, item.server_time)?.filter(|_| group.epoch().as_u64() > 1);
         let back = item.sender_user_id != *me
             && connection
                 .query_row(
@@ -626,6 +632,9 @@ impl Client {
         }
         todo::for_group(connection, Task::Verify, &id)?;
         todo::add(connection, Task::KeyPackages, "", "", "")?;
+        if let Some(since) = missed {
+            todo::add(connection, Task::Missed, &id, "", &since.to_string())?;
+        }
         events.push(Event::ConversationsChanged);
         Ok(())
     }
@@ -768,7 +777,8 @@ impl Client {
         now - server_time < RING_WINDOW_MS
     }
 
-    fn apply_envelope(
+    /// Take in what somebody said or did in a conversation.
+    pub(crate) fn apply_envelope(
         &self,
         connection: &Connection,
         conversation_id: &str,
@@ -856,6 +866,9 @@ impl Client {
                     .exists(params![conversation_id])?;
             own::met(connection, emojis, active)
         };
+        if crate::missed::too_early(connection, conversation_id, sender, server_time, &envelope)? {
+            return Ok(());
+        }
         match &envelope.body {
             Body::Text { text, reply_to, emojis } => {
                 if blocked {
@@ -1172,6 +1185,16 @@ impl Client {
                     tracing::warn!("couldn't read what another device said: {error}");
                 }
             }
+            Body::Missed { since, key } => {
+                if !outgoing && !blocked {
+                    crate::missed::asked(connection, conversation_id, (sender, server_time), *since, key)?;
+                }
+            }
+            Body::Again { to, sealed } => {
+                if !blocked {
+                    crate::missed::answered(connection, conversation_id, (sender, outgoing), to, sealed)?;
+                }
+            }
             Body::Own { .. } | Body::Unknown => {}
         }
         Ok(())
@@ -1199,6 +1222,9 @@ impl Client {
                     &[Task::Own],
                     &[Task::Proposals],
                     &[Task::Verify],
+                    &[Task::SayAgain],
+                    &[Task::HearAgain],
+                    &[Task::Missed],
                     &[Task::Contact],
                     &[Task::Joined, Task::Left],
                     &[Task::Profile],
@@ -1242,6 +1268,9 @@ impl Client {
                 if !matches!(todo.task, Task::Joined | Task::Left | Task::Answer | Task::Picture | Task::Emoji)
                     && self.is_behind(&todo.group_id)?
                 {
+                    continue;
+                }
+                if self.too_soon(&todo)? {
                     continue;
                 }
                 match self.do_task(&todo).await {
@@ -1344,6 +1373,9 @@ impl Client {
             Task::Renamed => self.send_envelope_with(id, &Envelope::new(Body::Profile), false, true).await.map(drop),
             Task::Name => self.look_up_name(about).await,
             Task::Accepted => self.send_accepted(id, todo.detail.parse().ok()).await,
+            Task::Missed => self.ask_what_was_missed(todo).await,
+            Task::SayAgain => self.say_again(todo).await,
+            Task::HearAgain => self.hear_again(todo).await,
             Task::KeyPackages => self.replenish_key_packages().await,
         }
     }

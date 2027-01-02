@@ -23,6 +23,7 @@ mod link;
 mod loudness;
 pub mod markup;
 mod merge;
+mod missed;
 mod notify;
 mod ongoing;
 mod outbox;

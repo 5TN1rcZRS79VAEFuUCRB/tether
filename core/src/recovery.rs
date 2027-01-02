@@ -184,6 +184,7 @@ impl Client {
             )
             .await?;
         let client = Client::finish_setup(config, api, identity, device_key, session, &username).await?;
+        client.note_restored()?;
         // The conversations so far. The account works without them.
         if info.has_backup
             && let Err(error) = client.share_history_now(false).await

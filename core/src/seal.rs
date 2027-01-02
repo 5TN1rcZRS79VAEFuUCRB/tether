@@ -51,6 +51,15 @@ impl LinkKey {
         Self { secret: StaticSecret::from(random::<32>()) }
     }
 
+    /// One that was kept (see `to_bytes`).
+    pub fn from_bytes(secret: [u8; 32]) -> Self {
+        Self { secret: StaticSecret::from(secret) }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 32] {
+        self.secret.to_bytes()
+    }
+
     pub fn public(&self) -> [u8; 32] {
         PublicKey::from(&self.secret).to_bytes()
     }

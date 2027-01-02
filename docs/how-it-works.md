@@ -21,7 +21,11 @@
 - **A recovery key** brings your account and chats back when every device is
   gone. What opens the account is on the server, encrypted with that key, and
   so is a backup of your chats: all of them every few hours, and what's new
-  since then whenever you've written something or leave Tether.
+  since then whenever you've written something or leave Tether. What the others
+  wrote while you had no device wasn't encrypted for the new one. So it asks for
+  that in each chat, and their devices say again what their owner wrote,
+  encrypted for the new device alone. They only do that for someone whose
+  device is gone, and only from when it was in that chat.
 - **Group changes** are signed but not encrypted, so the server can check them
   and keep one order: the first change for each epoch wins, and the other
   device catches up and tries again. A device that missed a change can't read

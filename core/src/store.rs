@@ -298,6 +298,44 @@ ALTER TABLE account ADD COLUMN since_seen TEXT;
 ALTER TABLE account ADD COLUMN since_contents BLOB;
 ALTER TABLE account ADD COLUMN backup_often INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- Devices that the server said are gone from someone's account, and since
+-- when they were in a conversation: whoever restored their account may hear
+-- again what was said there since (see missed.rs). How often they did, and
+-- since when (and when) they asked for it last.
+CREATE TABLE gone (
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    told INTEGER NOT NULL DEFAULT 0,
+    asked INTEGER,
+    asked_at INTEGER,
+    PRIMARY KEY (group_id, user_id, device_id)
+);
+-- What this device asked for after the account was restored on it: since when,
+-- at what time, and the key for the answers.
+CREATE TABLE asked (
+    group_id TEXT PRIMARY KEY,
+    since INTEGER NOT NULL,
+    at INTEGER NOT NULL DEFAULT 0,
+    key BLOB NOT NULL,
+    secret BLOB NOT NULL
+);
+-- What's about a message that isn't there yet, but may still be said again:
+-- who said it, and when.
+CREATE TABLE early (
+    group_id TEXT NOT NULL,
+    target TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    envelope BLOB NOT NULL
+);
+-- From now on, `came` has everyone who comes into a conversation this device
+-- is in. Who isn't there was in it before, but there's no telling since when.
+INSERT OR REPLACE INTO preferences (name, value)
+    VALUES ('came_since', CAST(strftime('%s', 'now') * 1000 AS TEXT));
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

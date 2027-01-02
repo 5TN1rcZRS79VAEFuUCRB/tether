@@ -92,6 +92,7 @@ pub(crate) fn lost_track(connection: &Connection, group_id: &str) -> Result<()> 
 pub(crate) fn back_in(connection: &Connection, group_id: &str) -> Result<bool> {
     // What it noted about the others may be from another way it went.
     connection.execute("DELETE FROM came WHERE group_id = ?1", params![group_id])?;
+    connection.execute("DELETE FROM gone WHERE group_id = ?1", params![group_id])?;
     // Nor does it know what became of them meanwhile.
     for todo in todo::list(connection, &[Task::AddBack], Some(group_id))? {
         if !todo.detail.is_empty() {
@@ -99,6 +100,15 @@ pub(crate) fn back_in(connection: &Connection, group_id: &str) -> Result<bool> {
         }
     }
     todo::forget(connection, Task::Behind, group_id, "")
+}
+
+/// This device came in: whoever was there before it isn't noted one by one.
+pub(crate) fn came_in(connection: &Connection, group: &MlsGroup, own: (&str, &str), at: i64) -> Result<()> {
+    connection.execute(
+        "INSERT OR REPLACE INTO came (group_id, user_id, device_id, epoch, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![hex::encode(group.group_id().as_slice()), own.0, own.1, group.epoch().as_u64() as i64, at],
+    )?;
+    Ok(())
 }
 
 /// Someone was let in here: maybe there's someone to ask now.
@@ -128,6 +138,24 @@ fn came(connection: &Connection, group_id: &str, user_id: &str, device_id: &str)
             |row| Ok(Came { epoch: row.get::<_, i64>(0)? as u64, at: row.get(1)?, times: row.get(2)? }),
         )
         .optional()?)
+}
+
+/// Since when a device has been in a group without a break: as long as this
+/// one can be sure of.
+pub(crate) fn in_since(
+    connection: &Connection,
+    group_id: &str,
+    device: (&str, &str),
+    own: (&str, &str),
+) -> Result<i64> {
+    // Who isn't noted was there before this device was, or before it noted that.
+    for (user, device) in [device, own] {
+        if let Some(came) = came(connection, group_id, user, device)?.filter(|came| came.at > 0) {
+            return Ok(came.at);
+        }
+    }
+    let noting = "SELECT CAST(value AS INTEGER) FROM preferences WHERE name = 'came_since'";
+    Ok(connection.query_row(noting, [], |row| row.get(0))?)
 }
 
 fn named(user_id: &str, device_id: &str) -> String {
@@ -199,7 +227,7 @@ pub(crate) fn is_to_stay_out(connection: &Connection, group_id: &str, user_id: &
             todo::done(connection, &todo)?;
         }
     }
-    Ok(())
+    crate::missed::out(connection, group_id, user_id)
 }
 
 /// Those this device's own change, not made yet, takes out to put them back.
@@ -264,6 +292,11 @@ pub(crate) fn came_and_went(
                  times = CASE WHEN excluded.at - at < ?6 THEN times + 1 ELSE 1 END",
             params![group_id, user, device, group.epoch().as_u64() as i64, at, RETURNING_MS],
         )?;
+    }
+    for (user, device) in before.iter().filter(|device| !after.contains(device)) {
+        if returning.iter().all(|todo| todo.about != named(user, device)) {
+            crate::missed::taken_out(connection, group_id, user, device)?;
+        }
     }
     let users = |devices: &[(String, String)]| devices.iter().map(|(user, _)| user.clone()).collect::<BTreeSet<_>>();
     let (were, are) = (users(before), users(after));

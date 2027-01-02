@@ -74,6 +74,12 @@ pub(crate) enum Task {
     /// A request accepted here: a "read" tells this account's other devices
     /// (and the people asking) so.
     Accepted,
+    /// Ask in a conversation what was said there since a time (`detail`).
+    Missed,
+    /// Say that again to a device that asked (see missed.rs).
+    SayAgain,
+    /// Take in what someone said again.
+    HearAgain,
     /// A key package was used up.
     KeyPackages,
 }
@@ -106,6 +112,9 @@ impl Task {
             Self::Renamed => "renamed",
             Self::Name => "name",
             Self::Accepted => "accepted",
+            Self::Missed => "missed",
+            Self::SayAgain => "say_again",
+            Self::HearAgain => "hear_again",
             Self::KeyPackages => "key_packages",
         }
     }
@@ -244,6 +253,7 @@ pub(crate) fn anything_to_tell(connection: &Connection) -> Result<bool> {
         Task::Profile,
         Task::Renamed,
         Task::Accepted,
+        Task::SayAgain,
     ];
     let names: Vec<&str> = tasks.iter().map(|task| task.name()).collect();
     Ok(connection.query_row(
