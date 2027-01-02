@@ -59,12 +59,18 @@ import xyz.t3500000.tether.ui.decode
 
 /** Something picked to send, ready to go, with what the row above the box shows of it. */
 class Outgoing(val name: String, val mime: String, val file: File, val preview: ImageBitmap?) {
+    /** Which one it is in that row: the one that was being prepared there. */
+    var key: String = file.path
+        internal set
+
     /** The core deletes the copy once it has read it. */
     fun toSend() = NewFile(name, mime, FileContent.Copy(file.path))
 }
 
 /** Picked to send, but still being read or made small enough. */
 class Preparing {
+    val key = UUID.randomUUID().toString()
+
     /** How much of it is done, of 1. */
     var part by mutableFloatStateOf(0f)
         internal set
@@ -137,7 +143,7 @@ class Picks(private val context: Context, private val scope: CoroutineScope) {
         item.job = scope.launch {
             try {
                 // One after another, so they stay in the order they were picked.
-                val outgoing = inTurn.withLock { get(item) }
+                val outgoing = inTurn.withLock { get(item) }.also { it.key = item.key }
                 ready = ready + outgoing
             } catch (stopped: CancellationException) {
                 throw stopped

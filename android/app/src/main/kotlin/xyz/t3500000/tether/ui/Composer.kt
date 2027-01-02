@@ -1,9 +1,9 @@
 package xyz.t3500000.tether.ui
 
 import android.net.Uri
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.consume
@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -35,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,7 +50,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import xyz.t3500000.tether.Outgoing
 import xyz.t3500000.tether.Picks
@@ -89,16 +91,20 @@ import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.core.pastedAsFile
 import xyz.t3500000.tether.look.About
+import xyz.t3500000.tether.look.Anew
 import xyz.t3500000.tether.look.AroundWords
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Bunch
 import xyz.t3500000.tether.look.Climb
+import xyz.t3500000.tether.look.Fades
+import xyz.t3500000.tether.look.Fading
 import xyz.t3500000.tether.look.Field
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.OutFromBehind
+import xyz.t3500000.tether.look.Prompt
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.RecordingDot
 import xyz.t3500000.tether.look.RowButton
@@ -109,11 +115,15 @@ import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.Written
 import xyz.t3500000.tether.look.eased
+import xyz.t3500000.tether.look.edged
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.of
+import xyz.t3500000.tether.look.ready
 import xyz.t3500000.tether.look.saysButton
 import xyz.t3500000.tether.look.signOf
 import xyz.t3500000.tether.look.strandEnd
+import xyz.t3500000.tether.look.turns
 import xyz.t3500000.tether.look.written
 
 /** How large your picture is beside the box. */
@@ -181,6 +191,8 @@ internal fun Composer(
     }
     val draft = field.text.toString()
     if (draft.isNotEmpty()) SideEffect { climb.hops.overwritten() }
+    val lit = animateFloatAsState(if (writing) 1f else 0f, turns(), label = "lit")
+    val words = animateFloatAsState(if (recorder == null) 1f else 0f, turns(), label = "words")
     val own by LocalEmojis.current.own.collectAsStateWithLifecycle()
     /** The microphone button is held down. Let go early, or slid up, it records by itself. */
     var held by remember { mutableStateOf(false) }
@@ -215,18 +227,17 @@ internal fun Composer(
                 you.username, YOU.dp, rememberPicture(tether, you.userId),
                 Modifier.padding(start = (Strand.X - YOU / 2).dp, end = 6.dp, bottom = 5.dp),
             )
-            val box = RoundedCornerShape(14.dp)
+            val round = 14.dp
             // The buttons stay at the bottom as the text grows.
             Row(
-                Modifier.weight(1f).background(Shade.up, box)
-                    .border(1.5.dp, if (writing) Shade.highest else Color.Transparent, box).padding(5.dp),
+                Modifier.weight(1f).background(Shade.up, RoundedCornerShape(round)).edged(Shade.highest, round) { lit.value }.padding(5.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
                 Attach(enabled, recorder != null, held, onCamera, onMedia, onFile, onCancelRecording)
                 Box(Modifier.weight(1f)) {
                     // Under the recording it's still there: the keyboard would go with it, and the button from under the finger.
                     Row(
-                        if (recorder != null) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
+                        Modifier.graphicsLayer { alpha = words.value }.then(if (recorder != null) Modifier.clearAndSetSemantics {} else Modifier),
                         verticalAlignment = Alignment.Bottom,
                     ) {
                         BasicTextField(
@@ -250,29 +261,27 @@ internal fun Composer(
                             cursorBrush = SolidColor(mine.line),
                             decorator = { words ->
                                 Box(Modifier.heightIn(min = 38.dp).padding(horizontal = 4.dp, vertical = 8.dp), Alignment.CenterStart) {
-                                    if (draft.isEmpty()) {
-                                        Text(
-                                            to?.let { "Message $it" } ?: "Message",
-                                            Modifier.clearAndSetSemantics {}.graphicsLayer { alpha = climb.hops.clear }, Shade.dim,
-                                            style = writtenWords, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                    val prompt = to?.let { "Message $it" } ?: "Message"
+                                    Prompt(prompt, draft.isEmpty(), writtenWords, Modifier.graphicsLayer { alpha = climb.hops.clear })
                                     Box(Modifier.onPlaced { written.place = it }) { words() }
                                 }
                             },
                             scrollState = written.scroll,
                         )
-                        if (draft.isEmpty()) {
+                        Fades(draft.isEmpty()) {
                             SignButton("Take Photo", Sign.Camera, room = 38.dp, tint = Shade.dim, enabled = enabled, onClick = onCamera)
                         }
                     }
-                    if (recorder != null) RecordingBar(Recorded(recorder, held, slid), Modifier.matchParentSize())
+                    Fading(recorder?.let { Recorded(it, held, slid) }, Modifier.matchParentSize()) { RecordingBar(it, Modifier.fillMaxSize()) }
                 }
-                if (recorder != null || draft.isBlank() && !picks.any) {
-                    RecordButton(recorder, held, enabled, onRecord, { held = it }, { slid = it }, onCancelRecording, onSendRecording)
-                } else {
+                Box(Modifier.size(38.dp)) {
+                    val speaks = recorder != null || draft.isBlank() && !picks.any
+                    // Whichever is to be there is over the other one while they change places.
+                    Fades(speaks, Modifier.zIndex(if (speaks) 1f else 0f)) {
+                        RecordButton(recorder, held, enabled, onRecord, { held = it }, { slid = it }, onCancelRecording, onSendRecording)
+                    }
                     // Once everything that's meant to go is ready.
-                    SendButton(enabled && picks.preparing.isEmpty(), onSend)
+                    Fades(!speaks, Modifier.zIndex(if (speaks) 0f else 1f)) { SendButton(enabled && picks.preparing.isEmpty(), onSend) }
                 }
             }
         }
@@ -304,7 +313,7 @@ private fun rememberPasted(picks: Picks, field: TextFieldState): ReceiveContentL
 @Composable
 private fun Answering(client: TetherClient, message: Message, written: Written, modifier: Modifier, onCancel: () -> Unit) {
     val hue = if (message.outgoing) LocalMine.current else Hues.of(message.senderUsername)
-    Row(modifier.fillMaxWidth().heightIn(min = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().heightIn(min = 36.dp).melts(message.id), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).onPlaced { written.answered = it }.clearAndSetSemantics {
                 val words = signOf(message.preview)?.second ?: message.preview
@@ -375,9 +384,9 @@ internal fun <T : Any> Meant(
             val all = list.measure(there)
             val least = if (last == null) MEANT else 2 * MEANT
             if (all.height < least.dp.roundToPx()) layout(all.width, 0) {} else layout(all.width, all.height) { all.place(0, 0) }
-        }.clip(RoundedCornerShape(14.dp)).background(Shade.higher).eased(),
+        }.clip(RoundedCornerShape(14.dp)).background(Shade.higher),
     ) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { content(those) }
+        Anew(those, Modifier.weight(1f, fill = false).eased()) { Column(Modifier.verticalScroll(rememberScrollState())) { content(those) } }
         last?.invoke(this)
     }
 }
@@ -408,7 +417,7 @@ private fun RowScope.Attach(
         Modifier.align(Alignment.Bottom).size(40.dp, 38.dp).then(
             if (recording) Modifier.saysButton(throwAway, does = onThrowAway)
             else Modifier.saysButton("Send a File", enabled) { open = true },
-        ),
+        ).melts(recording to (recording && held)),
         Alignment.Center,
     ) {
         when {
@@ -432,7 +441,7 @@ private fun RowScope.Attach(
 internal fun SendButton(ready: Boolean, onSend: () -> Unit) {
     val mine = LocalMine.current
     Box(
-        Modifier.size(38.dp).alpha(if (ready) 1f else 0.45f).clip(RoundedCornerShape(10.dp)).background(mine.line)
+        Modifier.size(38.dp).ready(ready).clip(RoundedCornerShape(10.dp)).background(mine.line)
             .clickable(enabled = ready, role = Role.Button, onClick = onSend),
         Alignment.Center,
     ) { Icon(Sign.ArrowUp, "Send", tint = mine.on) }

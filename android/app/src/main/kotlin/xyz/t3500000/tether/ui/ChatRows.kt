@@ -95,6 +95,7 @@ import xyz.t3500000.tether.core.Message
 import xyz.t3500000.tether.core.MessageBody
 import xyz.t3500000.tether.core.MessageStatus
 import xyz.t3500000.tether.core.Quote
+import xyz.t3500000.tether.core.Reaction
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.About
 import xyz.t3500000.tether.look.Avatar
@@ -119,15 +120,18 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Strand
 import xyz.t3500000.tether.look.Turns
 import xyz.t3500000.tether.look.below
+import xyz.t3500000.tether.look.drawn
 import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.hook
 import xyz.t3500000.tether.look.landing
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.of
 import xyz.t3500000.tether.look.over
 import xyz.t3500000.tether.look.rememberAroundWords
 import xyz.t3500000.tether.look.signOf
 import xyz.t3500000.tether.look.strand
+import xyz.t3500000.tether.look.turns
 import xyz.t3500000.tether.look.written
 import xyz.t3500000.tether.toast
 
@@ -232,7 +236,7 @@ private fun Happened(line: Modifier, fresh: Boolean, sign: @Composable () -> Uni
 
 @Composable
 private fun CallSign(call: MessageBody.Call, hue: Hue) {
-    Box(Modifier.size(Strand.SIGN.dp).background(if (call.ended) Shade.higher else hue.line, CircleShape), Alignment.Center) {
+    Box(Modifier.size(Strand.SIGN.dp).melts(call).background(if (call.ended) Shade.higher else hue.line, CircleShape), Alignment.Center) {
         Icon(
             if (call.missed) Sign.PhoneMissed else if (call.video) Sign.Video else Sign.Phone, null,
             tint = if (call.missed) Shade.bad else if (call.ended) Shade.ink else hue.on, across = 16.dp,
@@ -244,7 +248,7 @@ private fun CallSign(call: MessageBody.Call, hue: Hue) {
 @Composable
 private fun Called(message: Message, call: MessageBody.Call, hue: Hue, now: RowsNow, actions: RowActions) {
     // Read out as one, but for the button.
-    val whole = Modifier.semantics(mergeDescendants = true) {}
+    val whole = Modifier.semantics(mergeDescendants = true) {}.eased().melts(listOf(call, now.inCall, now.canAnswer))
     FlowRow(whole.padding(vertical = 3.dp), Arrangement.spacedBy(7.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         if (now.group && !message.outgoing) {
             Text(message.senderUsername.ifEmpty { "Someone" }, Modifier.alignByBaseline(), style = happenedName.of(hue))
@@ -442,38 +446,46 @@ private fun Said(
                 message.reply?.let { quote ->
                     Box(held.landing(hop?.answered)) { Quoted(tether, client, quote, now) { actions.quote(quote.messageId) } }
                 }
+                // Deleted, or changed by somebody else, it turns into what it says then.
+                val times = remember { Says() }.now(listOf(body, message.link, shown.album?.size, shown.deleted), editing)
                 CompositionLocalProvider(LocalSpeaker provides hue) {
-                    when (body) {
-                        is MessageBody.Text -> {
-                            // A very high one gets its box, and gets rid of it, at once: all its lines would only rush past.
-                            val high = remember(body.text) { isHigh(body.text) }
-                            val around = if (high) null else rememberAroundWords(editing)
-                            // The box to change it in is higher.
-                            Box(Modifier.eased(by = editing)) {
-                                if (editing) EditBox(tether, client, body.text, around, { actions.saveEdit(message, it) }, actions.cancelEdit)
-                                else Column(
-                                    held.then(around?.inTheChat(LocalGround.current.row) ?: Modifier).landing(hop?.words), Arrangement.spacedBy(2.dp),
-                                ) {
-                                    FormattedText(body.text, body.emojis)
-                                    message.link?.let { LinkCard(client, it) }
+                    Box(Modifier.eased(by = times).melts(times)) {
+                        when (body) {
+                            is MessageBody.Text -> {
+                                // A very high one gets its box, and gets rid of it, at once: all its lines would only rush past.
+                                val high = remember(body.text) { isHigh(body.text) }
+                                val around = if (high) null else rememberAroundWords(editing)
+                                // The box to change it in is higher.
+                                Box(Modifier.eased(by = editing)) {
+                                    if (editing) EditBox(tether, client, body.text, around, { actions.saveEdit(message, it) }, actions.cancelEdit)
+                                    else Column(
+                                        held.then(around?.inTheChat(LocalGround.current.row) ?: Modifier).landing(hop?.words),
+                                        Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        FormattedText(body.text, body.emojis)
+                                        message.link?.let { LinkCard(client, it) }
+                                    }
                                 }
                             }
+                            is MessageBody.Attachment if shown.album != null -> AlbumView(client, shown.album, hop, actions.save, ::openMenu)
+                            is MessageBody.Attachment ->
+                                if (body.attachment.voice) Box(held) { VoiceMessage(client, body.attachment) }
+                                else AttachmentView(client, message, body.attachment, hop, { actions.save(listOf(body.attachment)) }, ::openMenu)
+                            is MessageBody.Deleted -> Text(
+                                if (shown.deleted > 1) "${shown.deleted} messages deleted" else "Message deleted",
+                                color = Shade.faint, style = deletedWords,
+                            )
+                            is MessageBody.Notice, is MessageBody.Call -> Unit
                         }
-                        is MessageBody.Attachment if shown.album != null -> AlbumView(client, shown.album, hop, actions.save, ::openMenu)
-                        is MessageBody.Attachment ->
-                            if (body.attachment.voice) Box(held) { VoiceMessage(client, body.attachment) }
-                            else AttachmentView(client, message, body.attachment, hop, { actions.save(listOf(body.attachment)) }, ::openMenu)
-                        is MessageBody.Deleted -> Text(
-                            if (shown.deleted > 1) "${shown.deleted} messages deleted" else "Message deleted",
-                            color = Shade.faint, style = deletedWords,
-                        )
-                        is MessageBody.Notice, is MessageBody.Call -> Unit
                     }
                 }
-                if (message.reactions.isNotEmpty()) {
-                    val new = Modifier.below(below).appearing(fresh = shownBefore[0])
-                    Reactions(message, now.canAnswer, new, ::openMenu) { actions.react(message, it) }
-                }
+                // Still there to fade out, when the last one was taken back.
+                var reactions by remember { mutableStateOf(message.reactions) }
+                if (message.reactions.isNotEmpty()) reactions = message.reactions
+                AnimatedVisibility(
+                    message.reactions.isNotEmpty(), Modifier.below(below),
+                    enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically(),
+                ) { Reactions(reactions, now.canAnswer, ::openMenu) { actions.react(message, it) } }
                 // Sending usually takes a moment; only say so when it takes longer. One that's been waiting says so from the
                 // start: nothing moves a moment after its chat has opened.
                 fun waits() = sending.isNotEmpty() && System.currentTimeMillis() - message.sentAt > SLOW
@@ -507,7 +519,11 @@ private fun Said(
                 if (notes.isNotEmpty()) said = notes.joinToString(" · ")
                 AnimatedVisibility(notes.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(said, color = if (message.status == MessageStatus.FAILED || unsent.isNotEmpty()) Shade.bad else Shade.faint, style = smallWords)
+                        Text(
+                            // How much of it has gone is only counted.
+                            said, Modifier.melts(said.filterNot(Char::isDigit)),
+                            if (message.status == MessageStatus.FAILED || unsent.isNotEmpty()) Shade.bad else Shade.faint, style = smallWords,
+                        )
                         if (unsent.isNotEmpty() && now.canAnswer) {
                             Text(
                                 "Try Again",
@@ -532,6 +548,20 @@ private fun Said(
         if (pull.any) PullSign(pull, turn, Modifier.align(Alignment.CenterStart))
     }
     MessageSheets(tether, client, shown, now, answerable, unsent, menu, { menu = it }, actions)
+}
+
+/** How many times a message has come to say something else, by itself. Changed in its box, its words glide into their place. */
+private class Says {
+    private var last: Any? = null
+    private var times = 0
+    private var changing = false
+
+    fun now(what: Any, editing: Boolean): Int {
+        if (last != null && last != what && !editing && !changing) times++
+        last = what
+        changing = editing
+        return times
+    }
 }
 
 /** For what only knows taps: held, a link opens the message's menu like the rest of it, and not what it leads to. */
@@ -577,7 +607,7 @@ private fun PullSign(pull: Pull, turn: Int, modifier: Modifier) {
             scaleX = 0.6f + 0.4f * part
             scaleY = scaleX
             translationX = (Strand.WORDS.dp.toPx() + pull.moved.value / 2 - size.width / 2) * turn
-        }.size(38.dp).background(if (pull.ready) mine.line else Shade.higher, CircleShape),
+        }.size(38.dp).melts(pull.ready).background(if (pull.ready) mine.line else Shade.higher, CircleShape),
         Alignment.Center,
     ) { Icon(Sign.Reply, null, tint = if (pull.ready) mine.on else Shade.dim, across = 19.dp) }
 }
@@ -645,10 +675,10 @@ private const val SLOW = 1500L
 
 /** What the others, and you, think of it. A tap reacts the same, or takes yours back. */
 @Composable
-private fun Reactions(message: Message, canAnswer: Boolean, modifier: Modifier, onMenu: () -> Unit, onReact: (String?) -> Unit) {
+private fun Reactions(reactions: List<Reaction>, canAnswer: Boolean, onMenu: () -> Unit, onReact: (String?) -> Unit) {
     val mine = LocalMine.current
-    FlowRow(modifier.padding(top = 4.dp, bottom = 3.dp), Arrangement.spacedBy(5.dp), Arrangement.spacedBy(5.dp)) {
-        message.reactions.forEach { reaction ->
+    FlowRow(Modifier.eased().melts(reactions).padding(top = 4.dp, bottom = 3.dp), Arrangement.spacedBy(5.dp), Arrangement.spacedBy(5.dp)) {
+        reactions.forEach { reaction ->
             Row(
                 Modifier.clip(RoundedCornerShape(9.dp)).background(if (reaction.mine) mine.mine else Shade.up)
                     // Held, the message's menu says who.

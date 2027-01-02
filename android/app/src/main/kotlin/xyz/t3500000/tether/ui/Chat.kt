@@ -21,7 +21,6 @@ import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -126,6 +125,8 @@ import xyz.t3500000.tether.look.Below
 import xyz.t3500000.tether.look.ChatDivider
 import xyz.t3500000.tether.look.Climb
 import xyz.t3500000.tether.look.Count
+import xyz.t3500000.tether.look.Eases
+import xyz.t3500000.tether.look.Fading
 import xyz.t3500000.tether.look.Glide
 import xyz.t3500000.tether.look.Ground
 import xyz.t3500000.tether.look.Hops
@@ -140,6 +141,7 @@ import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.LocalPageNow
 import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.MainButton
+import xyz.t3500000.tether.look.OutFromBehind
 import xyz.t3500000.tether.look.QUICK
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Ringed
@@ -151,6 +153,7 @@ import xyz.t3500000.tether.look.Written
 import xyz.t3500000.tether.look.climbs
 import xyz.t3500000.tether.look.liftedBy
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.over
 import xyz.t3500000.tether.look.same
 import xyz.t3500000.tether.look.staysPut
@@ -313,6 +316,12 @@ internal fun Chat(
         if (first.receivedAt < since) newFrom = first.id
     }
 
+    // Under a page about it, it gets the name it's given there, and the colours, before it's to be seen again.
+    LaunchedEffect(conversationId) {
+        tether.chats.collect { all ->
+            if (page?.onTop == false) all?.firstOrNull { it.id == conversationId }?.let { conversation = it }
+        }
+    }
     // Under a call nobody sees it.
     val covered = LocalCovered.current
     DisposableEffect(conversationId, covered) {
@@ -791,7 +800,7 @@ internal fun Chat(
         // What the others are on without you. A group's is joined with the microphone only, whatever it began as.
         val going = current?.ongoingCall?.callId?.takeIf { it != inCall }
         val filmed = !group && (messages.firstOrNull { it.body is MessageBody.Call }?.body as? MessageBody.Call)?.video == true
-        Head(tether, current, if (typing.isEmpty()) null else typingText(typing, group), hue, beside, onBack, onDetails) {
+        Head(tether, current, if (typing.isEmpty()) null else typingText(typing, group), hue, beside, going to active, onBack, onDetails) {
             if (!active) return@Head
             if (going != null) {
                 MainButton("Join Call", Modifier.padding(horizontal = 6.dp), Sign.Phone, hue, small = true) { onJoin(going, filmed) }
@@ -808,7 +817,7 @@ internal fun Chat(
         // The line and what's beside it, and you at its end, are as far from a camera at the side.
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         OfflineBar(tether)
-        current?.warning?.let { Warning(it) }
+        OutFromBehind(current?.warning) { Warning(it) }
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
         // Newest first: the one before a message is the next one in the list.
         val newestMine = messages.firstOrNull { it.outgoing }?.id
@@ -890,6 +899,8 @@ internal fun Chat(
             scope.launch { list.glideDown() }
         }
         }
+        // One glides into the other, and the chat along with it.
+        Eases(Modifier.fillMaxWidth()) {
         when (current?.state) {
             ConversationState.REQUEST -> RequestBar(tether, current, client, onAccepted = {
                 scope.launch { conversation = withContext(Dispatchers.IO) { client.conversation(conversationId) } }
@@ -926,10 +937,10 @@ internal fun Chat(
                 },
                 onCancelRecording = { recorder?.cancel(); recorder = null },
                 onSendRecording = {
-                    val finished = recorder
+                    val finished = recorder ?: return@Composer
                     recorder = null
                     scope.launch {
-                        val recording = withContext(Dispatchers.IO) { finished?.finish() }
+                        val recording = withContext(Dispatchers.IO) { finished.finish() }
                         if (recording == null) {
                             error = "Too short to send."
                             return@launch
@@ -938,7 +949,7 @@ internal fun Chat(
                         keepDraft()
                         try {
                             val long = recording.milliseconds.toULong()
-                            client.sendVoice(conversationId, recording.bytes, finished!!.mime, long, recording.moments, reply?.id)
+                            client.sendVoice(conversationId, recording.bytes, finished.mime, long, recording.moments, reply?.id)
                         } catch (failure: Exception) {
                             error = failure.message
                         }
@@ -978,6 +989,7 @@ internal fun Chat(
                     }
                 },
             )
+        }
         }
         }
         HopsAir(climb.hops, Modifier.matchParentSize())
@@ -1029,12 +1041,14 @@ private fun Head(
     typing: String?,
     hue: Hue,
     beside: Boolean,
+    /** When that's another, so are the [buttons]. */
+    by: Any?,
     onBack: () -> Unit,
     onDetails: () -> Unit,
     buttons: @Composable RowScope.() -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().background(hue.low)
+        Modifier.fillMaxWidth().melts(hue).background(hue.low)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .heightIn(min = 60.dp).padding(start = 4.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1049,15 +1063,16 @@ private fun Head(
         ) {
             if (chat == null) return@Row
             Ringed(chat.title, 38.dp, rememberPicture(tether, pictureId(chat)))
-            Column {
-                Text(chat.title, style = headWords.writtenInLine, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Eases {
+                Text(chat.title, Modifier.melts(chat.title), style = headWords.writtenInLine, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val people = "${chat.members.size + 1} people".takeIf { chat.kind == ConversationKind.GROUP && chat.state != ConversationState.LEFT }
                 (typing ?: people)?.let {
-                    Text(it, color = if (typing != null) hue.line else hue.soft, style = underWords, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val colour = if (typing != null) hue.line else hue.soft
+                    Text(it, Modifier.melts(it to colour), colour, style = underWords, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
-        buttons()
+        Row(Modifier.melts(by to hue), verticalAlignment = Alignment.CenterVertically, content = buttons)
     }
 }
 
@@ -1167,11 +1182,8 @@ private fun Down(shown: Boolean, missed: Int, modifier: Modifier, onClick: () ->
                 Modifier.shadow(6.dp, CircleShape).size(40.dp).background(Shade.higher, CircleShape).clickable(role = Role.Button, onClick = onClick),
                 Alignment.Center,
             ) { Icon(Sign.ArrowDown, "Go to the Newest Message", across = 20.dp) }
-            if (missed > 0) {
-                Count(
-                    if (missed > 99) "99+" else missed.toString(), LocalMine.current, if (missed == 1) "1 new message" else "$missed new messages",
-                    Modifier.offset(y = (-9).dp),
-                )
+            Fading(missed.takeIf { it > 0 }, Modifier.offset(y = (-9).dp)) { many ->
+                Count(if (many > 99) "99+" else many.toString(), LocalMine.current, if (many == 1) "1 new message" else "$many new messages")
             }
         }
     }
@@ -1199,9 +1211,10 @@ private fun ScrolledDay(list: LazyListState, away: Boolean, modifier: Modifier, 
         }
     }
     AnimatedVisibility(shown && day != null, modifier, enter = fadeIn(), exit = fadeOut()) {
-        Box(Modifier.padding(8.dp).shadow(4.dp, CircleShape).background(Shade.higher, CircleShape).padding(horizontal = 14.dp, vertical = 6.dp)) {
-            Text(day.orEmpty(), style = look(13.0, FontWeight.SemiBold), maxLines = 1)
-        }
+        Box(
+            Modifier.padding(8.dp).melts(day).shadow(4.dp, CircleShape).background(Shade.higher, CircleShape)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+        ) { Text(day.orEmpty(), style = look(13.0, FontWeight.SemiBold), maxLines = 1) }
     }
 }
 
@@ -1228,9 +1241,9 @@ private const val MAX_PICKED = 20
 
 /** In place of where one writes: a card over the end of the line. */
 @Composable
-private fun Bar(content: @Composable ColumnScope.() -> Unit) = Column(
+private fun Bar(content: @Composable () -> Unit) = Eases(
     Modifier.fillMaxWidth().background(Shade.up, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).besideTheEdges().padding(18.dp),
-    Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally, content,
+    apart = 6.dp, middle = true, content = content,
 )
 
 /** In a group you're out of. */

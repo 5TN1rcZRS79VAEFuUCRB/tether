@@ -89,6 +89,7 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.CoreSource
 import xyz.t3500000.tether.Outgoing
 import xyz.t3500000.tether.Picks
+import xyz.t3500000.tether.Preparing
 import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.CustomEmoji
@@ -100,6 +101,7 @@ import xyz.t3500000.tether.core.TextSpan
 import xyz.t3500000.tether.core.fewEmoji
 import xyz.t3500000.tether.core.formatText
 import xyz.t3500000.tether.firstFrame
+import xyz.t3500000.tether.look.Fades
 import xyz.t3500000.tether.look.Hops
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
@@ -107,8 +109,10 @@ import xyz.t3500000.tether.look.LocalOrigins
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Written
+import xyz.t3500000.tether.look.among
 import xyz.t3500000.tether.look.leaving
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.origin
 import xyz.t3500000.tether.look.written
 import xyz.t3500000.tether.look.writtenInLine
@@ -547,48 +551,54 @@ internal const val PICKED = 72
 @Composable
 internal fun PickedRow(picks: Picks, written: Written, onLook: (Outgoing) -> Unit) {
     LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Hops.BESIDE.dp)) {
-        items(picks.leaving + picks.ready, key = { it.file.path }) { item ->
-            val tile = remember { Hops.Tile(item.preview) }
-            DisposableEffect(tile) {
-                written.tiles[item] = tile
-                onDispose { written.tiles.remove(item, tile) }
-            }
-            Box(Modifier.size(PICKED.dp)) {
-                Box(
-                    Modifier.fillMaxSize().leaving(tile, gone = item in picks.leaving).clip(RoundedCornerShape(11.dp)).background(Shade.up)
-                        .clickable { onLook(item) },
-                    Alignment.Center,
-                ) {
-                    val preview = item.preview
-                    if (preview != null) {
-                        Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        if (item.mime.startsWith("video/")) Icon(Sign.Play, "Video", tint = Color.White, across = 24.dp)
-                    } else {
-                        Column(Modifier.padding(4.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
-                            Icon(Sign.FileText, null, tint = LocalMine.current.line, across = 20.dp)
-                            // As small as it must be here, whatever size text has.
-                            val small = with(LocalDensity.current) { 11.dp.toSp() }
-                            Text(
-                                item.name, color = Shade.dim, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                style = look(11.0).copy(fontSize = small, lineHeight = small * 1.2f),
-                            )
-                        }
+        // Once it's ready, it's there in place of its ring.
+        items(picks.leaving + picks.ready + picks.preparing, key = { if (it is Outgoing) it.key else (it as Preparing).key }) { item ->
+            Box(Modifier.among(this).size(PICKED.dp).melts(item is Outgoing)) {
+                if (item is Outgoing) {
+                    PickedTile(item, gone = item in picks.leaving, written, onLook)
+                    Fades(item !in picks.leaving, Modifier.align(Alignment.TopEnd)) { TakeOut("Remove ${item.name}") { picks.remove(item) } }
+                } else if (item is Preparing) {
+                    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(11.dp)).background(Shade.up), Alignment.Center) {
+                        FetchRing(item.part, Modifier.size(36.dp), Shade.dim)
                     }
+                    TakeOut("Stop", Modifier.align(Alignment.TopEnd)) { item.stop() }
                 }
-                if (item !in picks.leaving) TakeOut("Remove ${item.name}", Modifier.align(Alignment.TopEnd)) { picks.remove(item) }
-            }
-        }
-        items(picks.preparing) { item ->
-            Box(Modifier.size(PICKED.dp).clip(RoundedCornerShape(11.dp)).background(Shade.up), Alignment.Center) {
-                FetchRing(item.part, Modifier.size(36.dp), Shade.dim)
-                TakeOut("Stop", Modifier.align(Alignment.TopEnd)) { item.stop() }
             }
         }
     }
 }
 
 @Composable
-private fun TakeOut(label: String, modifier: Modifier, onClick: () -> Unit) {
+private fun PickedTile(item: Outgoing, gone: Boolean, written: Written, onLook: (Outgoing) -> Unit) {
+    val tile = remember { Hops.Tile(item.preview) }
+    DisposableEffect(tile) {
+        written.tiles[item] = tile
+        onDispose { written.tiles.remove(item, tile) }
+    }
+    Box(
+        Modifier.fillMaxSize().leaving(tile, gone).clip(RoundedCornerShape(11.dp)).background(Shade.up).clickable { onLook(item) },
+        Alignment.Center,
+    ) {
+        val preview = item.preview
+        if (preview != null) {
+            Image(preview, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (item.mime.startsWith("video/")) Icon(Sign.Play, "Video", tint = Color.White, across = 24.dp)
+        } else {
+            Column(Modifier.padding(4.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
+                Icon(Sign.FileText, null, tint = LocalMine.current.line, across = 20.dp)
+                // As small as it must be here, whatever size text has.
+                val small = with(LocalDensity.current) { 11.dp.toSp() }
+                Text(
+                    item.name, color = Shade.dim, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = look(11.0).copy(fontSize = small, lineHeight = small * 1.2f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TakeOut(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     // Easier to hit than it looks.
     Box(modifier.size(34.dp).clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick).padding(4.dp), Alignment.TopEnd) {
         Box(Modifier.size(22.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape), Alignment.Center) {
