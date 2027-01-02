@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -66,8 +67,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.keepScreenOn
@@ -1047,8 +1051,13 @@ private fun Head(
     onDetails: () -> Unit,
     buttons: @Composable RowScope.() -> Unit,
 ) {
+    val above = WindowInsets.statusBars
+    val freed = LocalFreed.current
     Row(
-        Modifier.fillMaxWidth().melts(hue).background(hue.low)
+        Modifier.fillMaxWidth().drawBehind {
+            val high = above.getTop(this).toFloat()
+            drawRect(hue.low, Offset(0f, -high), Size(size.width, high), alpha = freed())
+        }.melts(hue).background(hue.low)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .heightIn(min = 60.dp).padding(start = 4.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

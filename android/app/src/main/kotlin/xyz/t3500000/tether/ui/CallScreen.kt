@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -121,11 +120,12 @@ import xyz.t3500000.tether.calls.isHeadset
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Bunch
 import xyz.t3500000.tether.look.Choice
+import xyz.t3500000.tether.look.Eases
+import xyz.t3500000.tether.look.Fading
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.Looks
-import xyz.t3500000.tether.look.Note
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sheet
@@ -135,7 +135,9 @@ import xyz.t3500000.tether.look.beside
 import xyz.t3500000.tether.look.drawnAt
 import xyz.t3500000.tether.look.fits
 import xyz.t3500000.tether.look.goesAway
+import xyz.t3500000.tether.look.ground
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.passed
 import xyz.t3500000.tether.look.pulls
 import xyz.t3500000.tether.look.title
@@ -212,7 +214,7 @@ private fun Rings(
             }
         }
     }
-    val whole = modifier.fillMaxSize().safeDrawingPadding()
+    val whole = modifier.fillMaxSize().windowInsetsPadding(edges())
     if (sideways()) {
         Row(whole.padding(horizontal = 24.dp, vertical = 16.dp), Arrangement.spacedBy(24.dp), Alignment.CenterVertically) {
             line(Modifier.weight(1f).fillMaxHeight())
@@ -285,7 +287,7 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
     val fullKey by call.full.collectAsStateWithLifecycle()
     val full = others.firstOrNull { it.key == fullKey && it.screen }?.takeIf { room != null }
     val large = mates.firstOrNull { it.tile?.key == fullKey && !it.you && it.id in cameras.shapes }
-    val fullShape = videoShape(room, full?.video)
+    val fullShape = videoShape(room, full?.video, full?.key)
     // Whoever it was left, turned their camera off, or stopped sharing.
     val gone = fullKey != null && full == null && large == null
     LaunchedEffect(gone) { if (gone) call.full.value = null }
@@ -472,12 +474,11 @@ internal fun CallScreen(call: Call, page: CallPage, calls: Calls, there: Boolean
             }
         }
         if (rang) call.rang?.let { Rang(it) }
-        setting?.let { now ->
-            val tile = tiles.firstOrNull { it.key == now.key }
-            // They've left, or don't share their screen any more.
-            if (tile == null || room == null) LaunchedEffect(Unit) { setting = null }
-            else VolumeCard(calls, Volumes.together(tiles, tile, now.everybody), now.beside) { setting = null }
-        }
+        val card = setting?.let { now -> tiles.firstOrNull { it.key == now.key && room != null }?.let { now to Volumes.together(tiles, it, now.everybody) } }
+        // They've left, or don't share their screen any more.
+        if (card == null) LaunchedEffect(setting) { setting = null }
+        BackHandler(setting != null) { setting = null }
+        Fading(card) { (now, sounds) -> VolumeCard(calls, sounds, now.beside) { setting = null } }
         if (choosing && there) OutputSheet(call, calls) { choosing = false }
         call.others?.takeIf { belling && there }?.let { missing -> AwaySheet(tether, missing, calls::ring) { belling = false } }
     }
@@ -587,7 +588,7 @@ private fun Title(call: Call, tiles: List<Tile>, dim: Color) {
     val says = listOfNotNull(lasts?.let(::minutesSoFar)?.let { "$it so far" }, people, "End-to-end encrypted").joinToString()
     Column {
         Text(
-            call.title, Modifier.semantics { heading() }, style = look(16.5, FontWeight.Bold), maxLines = 1,
+            call.title, Modifier.semantics { heading() }.melts(call.title), style = look(16.5, FontWeight.Bold), maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Row(
@@ -597,8 +598,8 @@ private fun Title(call: Call, tiles: List<Tile>, dim: Color) {
             AnimatedContent(lasts != null, transitionSpec = { fadesIn togetherWith fadesOut using null }, label = "lasts") { runs ->
                 val time = lasting(lasts)?.takeIf { runs }?.let(::clock)
                 Text(
-                    listOfNotNull(time ?: if (call.dm) "Encrypted" else "End-to-end encrypted", people).joinToString(" · "), color = dim,
-                    style = look(13.0).copy(fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    listOfNotNull(time ?: if (call.dm) "Encrypted" else "End-to-end encrypted", people).joinToString(" · "),
+                    Modifier.melts(people to dim), dim, style = look(13.0).copy(fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -631,7 +632,7 @@ private const val THERE = 0.85f
 @Composable
 private fun HeadButton(title: String, sign: Sign, over: Boolean, lit: Color? = null, onClick: () -> Unit) {
     Box(
-        Modifier.size(44.dp, 40.dp).clip(RoundedCornerShape(11.dp)).background(lit ?: Shade.up.copy(alpha = if (over) THERE else 1f))
+        Modifier.size(44.dp, 40.dp).clip(RoundedCornerShape(11.dp)).ground(lit ?: Shade.up.copy(alpha = if (over) THERE else 1f))
             .clickable(role = Role.Button, onClick = onClick),
         Alignment.Center,
     ) { Icon(sign, title) }
@@ -650,10 +651,9 @@ private fun Notes(
     val silenced by call.silenced.collectAsStateWithLifecycle()
     val sharing by call.sharing.collectAsStateWithLifecycle()
     val deafened by Volumes.deafened.collectAsStateWithLifecycle()
-    Column(
+    Eases(
         Modifier.fillMaxWidth().windowInsetsPadding(edges().only(WindowInsetsSides.Horizontal)).padding(horizontal = 12.dp),
-        Arrangement.spacedBy(6.dp),
-        Alignment.CenterHorizontally,
+        apart = 6.dp, middle = true, itself = false,
     ) {
         val line = when {
             // Beside whom it's about: you, on your way there, and then whoever isn't there yet.
@@ -674,19 +674,11 @@ private fun Notes(
     }
 }
 
-/** A note, if there's something to tell. It goes as it was. */
+/** A note, if there's something to tell. */
 @Composable
-private fun ColumnScope.Told(text: String?, colour: Color, action: String? = null, onAction: () -> Unit = {}) {
-    val last = remember { arrayOf("") }
-    if (text != null) last[0] = text
-    val there = remember { MutableTransitionState(false) }.apply { targetState = text != null }
-    AnimatedVisibility(there, enter = fadeIn(tween(200)), exit = fadeOut(tween(120))) { Note(last[0], colour, action, onAction) }
-}
-
-@Composable
-private fun Note(text: String, colour: Color, action: String?, onAction: () -> Unit) {
-    Row(
-        Modifier.clip(RoundedCornerShape(11.dp)).background(Shade.up).heightIn(min = 32.dp)
+private fun Told(text: String?, colour: Color, action: String? = null, onAction: () -> Unit = {}) {
+    if (text != null) Row(
+        Modifier.melts(text).background(Shade.up, RoundedCornerShape(11.dp)).heightIn(min = 32.dp)
             .padding(start = 14.dp, end = if (action == null) 14.dp else 5.dp, top = 5.dp, bottom = 5.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
@@ -721,13 +713,14 @@ private fun Buttons(call: Call, calls: Calls, captions: Boolean, over: Boolean, 
             CallButton(
                 if (camera) "Turn Camera Off" else "Turn Camera On", if (camera) Sign.Video else Sign.VideoOff, captions, over, "Camera", camera,
             ) { calls.setCamera(!camera) }
-            val now = output
-            if (now != null && outputs.any { it.isHeadset }) {
-                CallButton("Sound on: ${now.called}", now.sign, captions, over, "Audio", onClick = onOutputs)
-            } else if (outputs.size > 1 || outputs.isEmpty() && calls.earpiece) { // A tablet has nothing but its speakers.
+            val now = output?.takeIf { outputs.any(AudioDevice::isHeadset) }
+            // A tablet has nothing but its speakers.
+            if (now != null || outputs.size > 1 || outputs.isEmpty() && calls.earpiece) {
                 CallButton(
-                    if (speaker) "Use Earpiece" else "Use Speaker", if (speaker) Sign.Volume2 else Sign.Volume1, captions, over, "Speaker", speaker,
-                ) { calls.setSpeaker(!speaker) }
+                    if (now != null) "Sound on: ${now.called}" else if (speaker) "Use Earpiece" else "Use Speaker",
+                    now?.sign ?: if (speaker) Sign.Volume2 else Sign.Volume1, captions, over, if (now != null) "Audio" else "Speaker",
+                    now == null && speaker,
+                ) { if (now != null) onOutputs() else calls.setSpeaker(!speaker) }
             }
             CallButton(if (sharing) "Stop Sharing Your Screen" else "Share Your Screen", Sign.MonitorUp, captions, over, "Share", sharing, onClick = onShare)
             CallButton("Leave", Sign.PhoneOff, captions, over, ground = Shade.leave) { calls.hangUp() }
@@ -759,14 +752,14 @@ private fun RowScope.CallButton(
         Alignment.CenterHorizontally,
     ) {
         Box(
-            Modifier.widthIn(max = 54.dp).fillMaxWidth().height(46.dp).clip(RoundedCornerShape(13.dp)).background(ground)
+            Modifier.widthIn(max = 54.dp).fillMaxWidth().height(46.dp).clip(RoundedCornerShape(13.dp)).ground(ground)
                 .indication(source, LocalIndication.current),
             Alignment.Center,
         ) { Icon(sign, title, tint = if (on) Shade.ground else if (ground == Shade.leave) Color.White else Shade.ink, across = 22.dp) }
         if (captions) {
             // The button says it already.
             Text(
-                caption, Modifier.clearAndSetSemantics {}, if (over) soft else Shade.dim, autoSize = fits(9.0, 12.5),
+                caption, Modifier.clearAndSetSemantics {}.melts(caption to over), if (over) soft else Shade.dim, autoSize = fits(9.0, 12.5),
                 style = look(12.5), maxLines = 1, softWrap = false,
             )
         }
@@ -821,7 +814,7 @@ private fun SoloScreen(
     onTap: () -> Unit, over: @Composable BoxScope.() -> Unit = {},
 ) {
     // Its first picture takes a moment. Until then it would only be black, and maybe of another shape.
-    var come by remember(tile.video) { mutableStateOf(tile.video?.let(Shown::has) == true) }
+    var come by rememberCome(tile.video, tile.key)
     val late by produceState(false, tile.video) {
         delay(1500)
         value = true
@@ -847,7 +840,7 @@ private fun SharedScreen(
 ) {
     val low = sideways()
     val zoom = remember(tile.key) { Zoom() }
-    val shape = videoShape(room, tile.video) ?: (16 / 9f)
+    val shape = videoShape(room, tile.video, tile.key) ?: (16 / 9f)
     Column(modifier.padding(horizontal = 8.dp), Arrangement.spacedBy(9.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         SoloScreen(tether, room, page, shows, tile, zoom, shape, 14f, Modifier.weight(1f, fill = false).aspectRatio(shape), onFull) {
             if (low) {
@@ -921,7 +914,7 @@ private fun AnimatedVisibilityScope.FullDisplay(
             if (goes) done()
         },
     ) {
-        SoloScreen(tether, room, page, shows, tile, zoom, videoShape(room, tile.video), 0f, Modifier.fillMaxSize(), onTap)
+        SoloScreen(tether, room, page, shows, tile, zoom, videoShape(room, tile.video, tile.key), 0f, Modifier.fillMaxSize(), onTap)
         // Those from before go first.
         Box(Modifier.fillMaxSize().animateEnterExit(fadeIn(tween(200, 120)), ExitTransition.None)) {
             UpTo(1.35f) {

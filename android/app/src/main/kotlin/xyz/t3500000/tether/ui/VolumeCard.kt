@@ -1,6 +1,5 @@
 package xyz.t3500000.tether.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -122,7 +121,6 @@ internal class CardPlace(private val beside: Rect, private val room: Rect, priva
 /** How loud these are, beside what that's about; a tap anywhere else puts it away. */
 @Composable
 internal fun VolumeCard(calls: Calls, tiles: List<Tile>, beside: () -> Rect, onDone: () -> Unit) {
-    BackHandler(onBack = onDone)
     val clear = WindowInsets.safeDrawing
     val direction = LocalLayoutDirection.current
     Box(Modifier.fillMaxSize()) {

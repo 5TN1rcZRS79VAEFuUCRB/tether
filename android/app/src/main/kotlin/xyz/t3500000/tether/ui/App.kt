@@ -5,6 +5,9 @@ import android.content.res.Configuration
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -24,7 +27,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -35,7 +37,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,6 +47,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -104,6 +110,7 @@ import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.TetherTheme
 import xyz.t3500000.tether.look.drawn
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.passed
 import xyz.t3500000.tether.toast
 
@@ -183,28 +190,40 @@ fun App(tether: Tether, overLock: Boolean) {
             Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)
                 .then(if (locked) passed.drawWithContent {} else Modifier),
         ) {
-            if (bar != null) CallBar(tether, bar, onReturn = { bar.hidden.value = false })
+            // When the call is over, everything goes up with it; under a page that's nothing to look at.
+            val part = animateFloatAsState(
+                if (bar != null) 1f else 0f, if (bar != null || covered || Looks.still) snap() else tween(250), label = "bar",
+            )
+            val goes by remember { derivedStateOf { part.value > 0f } }
+            val last = lasting(bar)
+            val shown = bar ?: last.takeIf { goes }
+            if (shown != null) key(shown) {
+                CallBar(tether, shown, { if (bar != null) 1f else part.value }, goes = bar == null) { shown.hidden.value = false }
+            }
             // The bar already keeps clear of the status bar.
-            Box(Modifier.weight(1f).then(if (bar != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
-                when {
-                    starting -> Starting()
-                    problem != null -> NotOpened(tether, problem!!)
-                    signedIn == null -> Onboarding(tether)
-                    signedOut -> SignedOut(tether, remember(signedIn) { signedIn.account().username })
-                    else -> Signedin(
-                        tether,
-                        signedIn,
-                        onCall = { conversation, video ->
-                            if (!inACall(tether, conversation, context)) {
-                                askForCall(video) { tether.calls.start(conversation, video) }
-                            }
-                        },
-                        onJoin = { conversation, call, video ->
-                            if (!inACall(tether, conversation, context)) {
-                                askForCall(video) { tether.calls.join(conversation, call, video) }
-                            }
-                        },
-                    )
+            val freed by rememberUpdatedState { if (bar == null && goes) 1 - part.value else 0f }
+            CompositionLocalProvider(LocalFreed provides { freed() }) {
+                Box(Modifier.weight(1f).then(if (shown != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
+                    when {
+                        starting -> Starting()
+                        problem != null -> NotOpened(tether, problem!!)
+                        signedIn == null -> Onboarding(tether)
+                        signedOut -> SignedOut(tether, remember(signedIn) { signedIn.account().username })
+                        else -> Signedin(
+                            tether,
+                            signedIn,
+                            onCall = { conversation, video ->
+                                if (!inACall(tether, conversation, context)) {
+                                    askForCall(video) { tether.calls.start(conversation, video) }
+                                }
+                            },
+                            onJoin = { conversation, call, video ->
+                                if (!inACall(tether, conversation, context)) {
+                                    askForCall(video) { tether.calls.join(conversation, call, video) }
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -237,7 +256,7 @@ fun App(tether: Tether, overLock: Boolean) {
                 }
             }
         }
-        SmallWindow(tether, current, shrunk)
+        SmallWindow(tether, current, page, shrunk)
     }
     }
 }
@@ -283,16 +302,26 @@ private fun Starting() {
     if (late) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 }
 
-/** Over everything while a call goes on behind it: back to it, or mute and leave from here. */
+/** How much of the status bar's place, of 1, a call's bar has given free on its way up: as much of it has the colour of what's under it. */
+internal val LocalFreed = staticCompositionLocalOf { { 0f } }
+
+/** Over everything while a call goes on behind it: back to it, or mute and leave from here. At the end it [goes], and there's only [part] of it. */
 @Composable
-private fun CallBar(tether: Tether, call: Call, onReturn: () -> Unit) {
+private fun CallBar(tether: Tether, call: Call, part: () -> Float, goes: Boolean, onReturn: () -> Unit) {
     val microphone by call.microphone.collectAsStateWithLifecycle()
     val status by call.status.collectAsStateWithLifecycle()
     val chats by tether.chats.collectAsStateWithLifecycle()
     val hue = Hues.of(call.title)
+    val above = WindowInsets.statusBars
     Row(
-        // Held sideways, the camera is at its end.
-        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        Modifier.layout { measurable, room ->
+            val bar = measurable.measure(room)
+            // What's under it looks after the status bar by itself again once it's gone.
+            val high = lerp(above.getTop(this), bar.height, part())
+            layout(bar.width, high) { bar.placeWithLayer(0, high - bar.height) { alpha = (part() * 2 - 1).coerceIn(0f, 1f) } }
+        }.then(if (goes) passed.clearAndSetSemantics {} else Modifier).fillMaxWidth()
+            // Held sideways, the camera is at its end.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 7.dp).clip(RoundedCornerShape(13.dp)).background(hue.middle)
             .clickable(onClickLabel = "go back to the call", role = Role.Button, onClick = onReturn)
             .heightIn(min = 48.dp).padding(start = 10.dp, end = 5.dp),
@@ -302,11 +331,11 @@ private fun CallBar(tether: Tether, call: Call, onReturn: () -> Unit) {
         val picture = rememberPicture(tether, chats?.firstOrNull { it.id == call.conversationId }?.let(::pictureId))
         Ringed(call.title, 32.dp, picture, thick = 2.dp, gap = 1.5.dp)
         Column(Modifier.weight(1f)) {
-            Text(call.title, style = look(14.0, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(call.title, Modifier.melts(call.title), style = look(14.0, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
             val lasts = callLasts(call)
             val says = status ?: lasts?.let(::minutesSoFar)?.let { "On a call for $it" } ?: "On a call"
             Text(
-                status ?: lasts?.let(::clock) ?: "On a call", Modifier.clearAndSetSemantics { text = AnnotatedString(says) },
+                status ?: lasts?.let(::clock) ?: "On a call", Modifier.clearAndSetSemantics { text = AnnotatedString(says) }.melts(status),
                 color = hue.line, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = look(12.5).copy(fontFeatureSettings = "tnum"),
             )
@@ -561,7 +590,7 @@ private fun Modifier.focusWhenAsked(): Modifier {
 /** Nothing else to show but this. */
 @Composable
 private fun Message(title: String, sign: Sign, text: String? = null, actions: (@Composable ColumnScope.() -> Unit)? = null) {
-    Box(Modifier.fillMaxSize().background(LocalGround.current.under).safeDrawingPadding()) {
+    Box(Modifier.fillMaxSize().background(LocalGround.current.under).windowInsetsPadding(edges())) {
         Middle(PaddingValues()) { Nothing(title, sign, text, actions = actions) }
     }
 }

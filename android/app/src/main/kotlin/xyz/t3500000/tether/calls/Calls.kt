@@ -83,6 +83,8 @@ private const val NO_ANSWER_SECONDS = 60L
 private const val COME_BACK_SECONDS = 90L
 /** Gone this long without a word that they hung up: say that their connection dropped. */
 private const val SAY_LOST_SECONDS = 3L
+/** That word is there sooner, most often. */
+private const val GOODBYE_SECONDS = 1L
 /**
  * LiveKit's own reconnecting gets this long before Tether joins afresh. It
  * can't manage by itself when the room is gone (the server restarted).
@@ -666,6 +668,10 @@ class Calls(private val app: Application, val tether: Tether, private val scope:
             else -> Unit
         }
         call.refresh()
+        if (call.parting && call.goodbye?.isActive != true) call.goodbye = scope.launch {
+            delay(GOODBYE_SECONDS * 1000)
+            if (!call.over) call.refresh(sure = true)
+        }
     }
 
     /** Play somebody, or the sound of the screen they share, this loud, also in the next calls. */

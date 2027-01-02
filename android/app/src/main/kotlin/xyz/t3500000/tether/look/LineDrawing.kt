@@ -27,12 +27,15 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.toPath
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlinx.coroutines.channels.Channel
 
@@ -341,6 +344,13 @@ fun Modifier.filmOf(motion: Motion, id: String, seat: Line.Seat) = goesWith(moti
     val window = motion.window(id, seat)
     shape = Window(Rect(window.topLeft * density, window.size * density), (motion.line.knot(id)?.corner ?: 0f) * density)
     clip = true
+}
+
+/** As large as the [window] they have, and where that is. */
+fun Modifier.windowOf(motion: Motion, id: String, seat: Line.Seat) = layout { measurable, room ->
+    val window = motion.window(id, seat)
+    val all = measurable.measure(Constraints.fixed((window.width * density).roundToInt(), (window.height * density).roundToInt()))
+    layout(room.maxWidth, room.maxHeight) { all.place((window.left * density).roundToInt(), (window.top * density).roundToInt()) }
 }
 
 /** How large they are just now, in the middle of their [seat]. */

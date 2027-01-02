@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -50,6 +51,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toAndroidRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -64,6 +66,10 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toOffset
+import androidx.compose.ui.unit.toRect
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
@@ -71,6 +77,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -80,7 +87,10 @@ import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.VideoTrack
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import livekit.org.webrtc.RendererCommon
 import livekit.org.webrtc.VideoFrame
 import livekit.org.webrtc.VideoSink
@@ -93,6 +103,7 @@ import xyz.t3500000.tether.calls.Tile
 import xyz.t3500000.tether.calls.Watching
 import xyz.t3500000.tether.calls.shapeOf
 import xyz.t3500000.tether.look.Avatar
+import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.look
 
@@ -118,7 +129,9 @@ internal fun TileView(
     Box(modifier.semantics { contentDescription = tile.name }, Alignment.Center) {
         val video = tile.video
         if (video != null && !tile.undecryptable) {
-            VideoView(room, video, tile.mirrored, fit, Modifier.fillMaxSize(), rare = tile.screen, zoom = zoom, onCome = onCome)
+            VideoView(
+                room, video, tile.mirrored, fit, Modifier.fillMaxSize(), videoShape(room, video, tile.key), rare = tile.screen, zoom = zoom, onCome = onCome,
+            )
         } else if (!tile.screen || tile.undecryptable) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Avatar(tile.name, face, rememberPicture(tether, tile.userId))
@@ -176,9 +189,9 @@ internal fun VideoView(
     val early = remember(track) { Early().takeIf { rare } }
     if (early != null) {
         DisposableEffect(track) {
-            track.addRenderer(early)
+            track.goesTo(early)
             onDispose {
-                track.removeRenderer(early)
+                track.goesTo(early, no = true)
                 early.goesTo(null)
             }
         }
@@ -196,14 +209,14 @@ internal fun VideoView(
         }
         view.addFrameListener({ view.postDelayed(there, 50) }, 0f)
         view.onReady = {
-            early?.let(track::removeRenderer)
+            early?.let { track.goesTo(it, no = true) }
             early?.goesTo(view)
         }
-        track.addRenderer(view)
+        track.goesTo(view)
         val gone = Shown.add(track, view, { known }, { before }, seen?.let { { place?.invoke() } }) { side() }
         onDispose {
             gone()
-            track.removeRenderer(view)
+            track.goesTo(view, no = true)
         }
     }
     // Behind another app it isn't in sight, though still here.
@@ -211,6 +224,17 @@ internal fun VideoView(
         Shown.changed()
         onPauseOrDispose {}
     }
+}
+
+/** One after the other, as they're asked for. */
+private val sinks = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
+
+/**
+ * Its pictures go there from now on, or [no] longer. WebRTC sees to that on a thread of its own, and whoever asks for it has
+ * to wait: a fifth of a second while a call ends. In here that isn't the one that draws.
+ */
+private fun VideoTrack.goesTo(sink: VideoSink, no: Boolean = false) {
+    sinks.launch { runCatching { if (no) removeRenderer(sink) else addRenderer(sink) } }
 }
 
 /** It says when it can draw: whatever has come before that is lost. */
@@ -303,18 +327,48 @@ private fun shorterSide(room: IntSize, shape: Float?, fit: Boolean): Float {
     return if (asWide) minOf(width, width / shape) else minOf(height * shape, height)
 }
 
+/** How long the last picture of what has stopped stays, once it has been asked for anew. */
+private const val STAYS = 3000L
+
+/** Whether there's a picture of that one. */
+private class Come(val video: VideoTrack?, there: Boolean) {
+    val there = mutableStateOf(there)
+}
+
+/**
+ * There's a picture of it, here or elsewhere. When nothing comes of somebody's camera or screen any more, it's asked for
+ * anew, and then it's another [video]: the last picture stays for a while instead of going until the next one is here.
+ */
+@Composable
+internal fun rememberCome(video: VideoTrack?, whose: Any? = null): MutableState<Boolean> {
+    val last = remember(whose) { arrayOf<Come?>(null) }
+    val come = remember(video, whose) {
+        val stays = last[0]?.let { it.video != null && it.there.value } == true
+        Come(video, video != null && (stays || Shown.has(video))).also { last[0] = it }
+    }
+    LaunchedEffect(come) {
+        if (video == null || !come.there.value) return@LaunchedEffect
+        delay(STAYS)
+        if (!Shown.has(video)) come.there.value = false
+    }
+    return come.there
+}
+
 /** The video's width over its height, once that's known: what's said of it before its first picture may be wrong. */
 @Composable
-internal fun videoShape(room: Room?, track: VideoTrack?): Float? {
-    var aspect by remember(track) { mutableStateOf(track?.let(Shown::shape)) }
+internal fun videoShape(room: Room?, track: VideoTrack?, whose: Any? = null): Float? {
+    val last = remember(whose) { arrayOf<Float?>(null) }
+    // Asked for anew, it's most likely still of the same one.
+    var aspect by remember(track) { mutableStateOf(track?.let { Shown.shape(it) ?: last[0] }) }
+    last[0] = aspect
     if (track != null) {
         DisposableEffect(track) {
             val sink = VideoSink { frame ->
                 val shape = frame.rotatedWidth.toFloat() / frame.rotatedHeight.coerceAtLeast(1)
                 if (shape != aspect) aspect = shape
             }
-            track.addRenderer(sink)
-            onDispose { track.removeRenderer(sink) }
+            track.goesTo(sink)
+            onDispose { track.goesTo(sink, no = true) }
         }
         // Only once that's known there's room for it somewhere.
         if (aspect == null) {
@@ -375,7 +429,7 @@ internal fun shrunk(): Boolean {
  * another app while there's something to watch in the call, and shows it there.
  */
 @Composable
-internal fun SmallWindow(tether: Tether, call: Call?, shrunk: Boolean) {
+internal fun SmallWindow(tether: Tether, call: Call?, page: CallPage, shrunk: Boolean) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val activity = LocalContext.current.findActivity() ?: return
     if (call == null) {
@@ -400,15 +454,18 @@ internal fun SmallWindow(tether: Tether, call: Call?, shrunk: Boolean) {
     val shape = remember(call) { mutableFloatStateOf(0.75f) }
     val known = videoShape(room, video)?.coerceIn(0.45f, 2.3f)
     LaunchedEffect(known) { if (known != null) shape.floatValue = known }
-    // It's their picture that shrinks, from where it is: people move about on their line.
+    // It's their picture that shrinks, from where it is: people move about on their line. And where there'd be all of it.
     var place by remember(call) { mutableStateOf<IntRect?>(null) }
+    var whole by remember(call) { mutableStateOf(Rect.Zero) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val window = LocalWindowInfo.current.containerSize
     if (!shrunk) {
         LaunchedEffect(video, lifecycle, window) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 do {
-                    place = video?.let(Shown::place)?.let { cutOut(it, shape.floatValue, window) }
+                    val picture = video?.let(Shown::place)
+                    place = picture?.let { cutOut(it, shape.floatValue, window) }
+                    if (picture != null) whole = covering(shape.floatValue, picture.size.toSize()).translate(picture.topLeft.toOffset())
                     delay(400)
                 } while (video != null)
             }
@@ -431,7 +488,22 @@ internal fun SmallWindow(tether: Tether, call: Call?, shrunk: Boolean) {
         KeepScreenOn(video != null)
         Box(Modifier.fillMaxSize().background(if (video != null) Color.Black else Shade.side), Alignment.Center) {
             if (watched == null) return@Box
-            if (room != null) TileView(tether, room, watched, Modifier.fillMaxSize(), fit = watched.screen, face = 44.dp)
+            // At first there's only as much of the picture as went in here. On the way back all of it sets out from where that was.
+            val goes = remember { Animatable(if (Looks.still) 0f else 1f) }
+            LaunchedEffect(Unit) { goes.animateTo(0f, tween(300)) }
+            val cut = place?.toRect()
+            val density = LocalDensity.current.density
+            page.small = cut?.takeIf { video != null && !watched.screen }
+                ?.let { listOf(watched.userId, watched.identity) to Rect(it.topLeft / density, it.size / density) }
+            LifecycleEventEffect(Lifecycle.Event.ON_STOP) { page.small = null }
+            val begins = Modifier.graphicsLayer {
+                if (cut == null || video == null) return@graphicsLayer
+                scaleX = lerp(1f, whole.width / cut.width, goes.value)
+                scaleY = scaleX
+                translationX = (whole.center.x - cut.center.x) / cut.width * size.width * goes.value
+                translationY = (whole.center.y - cut.center.y) / cut.height * size.height * goes.value
+            }
+            if (room != null) TileView(tether, room, watched, Modifier.fillMaxSize().then(begins), fit = watched.screen, face = 44.dp)
             else Avatar(watched.name, 44.dp, rememberPicture(tether, watched.userId))
         }
     }

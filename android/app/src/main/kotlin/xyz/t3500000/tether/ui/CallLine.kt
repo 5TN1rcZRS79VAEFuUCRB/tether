@@ -80,7 +80,6 @@ import xyz.t3500000.tether.Tether
 import xyz.t3500000.tether.calls.Call
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.calls.JOINING
-import xyz.t3500000.tether.calls.Shown
 import xyz.t3500000.tether.calls.Tile
 import xyz.t3500000.tether.calls.Volumes
 import xyz.t3500000.tether.core.PaneKind
@@ -105,6 +104,7 @@ import xyz.t3500000.tether.look.filmOf
 import xyz.t3500000.tether.look.inDp
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.window
+import xyz.t3500000.tether.look.windowOf
 import xyz.t3500000.tether.look.wordsOf
 
 /** Somebody in a call, as they're on the line. */
@@ -444,34 +444,40 @@ private fun Person(
         contentAlignment = Alignment.Center,
     ) {
         val video = mate.tile?.video?.takeIf { shape != null && room != null }
-        var come by remember(video) { mutableStateOf(video != null && Shown.has(video)) }
+        var come by rememberCome(video)
         if (video != null && room != null && shape != null) {
             val film = Modifier.fillMaxSize().filmOf(motion, mate.id, seat).covers(1 / shape, { Size(seat.width, seat.high) }, { motion.window(mate.id, seat) })
-            VideoView(room, video, mate.tile.mirrored, fit = false, film, 1 / shape) { come = true }
+            val there by animateFloatAsState(if (come) 1f else 0f, tween(200), label = "there")
+            VideoView(room, video, mate.tile.mirrored, fit = false, film.graphicsLayer { alpha = there }, 1 / shape) { come = true }
         }
         val across = if (shape == null) line.face(seat.width) else faceIn(PaneKind.SMALL, Size(seat.width, seat.high))
         // What fades is cut off at its edges: so it's in here that they move.
         Box(Modifier.faceOf(motion, mate.id, seat.at, across)) {
-            // A camera's first picture takes a moment.
-            AnimatedVisibility(video == null || !come, enter = EnterTransition.None, exit = fadeOut(tween(200))) {
+            // A camera's first picture takes a moment, and then comes into sight while their face goes.
+            AnimatedVisibility(
+                video == null || !come, enter = if (video == null) EnterTransition.None else fadeIn(tween(200)), exit = fadeOut(tween(200)),
+            ) {
                 Avatar(mate.called, across.dp, rememberPicture(tether, mate.picture), Modifier.pales(mate.pale))
             }
         }
         if (last != null) {
             Box(Modifier.fillMaxSize().filmOf(motion, mate.id, seat).filled(last) { motion.window(mate.id, seat).let { Rect(it.topLeft * density, it.size * density) } })
         }
-        if (video != null && !strip) {
-            Box(Modifier.fillMaxSize().wordsOf(motion, mate.id, seat.at)) { YourSigns(mate, quiet = false, onTurn, Modifier.align(Alignment.BottomEnd)) }
+        if (mate.you && !strip) {
+            // On what there is to see of it just now.
+            Box(Modifier.fillMaxSize().wordsOf(motion, mate.id, seat.at).windowOf(motion, mate.id, seat)) {
+                YourSigns(mate.takeIf { video != null }, quiet = false, onTurn.takeIf { video != null }, Modifier.align(Alignment.BottomEnd))
+            }
         }
     }
 }
 
-internal val faded = fading(1f)
+private val faded = fading(1f)
 private fun fading(part: Float) = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1 - 0.85f * part) })
 
 /** Without their colours, and when they come, little by little with them. */
 @Composable
-private fun Modifier.pales(pale: Boolean): Modifier {
+internal fun Modifier.pales(pale: Boolean): Modifier {
     val now = animateFloatAsState(if (pale) 1f else 0f, if (Looks.still) snap() else tween(220), label = "pale")
     val some by remember { derivedStateOf { now.value > 0 } }
     return if (!some) this else graphicsLayer {
@@ -569,8 +575,9 @@ private val smallName = look(13.5, FontWeight.SemiBold)
 /** Two lines of it are about as long as each other. */
 private val said = look(13.0).copy(lineBreak = LineBreak.Heading)
 
-/** The ground of something on a picture: dark, so it can be read whatever is under it. */
-internal fun Modifier.onPicture(round: Int = 10) = clip(RoundedCornerShape(round.dp)).background(Shade.side.copy(alpha = 0.82f))
+/** The ground of something on a picture, or [part] of it: dark, so it can be read whatever is under it. */
+internal fun Modifier.onPicture(round: Int = 10, part: Float = 1f) =
+    clip(RoundedCornerShape(round.dp)).background(Shade.side.copy(alpha = 0.82f * part))
 
 /** A sign on a picture. */
 @Composable

@@ -150,9 +150,24 @@ class Call(
     /** Identities whose media won't decrypt. */
     val undecryptable = mutableSetOf<String>()
 
-    /** Rebuild the tiles from the room as it is now. */
-    fun refresh() {
+    /**
+     * Between two: what they sent is gone, and in a moment they are as well. Most often they've hung up, word of it is on its
+     * way, and then the page goes down as it was while they were there.
+     */
+    val parting: Boolean
+        get() {
+            val room = room?.takeIf { dm && !reconnecting && !rejoining } ?: return false
+            val them = voices.keys - room.localParticipant.identity?.value.orEmpty()
+            return them.isNotEmpty() && room.remoteParticipants.values.none { it.sends(Track.Source.MICROPHONE) != null }
+        }
+    /** Goes on without them if it doesn't come. */
+    var goodbye: Job? = null
+
+    /** Rebuild the tiles from the room as it is now. Not while they're [parting], unless it's [sure]. */
+    fun refresh(sure: Boolean = false) {
+        if (parting && !sure) return
         if (reconnecting || rejoining) {
+            if (rejoining) voices = emptyMap()
             // Everyone stays on screen until it's known who is still there,
             // but their videos are gone with the old connection.
             this.tiles.value = this.tiles.value.filter { !it.screen }.map { tile ->
