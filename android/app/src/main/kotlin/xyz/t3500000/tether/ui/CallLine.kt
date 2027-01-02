@@ -6,9 +6,11 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -530,13 +533,13 @@ private fun Named(motion: Motion, one: Placed, small: Boolean, comes: Boolean) {
 @Composable
 private fun NameTag(mate: CallMate, small: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(1.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 mate.name, Modifier.weight(1f, fill = false), style = (if (small) smallName else name).beside(mate.hue), maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (mate.sharing) Icon(Sign.MonitorUp, null, tint = mate.hue.after, across = 15.dp)
-            if (mate.deafened || mate.muted) Icon(if (mate.deafened) Sign.HeadphoneOff else Sign.MicOff, null, tint = mate.hue.after, across = 15.dp)
+            Beside(Sign.MonitorUp.takeIf { mate.sharing }, mate.hue)
+            Beside(if (mate.deafened) Sign.HeadphoneOff else Sign.MicOff.takeIf { mate.muted }, mate.hue)
         }
         // What goes is as it was, and the name glides to where it is without that.
         val last = lasting(mate.takeIf { it.said != null })
@@ -546,6 +549,18 @@ private fun NameTag(mate: CallMate, small: Boolean) {
             val colour = if (last?.away == true) Shade.dim else if (last?.tile?.undecryptable == true) Shade.bad else Shade.warned
             Text(last?.said.orEmpty(), color = colour, style = said, textAlign = TextAlign.Center)
         }
+    }
+}
+
+/** A sign beside a name. It fades as it was, and the name takes the room little by little. */
+@Composable
+private fun Beside(sign: Sign?, hue: Hue) {
+    val last = lasting(sign)
+    AnimatedVisibility(
+        sign != null, enter = fadeIn(tween(200)) + expandHorizontally(tween(200), Alignment.Start, clip = false),
+        exit = fadeOut(tween(150)) + shrinkHorizontally(tween(200), Alignment.Start, clip = false),
+    ) {
+        if (last != null) Icon(last, null, Modifier.padding(start = 6.dp), tint = hue.after, across = 15.dp)
     }
 }
 
