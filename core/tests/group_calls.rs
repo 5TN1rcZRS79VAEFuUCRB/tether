@@ -473,6 +473,52 @@ async fn an_older_call_goes_on_once_the_server_says_so() {
     assert_eq!(heard(&mut events).changed, 1, "the list hears of it");
 }
 
+/// The call server keeps a room for a moment after its call: calling back
+/// right away would have you wait there alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_nobody_is_in_any_more_isnt_joined() {
+    let Group { livekit, server, alice, bob, id, .. } = group().await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    everyone(&[&bob, &alice]).await;
+    let there = async |clients: &[&Client]| {
+        are_in(&livekit, clients).await;
+        // The server doesn't ask again right away.
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+    };
+    for chat in [&dm, &id] {
+        // She's in it, and then it ends, which he hasn't heard of yet.
+        let first = alice.start_call(chat, false).await.unwrap().call_id;
+        there(&[&alice]).await;
+        let joined = bob.start_call(chat, false).await.unwrap();
+        assert_eq!((&joined.call_id, joined.started), (&first, false));
+        alice.end_call(chat, &first, false).await.unwrap();
+        there(&[]).await;
+        let second = bob.start_call(chat, false).await.unwrap();
+        assert!(second.started && second.call_id != first);
+        everyone(&[&alice, &bob]).await;
+        assert_eq!(alice.messages(chat, None, 50).unwrap().iter().filter(|message| is_on(message)).count(), 1);
+        bob.end_call(chat, &second.call_id, false).await.unwrap();
+        reqwest::get(format!("{livekit}/everyone-left")).await.unwrap();
+        everyone(&[&alice, &bob]).await;
+
+        // One that began a while ago, and nobody says that it's over.
+        let third = alice.start_call(chat, false).await.unwrap().call_id;
+        long_ago(&server, &bob);
+        bob.sync().await.unwrap();
+        there(&[&alice]).await;
+        assert_eq!(bob.start_call(chat, false).await.unwrap().call_id, third, "she's still in it");
+        there(&[]).await;
+        let fourth = bob.start_call(chat, false).await.unwrap();
+        assert!(fourth.started && fourth.call_id != third);
+        bob.end_call(chat, &fourth.call_id, false).await.unwrap();
+        reqwest::get(format!("{livekit}/everyone-left")).await.unwrap();
+    }
+}
+
+fn is_on(message: &tether_core::Message) -> bool {
+    matches!(message.body, MessageBody::Call { ended: false, .. })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_between_two_rings_as_ever() {
     let Group { livekit, alice, bob, .. } = group().await;

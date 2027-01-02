@@ -757,6 +757,7 @@ async fn a_call_can_be_joined_before_hearing_of_it() {
     alice.mark_read(&dm).unwrap();
 
     let call = bob.start_call(&dm, false).await.unwrap();
+    common::are_in(&livekit, &[&bob]).await;
     let joined = alice.start_call(&dm, false).await.unwrap();
     assert_eq!((joined.call_id, joined.started), (call.call_id.clone(), false));
     sync_all(&[&alice, &bob]).await;

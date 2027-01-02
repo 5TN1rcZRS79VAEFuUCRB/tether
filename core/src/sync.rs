@@ -26,7 +26,7 @@ use crate::{
 const RING_WINDOW_MS: i64 = 60_000;
 /// Two calls started in a conversation this close together are one: neither
 /// knew of the other yet.
-const AT_ONCE_MS: i64 = 10_000;
+pub(crate) const AT_ONCE_MS: i64 = 10_000;
 
 /// The messages that are calls, in the words of the index that has only those
 /// (`messages_calls`): without it, all of a chat is read to find one.
@@ -1836,6 +1836,25 @@ impl StoredCall {
         let CallRecord { joined, declined, waits, rang_at, .. } = self.record;
         !(joined || declined || waits && self.ended && rang_at.is_none())
     }
+}
+
+/// Whether a call is over, and since when it's known here.
+pub(crate) fn state_of_call(
+    connection: &Connection,
+    conversation_id: &str,
+    call_id: &str,
+) -> Result<(bool, Option<i64>)> {
+    let state = connection
+        .query_row(
+            &format!(
+                "SELECT json_extract(body, '$.ended') IS 1, received_at FROM messages
+                 WHERE group_id = ?1 AND {IS_CALL} AND json_extract(body, '$.call_id') = ?2"
+            ),
+            params![conversation_id, call_id],
+            |row| Ok((row.get(0)?, Some(row.get(1)?))),
+        )
+        .optional()?;
+    Ok(state.unwrap_or_default())
 }
 
 /// The call that someone else had just started when this one began (`at`, by

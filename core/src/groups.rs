@@ -1791,31 +1791,11 @@ impl Client {
     /// there, joins that one instead of starting another.
     pub async fn start_call(&self, conversation_id: &str, video: bool) -> Result<CallJoin> {
         let conversation_id = &self.shown(conversation_id)?;
-        let ongoing: Result<OngoingCall> = self
-            .api()
-            .post("/v1/calls/ongoing", &OngoingCallRequest { group_id: conversation_id.clone(), people: false })
-            .await;
-        let ongoing = match ongoing {
-            Ok(ongoing) => ongoing.call_ids,
-            // Then a call has no chance either: don't ring anyone for it.
-            Err(error) if error.is_temporary() => return Err(error),
-            // An older server doesn't know; then just start one.
-            Err(_) => Vec::new(),
-        };
-        for call_id in ongoing {
-            // A room lingers a while after its call ends; that one's over.
-            let ended: bool = self.db().query_row(
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM messages WHERE group_id = ?1 AND {IS_CALL}
-                     AND json_extract(body, '$.call_id') = ?2 AND json_extract(body, '$.ended') IS 1)"
-                ),
-                rusqlite::params![conversation_id, call_id],
-                |row| row.get(0),
-            )?;
-            if !ended {
-                return self.join_call(conversation_id, &call_id).await;
-            }
+        if let Some(call_id) = self.call_to_join(conversation_id).await? {
+            return self.join_call(conversation_id, &call_id).await;
         }
+        // It may have become part of another meanwhile.
+        let conversation_id = &self.shown(conversation_id)?;
         let mut raw = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut raw);
         let call_id = hex::encode(raw);
@@ -1861,6 +1841,36 @@ impl Client {
                 Err(error)
             }
         }
+    }
+
+    /// The call that's on in a conversation.
+    async fn call_to_join(&self, conversation_id: &str) -> Result<Option<String>> {
+        let request = OngoingCallRequest { group_id: conversation_id.to_owned(), people: true };
+        let ongoing: OngoingCall = match self.api().post("/v1/calls/ongoing", &request).await {
+            Ok(ongoing) => ongoing,
+            // Then a call has no chance either: don't ring anyone for it.
+            Err(error) if error.is_temporary() => return Err(error),
+            // An older server doesn't know; then just start one.
+            Err(_) => return Ok(None),
+        };
+        for call_id in ongoing.call_ids {
+            // A room lingers a while after its call. With nobody in it that
+            // one's over, which may not have been heard here yet, or somebody
+            // is just coming in.
+            let empty = ongoing.calls.iter().any(|call| call.call_id == call_id && call.people.is_empty());
+            if empty {
+                let _op = self.inner.op.lock().await;
+                if let Err(error) = self.sync_inbox_locked().await {
+                    tracing::info!("couldn't look whether a call is over: {error}");
+                }
+            }
+            let (ended, since) = crate::sync::state_of_call(&self.db(), conversation_id, &call_id)?;
+            let begins = since.is_some_and(|since| crate::now_ms() - since < crate::sync::AT_ONCE_MS);
+            if !ended && (!empty || begins) {
+                return Ok(Some(call_id));
+            }
+        }
+        Ok(None)
     }
 
     /// Ring somebody who isn't in a group's call yet.
