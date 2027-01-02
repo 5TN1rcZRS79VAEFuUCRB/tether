@@ -77,6 +77,7 @@ enum Sign: String, CaseIterable {
     case eyeOff = "eye-off"
     case lifeBuoy = "life-buoy"
     case externalLink = "external-link"
+    case globe
     case fileText = "file-text"
     case image
     case images

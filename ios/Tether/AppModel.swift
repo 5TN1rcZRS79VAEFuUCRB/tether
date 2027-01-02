@@ -238,14 +238,15 @@ final class AppModel {
         }
     }
 
-    func signUp(username: String) async throws {
+    /// Some servers want an invite code for it.
+    func signUp(on server: String, username: String, inviteCode: String?) async throws {
         signedIn(try await register(
-            config: config(), username: username, deviceName: deviceName, platform: "ios", inviteCode: nil
+            config: config(server), username: username, deviceName: deviceName, platform: "ios", inviteCode: inviteCode
         ))
     }
 
-    func startLinking() async throws -> PendingLink {
-        try await beginLink(config: config(), deviceName: deviceName, platform: "ios")
+    func startLinking(on server: String) async throws -> PendingLink {
+        try await beginLink(config: config(server), deviceName: deviceName, platform: "ios")
     }
 
     func finishLinking(_ pending: PendingLink) async throws {
@@ -253,9 +254,9 @@ final class AppModel {
     }
 
     /// Restore an account with its recovery key; its other devices are signed out.
-    func restore(username: String, recoveryKey: String) async throws {
+    func restore(on server: String, username: String, recoveryKey: String) async throws {
         signedIn(try await recover(
-            config: config(), username: username, recoveryKey: recoveryKey, deviceName: deviceName, platform: "ios"
+            config: config(server), username: username, recoveryKey: recoveryKey, deviceName: deviceName, platform: "ios"
         ))
     }
 
@@ -358,7 +359,8 @@ final class AppModel {
 
     private static var folder: URL { Shared.folder }
 
-    private func config() throws -> ClientConfig {
+    /// An account that's here already stays on the server it's on.
+    private func config(_ server: String? = nil) throws -> ClientConfig {
         // The database key never leaves this iPhone, so a backup of the
         // database couldn't be opened anywhere else.
         Shared.moveOldFolder()
@@ -367,7 +369,7 @@ final class AppModel {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try folder.setResourceValues(values)
-        return ClientConfig(serverUrl: serverURL, dataDir: folder.path(percentEncoded: false), dbKey: try DatabaseKey.get())
+        return ClientConfig(serverUrl: server ?? serverURL, dataDir: folder.path(percentEncoded: false), dbKey: try DatabaseKey.get())
     }
 
     /// Someone's profile picture (or a group's, by its id), once this iPhone has it.

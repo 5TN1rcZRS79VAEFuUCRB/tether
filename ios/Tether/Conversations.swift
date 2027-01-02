@@ -787,6 +787,7 @@ private struct NewChatView: View {
 
 struct LinkDeviceView: View {
     let client: TetherClient
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""
     @State private var busy = false
@@ -797,7 +798,7 @@ struct LinkDeviceView: View {
         Page("Link a Device", .cancel, busy: busy) {
             Rows {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("On the new device, choose “I Already Have One”, then type the 12-digit code it shows.")
+                    Text(client.howToLink(usualServer: model.serverURL))
                     TextField("1234-5678-9012", text: $code)
                         .keyboardType(.numbersAndPunctuation)
                         .textInputAutocapitalization(.never)

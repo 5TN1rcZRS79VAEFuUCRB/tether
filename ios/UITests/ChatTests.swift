@@ -664,6 +664,47 @@ final class ChatTests: XCTestCase {
         wait(app.buttons["Erase"], 10)
         app.buttons["Erase"].firstMatch.tap()
         wait(app.buttons["Create an Account"])
+        privateServer()
+    }
+
+    /// On a server that's somebody's own, and only for those with a code. In the end everything is as it was.
+    private func privateServer() {
+        let given = (ProcessInfo.processInfo.environment["TETHER_PRIVATE"] ?? "").split(separator: " ").map(String.init)
+        guard given.count == 2 else { return XCTFail("no private server to try it on") }
+        func begins(_ words: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
+        }
+        app.buttons["Use Another Server"].tap()
+        let address = app.textFields["The server's address"]
+        wait(address)
+        address.tap()
+        address.type(given[0])
+        wait(begins("This is a private server"))
+        sleep(1)
+        shot("12-private-server")
+        app.buttons["Use This Server"].tap()
+        wait(begins("Server: \(given[0])"))
+        app.buttons["Create an Account"].tap()
+        let username = app.textFields["Username"], code = app.textFields["Invite Code"]
+        wait(code)
+        username.tap()
+        username.type("sam")
+        code.tap()
+        code.type("a-wrong-one")
+        app.buttons["Agree and Create Account"].tap()
+        wait(app.staticTexts["That invite code isn't right, or it was used already."])
+        shot("12-wrong-code")
+        code.tap()
+        code.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12))
+        // As people type it who were only told it.
+        code.type(given[1].replacingOccurrences(of: "-", with: "").uppercased())
+        app.buttons["Agree and Create Account"].tap()
+        wait(app.buttons["New Chat"])
+        settings("You")
+        wait(app.staticTexts["on \(given[0])"])
+        shot("12-on-another-server")
+        deleteAccount("sam")
+        wait(app.buttons["Use Another Server"])
     }
 
     /// What saves a step here and there: a keyboard's Return, what's in a
@@ -1233,14 +1274,18 @@ final class ChatTests: XCTestCase {
         swipeBack(page("Credits"))
         wait(credits, 10)
 
-        // Deleting the account starts over.
+        deleteAccount("alice")
+    }
+
+    /// From your page in the settings. It starts over.
+    private func deleteAccount(_ name: String) {
         let delete = app.buttons["Delete Account"]
         for _ in 1...4 where !delete.isHittable { app.swipeUp(velocity: .slow) }
         delete.tap()
         let confirm = app.textFields["Your Username"]
         wait(confirm)
         confirm.tap()
-        confirm.type("alice")
+        confirm.type(name)
         shot("7-delete")
         app.buttons["Delete Account"].tap()
         wait(app.buttons["Create an Account"])

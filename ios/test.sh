@@ -12,7 +12,7 @@ kind=${1:-iPhone} label=${NAME:-${1:-iPhone}} port=${PORT:-18095}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; echo "--- erin"; tail -20 "$work/erin.log" || true; [ -z "${BUILT:-}" ] || xcrun simctl shutdown "${device:-}" || true; mkdir -p ios/build/screenshots; for log in server livekit tests; do cp "$work/$log.log" "ios/build/screenshots/$label-$log.log" || true; done; rm -rf "$work"' EXIT
+trap 'kill "${pids[@]}" 2>/dev/null || true; echo "--- bob"; cat "$work/bob.log" || true; echo "--- erin"; tail -20 "$work/erin.log" || true; [ -z "${BUILT:-}" ] || xcrun simctl shutdown "${device:-}" || true; mkdir -p ios/build/screenshots; for log in server private livekit tests; do cp "$work/$log.log" "ios/build/screenshots/$label-$log.log" || true; done; rm -rf "$work"' EXIT
 
 device=$(xcrun simctl list devices available -j | KIND=$kind python3 -c '
 import json, os, sys
@@ -41,6 +41,17 @@ data_dir = "$work/server"
 per_ip_per_day = 100
 TOML
 target/debug/tether-server --config "$work/tether.toml" serve > "$work/server.log" 2>&1 &
+pids+=($!)
+# Somebody's own, that only lets people in who have a code.
+cat > "$work/private.toml" <<TOML
+listen = "127.0.0.1:$((port + 1))"
+data_dir = "$work/private"
+[signup]
+invite_only = true
+TOML
+invited=$(target/debug/tether-server --config "$work/private.toml" admin invite)
+export TEST_RUNNER_TETHER_PRIVATE="http://127.0.0.1:$((port + 1)) $invited"
+target/debug/tether-server --config "$work/private.toml" serve > "$work/private.log" 2>&1 &
 pids+=($!)
 
 # For the calls between two pretend people (ios/Tests/CallTests.swift).

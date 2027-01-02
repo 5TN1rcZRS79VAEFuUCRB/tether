@@ -117,7 +117,16 @@ struct AccountView: View {
                     .accessibilityLabel("Choose Picture")
                     .offset(x: 6, y: 4)
                 }
-            Text("@\(account.username)").font(.look(22, .title, like: .title2)).lineLimit(1).minimumScaleFactor(0.6)
+            VStack(spacing: 2) {
+                Text("@\(account.username)").font(.look(22, .title, like: .title2)).lineLimit(1).minimumScaleFactor(0.6)
+                // Most people are on Tether's own.
+                if let server = client.otherServer(usual: model.serverURL) {
+                    Text("on \(server)")
+                        .font(.look(15, like: .subheadline))
+                        .foregroundStyle(.dim)
+                        .multilineTextAlignment(.center)
+                }
+            }
             Text("Only the people you talk to can see your picture: it's end-to-end encrypted.")
                 .font(.look(13.5, like: .footnote))
                 .foregroundStyle(.dim)
@@ -146,7 +155,7 @@ struct AccountView: View {
             Paper("Terms of Use", "https://github.com/5TN1rcZRS79VAEFuUCRB/tether/blob/main/TERMS.md")
             Paper("Contact", "mailto:tetrahydramine@proton.me")
             NavigationLink { CreditsView() } label: { Text("Credits") }.buttonStyle(.row(goes: true))
-            RowWords("Server", value: account.serverUrl.replacing("https://", with: ""))
+            RowWords("Server", value: serverName(url: account.serverUrl))
                 .modifier(RowGround())
                 .accessibilityElement(children: .combine)
             if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
