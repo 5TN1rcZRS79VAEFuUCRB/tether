@@ -98,6 +98,12 @@
   for a while, and on Windows only what's meant for you makes a sound while a
   game or a film has the whole screen. Push notifications
   only wake the app and carry nothing but ids.
+- **Servers** can be run by anyone ([how](server.md)), and don't know of each
+  other. Apple and Google take pushes only from whoever made an app, so
+  another server has Tether's wake the phones on it: a phone gets a ticket
+  there, with its push token sealed in it, and gives it to its own server.
+  That one can't open it, and it's another one on each server
+  (`server/src/tickets.rs`).
 - **Finding your way**: the box over the chats finds them by name or by who's
   in them, finds people from your groups (on the desktop), finds messages in
   all of them by their words, and starts a chat

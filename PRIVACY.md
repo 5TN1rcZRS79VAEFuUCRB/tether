@@ -55,6 +55,17 @@ is kept for about two weeks. Deleted data is gone from them after that.
 Data is shown to anyone else only if the law requires it. Message contents
 can't be, because the server doesn't have the keys.
 
+## Servers that others run
+
+Tether can be used with a server that somebody else runs. This policy isn't
+about those: what they keep is up to whoever runs them. Messages, files,
+pictures and calls are end-to-end encrypted there too.
+
+Such a server can't wake your phone when there's something new, so it has the
+one at t.3500000.xyz do that. That one then learns which phone to wake (its
+push token), when, whether it's for a call, and the other server's IP address.
+It passes this on to Apple or Google, and keeps none of it.
+
 ## On your device
 
 Messages are stored in an encrypted database. Tether uses the camera,

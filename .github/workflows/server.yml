@@ -1,0 +1,45 @@
+name: Server
+
+# The server as a container, for people who run one of their own
+# (docs/server.md). On a tag it's the new version; started by hand, it's only
+# built, to see whether that works.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/5tn1rczrs79vaefuucrb/tether-server
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -f server/Dockerfile -t tether-server .
+      - run: docker run --rm tether-server --version
+      - name: Hand it in
+        if: github.ref_type == 'tag'
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag tether-server "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
+          docker push "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          version=$IMAGE:${GITHUB_REF_NAME#v}
+          docker buildx imagetools create -t "$version" -t "$IMAGE:latest" "$version-amd64" "$version-arm64"

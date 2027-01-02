@@ -20,6 +20,10 @@ Recovery Key when you open Tether, and enter your username and recovery key.
 Without a recovery key the account can't be recovered: nobody else has its
 keys, not even the server.
 
+**What's "Use Another Server"?** Anyone can [run a server](docs/server.md) for
+Tether. If you've been told to use one, choose it there before you make your
+account. You can only talk to people who are on the same server.
+
 **How do I delete my account?** Settings > You > Delete Account. If you can't
 use the app any more, write to the address above and say what your username is.
 
