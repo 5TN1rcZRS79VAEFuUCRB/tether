@@ -8,8 +8,10 @@ struct CallMate: Identifiable, Equatable {
     let called: String
     let hue: Hue
     let picture: UIImage?
-    /// None: they aren't there yet.
+    /// What there's to see and hear of them, once you're in the call as well.
     var tile: Tile?
+    /// Not there yet: on dots.
+    var away = false
     /// Without their colours, as they're missing. A group isn't.
     var pale = false
     /// It's ringing at the other end, and that pulls at the line.
@@ -24,12 +26,10 @@ struct CallMate: Identifiable, Equatable {
     /// The server says so, now and then. The line hears it for itself.
     var talks = false
 
-    var away: Bool { tile == nil && !you }
-
     /// What there's to see of them.
     static func == (a: CallMate, b: CallMate) -> Bool {
         a.id == b.id && a.name == b.name && a.called == b.called && a.hue == b.hue && a.picture === b.picture && a.tile == b.tile
-            && a.pale == b.pale && a.rings == b.rings && a.you == b.you && a.muted == b.muted && a.deafened == b.deafened
+            && a.away == b.away && a.pale == b.pale && a.rings == b.rings && a.you == b.you && a.muted == b.muted && a.deafened == b.deafened
             && a.sharing == b.sharing && a.said == b.said
     }
 
@@ -44,31 +44,42 @@ struct CallMate: Identifiable, Equatable {
     /// Everybody in the call, and you at the end.
     @MainActor
     static func all(in call: Call, _ model: AppModel, mine: Hue) -> [CallMate] {
-        let people = call.tiles.filter { !$0.screen }
+        let account = model.client?.account()
+        let own = call.tiles.first { $0.local && !$0.screen }
+        // It's you who isn't there yet, and not whoever is in it already.
+        let joins = call.joins
+        return others(in: call, picture: model.picture) + [CallMate(
+            id: yours, name: "You", called: account?.username ?? "You", hue: mine, picture: model.picture(account?.userId), tile: own,
+            away: joins, you: true, muted: !call.microphone, deafened: call.deafened, said: joins ? call.status : nil,
+            talks: call.microphone && own?.speaking == true
+        )]
+    }
+
+    /// Whoever is in the call, or is known to be before you are. With nobody there it's whom you're waiting for.
+    @MainActor
+    static func others(in call: Call, picture: (String?) -> UIImage?) -> [CallMate] {
         let sharing = Set(call.tiles.filter(\.screen).map(\.identity))
         var ids: Set<String> = []
-        var found = people.filter { !$0.local }.map { tile in
+        let there = call.tiles.filter { !$0.screen && !$0.local }.map { tile in
             // The same as before they were there. Somebody can be in it with two devices.
             let id = ids.insert(tile.userId).inserted ? tile.userId : tile.identity
             return CallMate(
-                id: id, name: tile.name, called: tile.name, hue: Hues.of(tile.name), picture: model.picture(tile.userId), tile: tile,
+                id: id, name: tile.name, called: tile.name, hue: Hues.of(tile.name), picture: picture(tile.userId), tile: tile,
                 muted: tile.muted, sharing: sharing.contains(tile.identity), said: tile.undecryptable ? "Can't decrypt" : tile.trouble,
                 talks: tile.speaking
             )
         }
-        if found.isEmpty {
-            found = [CallMate(
-                id: call.pictureId ?? call.conversationId, name: call.title, called: call.title, hue: Hues.of(call.title),
-                picture: model.picture(call.pictureId), pale: call.dm, rings: call.others.map(\.rings) ?? true, said: call.status
-            )]
+        if !there.isEmpty { return there }
+        if call.joins, !call.company.isEmpty {
+            return call.company.map {
+                CallMate(id: $0.userId, name: $0.username, called: $0.username, hue: Hues.of($0.username), picture: picture($0.userId))
+            }
         }
-        let account = model.client?.account()
-        let own = people.first(where: \.local)
-        found.append(CallMate(
-            id: yours, name: "You", called: account?.username ?? "You", hue: mine, picture: model.picture(account?.userId), tile: own,
-            you: true, muted: !call.microphone, deafened: call.deafened, talks: call.microphone && own?.speaking == true
-        ))
-        return found
+        return [CallMate(
+            id: call.pictureId ?? call.conversationId, name: call.title, called: call.title, hue: Hues.of(call.title),
+            picture: picture(call.pictureId), away: true, pale: call.dm, rings: !call.joins && call.others?.rings != false,
+            said: call.joins ? nil : call.status
+        )]
     }
 }
 
@@ -258,26 +269,79 @@ private struct NameTag: View {
     /// How wide it can be.
     let most: Double
 
+    /// What's said about them, and in which colour.
+    private struct News: Equatable {
+        let said: String
+        let colour: Color
+    }
+
+    private var news: News? {
+        mate.said.map { News(said: $0, colour: mate.away ? .dim : mate.tile?.undecryptable == true ? .bad : .warned) }
+    }
+
+    /// Hearing nobody means saying nothing, too.
+    private var mute: Sign? { mate.deafened ? .headphoneOff : mate.muted ? .micOff : nil }
+
     var body: some View {
         AtMost(width: most) {
-            VStack(spacing: 1) {
-                HStack(spacing: 6) {
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
                     Text(mate.name).foregroundStyle(mate.hue.pale).lineLimit(1)
-                    if mate.sharing { Image(sign: .monitorUp).across(15) }
-                    if mate.deafened { Image(sign: .headphoneOff).across(15) } else if mate.muted, !mate.away { Image(sign: .micOff).across(15) }
+                    Beside(mate.sharing ? Sign.monitorUp : nil, .horizontal) { Image(sign: $0).across(15).padding(.leading, 6) }
+                    Beside(mute, .horizontal) { Image(sign: $0).across(15).padding(.leading, 6) }
                 }
                 .font(.look(small ? 13.5 : 15, .semibold, like: .subheadline))
                 .foregroundStyle(mate.hue.after)
-                if let said = mate.said {
-                    Text(said)
+                Beside(news, .vertical) {
+                    Text($0.said)
                         .font(.look(13, like: .footnote))
-                        .foregroundStyle(mate.away ? .dim : mate.tile?.undecryptable == true ? .bad : .warned)
+                        .foregroundStyle($0.colour)
                         .multilineTextAlignment(.center)
+                        .padding(.top, 1)
                 }
             }
             // Any larger, and it covers who it's about.
             .dynamicTypeSize(...CallView.fits)
         }
+    }
+}
+
+/// Something that isn't always there. It fades as it was, and what's beside it takes the room little by little.
+private struct Beside<Thing: Equatable, Content: View>: View {
+    let thing: Thing?
+    let axis: Axis
+    let content: (Thing) -> Content
+    @State private var last: Thing?
+    @Environment(\.still) private var still
+
+    init(_ thing: Thing?, _ axis: Axis, @ViewBuilder content: @escaping (Thing) -> Content) {
+        (self.thing, self.axis, self.content) = (thing, axis, content)
+        _last = State(initialValue: thing)
+    }
+
+    var body: some View {
+        Unfolded(axis, thing == nil ? 0 : 1) { if let shown = thing ?? last { content(shown) } }
+            .opacity(thing == nil ? 0 : 1)
+            .animation(still ? nil : .easeOut(duration: 0.2), value: thing == nil)
+            .onChange(of: thing) { if let thing { last = thing } }
+    }
+}
+
+/// With a part of its height, or of its width.
+private struct Unfolded: Layout {
+    let axis: Axis
+    var animatableData: Double
+
+    init(_ axis: Axis, _ part: Double) { (self.axis, animatableData) = (axis, part) }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(proposal) ?? .zero
+        let part = animatableData
+        return CGSize(width: size.width * (axis == .horizontal ? part : 1), height: size.height * (axis == .vertical ? part : 1))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: proposal)
     }
 }
 

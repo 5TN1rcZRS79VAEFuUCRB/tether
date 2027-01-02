@@ -284,8 +284,10 @@ struct Everybody: View {
                 people: zip(now.mates, now.seats).map { (Line.Tied(id: $0.id, hue: $0.hue, away: $0.away), $1) }, calm: now.still, atOnce: new,
                 from: from
             )
-            // Somebody has just come.
-            for mate in now.mates where !mate.away && !mate.you && shown?.way == now.way {
+            // Tether only comes into sight with the page: then nobody has to grow.
+            if new, UIApplication.shared.applicationState != .active { line.settle() }
+            // Somebody has just come, or you have.
+            for mate in now.mates where !mate.away && shown?.way == now.way {
                 if shown?.mate(mate.id)?.away != false { line.pluck(mate.id, power: 330) }
             }
         case .full: break

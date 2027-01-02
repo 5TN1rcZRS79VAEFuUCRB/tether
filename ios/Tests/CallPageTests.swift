@@ -504,6 +504,48 @@ final class CallPageTests: XCTestCase {
         XCTAssertFalse(later.choice, "there's only them")
     }
 
+    private func mates(_ call: Call) -> [CallMate] { CallMate.all(in: call, Self.model, mine: Hue(4)) }
+
+    /// You're on the dots then, not they. Once you're in it, everybody is who they were.
+    func testWhoeverIsInItIsThereWhileYouJoin() {
+        let call = Call.pretended("join ---", conversation("mira", "theo"), video: false)
+        let before = mates(call)
+        XCTAssertEqual(before.map(\.id), ["id-mira", "id-theo", CallMate.yours])
+        XCTAssertEqual(before.map(\.away), [false, false, true])
+        XCTAssertEqual(before.map(\.said), [nil, nil, "Joining…"])
+        XCTAssertFalse(before.contains { $0.pale || $0.rings })
+        call.pretend("talk ---", [person("mira"), person("theo")])
+        let now = mates(call)
+        XCTAssertEqual(now.map(\.id), before.map(\.id))
+        XCTAssertEqual(now.map(\.away), [false, false, false])
+        XCTAssertEqual(now.map(\.said), [nil, nil, nil])
+    }
+
+    func testWithNobodyThereItsWhomYouWaitFor() {
+        let waited = mates(.pretended("ring -", conversation("mira"), video: false))
+        XCTAssertEqual(waited.map(\.away), [true, false])
+        XCTAssertEqual(waited.map(\.said), ["Ringing…", nil])
+        XCTAssert(waited[0].pale && waited[0].rings)
+        // Nobody knows who's in that one. That you're still on your way there is said beside you.
+        let unknown = mates(.pretended("join --- -mira,-theo", conversation("mira", "theo"), video: false))
+        XCTAssertEqual(unknown.map(\.name), ["friends", "You"])
+        XCTAssertEqual(unknown.map(\.away), [true, true])
+        XCTAssertEqual(unknown.map(\.said), [nil, "Joining…"])
+        XCTAssertFalse(unknown[0].pale || unknown[0].rings)
+    }
+
+    /// Whoever answers with their camera on sees everybody on the line, themselves as well, until there's another picture.
+    func testAVideoCallBeginsOnTheLineToo() {
+        let call = Call.pretended("join -u", conversation("bob"), video: true)
+        let size = CGSize(width: 390, height: 844)
+        let now = Everybody.Now(everybody(call), size)
+        XCTAssertEqual(now.way, .line)
+        XCTAssertFalse(now.waits)
+        XCTAssertNotNil(now.shapes[CallMate.yours], "there's room for yours")
+        call.pretend("talk uu", [person("bob")])
+        XCTAssertEqual(Everybody.Now(everybody(call), size).way, .pictures)
+    }
+
     // MARK: On the display
 
     /// Somebody else comes, and there's more than one to look at.
@@ -580,6 +622,8 @@ final class CallPageTests: XCTestCase {
         func places(_ seconds: Double) async throws -> [CGRect] {
             films = [:]
             try await Task.sleep(for: .seconds(seconds))
+            // A busy Mac shows nothing new for a moment.
+            for _ in 0..<100 where films.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
             XCTAssertEqual(films.count, 1, "the shared screen has one view")
             return films.values.first ?? []
         }

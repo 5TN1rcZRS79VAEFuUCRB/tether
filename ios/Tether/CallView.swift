@@ -283,7 +283,8 @@ struct CallView: View {
     private var notes: some View {
         VStack(spacing: 6) {
             if let status = call.status {
-                if !others.isEmpty { note(status, .warned) }
+                // Else that's beside whom it's about: you on your way there, if you don't see yourself, or whoever isn't there yet.
+                if call.joins ? call.cameras.shapes[CallMate.yours] != nil : !others.isEmpty { note(status, .warned) }
             } else if call.tooSlow {
                 note("Your connection is too slow for video right now", .warned)
             } else if me?.trouble != nil {
@@ -307,6 +308,7 @@ struct CallView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
             .background(.up, in: .rect(cornerRadius: 11))
+            .transition(.fades)
     }
 
     // MARK: On the whole display

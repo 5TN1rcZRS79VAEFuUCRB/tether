@@ -36,8 +36,8 @@ struct Eyes {
     private var dark: [String: Double] = [:]
     /// Since when somebody else has been there.
     private var company: Double?
-    /// The pictures had the display until now.
-    private var had = true
+    /// The pictures had the display until now. Not at first: somebody may be there already, on the line.
+    private var had = false
 
     /// With `lost`, the connection is being got back: their videos are gone with the old one, but not they. What somebody
     /// shares changes nothing about how everybody is shown.

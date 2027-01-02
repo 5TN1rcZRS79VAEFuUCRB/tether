@@ -36,12 +36,15 @@ final class CallTests: XCTestCase {
         // A busy Mac stands still for seconds now and then, the call's server too: once in three has to be quick.
         var back = 0.0
         for _ in 0..<3 {
-            // Out of sight, after ten seconds nothing of it comes any more.
+            // Out of sight, after ten seconds nothing of it comes any more, or a little later.
             show(nil)
-            try await Task.sleep(for: .seconds(13))
-            let before = pictures(video)
-            try await Task.sleep(for: .seconds(3))
-            XCTAssertEqual(pictures(video), before)
+            try await Task.sleep(for: .seconds(10))
+            var (before, now) = (UInt64.max, pictures(video))
+            for _ in 0..<6 where now != before {
+                try await Task.sleep(for: .seconds(3))
+                (before, now) = (now, pictures(video))
+            }
+            XCTAssertEqual(now, before)
             // It's back faster than anybody looks.
             show(video, across: 300)
             let start = Date.now

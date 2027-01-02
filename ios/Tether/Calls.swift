@@ -60,6 +60,8 @@ final class Call {
     let joined: Bool
     /// Whoever of a group isn't in it.
     let others: Others?
+    /// Who is in the call that this iPhone joins, as far as that is known before it has.
+    fileprivate(set) var company: [Person] = []
     fileprivate(set) var tiles: [Tile] = []
     fileprivate(set) var status: String?
     /// When someone else was first there: the clock counts from here.
@@ -125,7 +127,7 @@ final class Call {
         didSet { oldValue?.cancel() }
     }
 
-    fileprivate init(uuid: UUID, conversation: Conversation, callId: String?, video: Bool) {
+    fileprivate init(uuid: UUID, conversation: Conversation, callId: String?, video: Bool, rang: String? = nil) {
         self.uuid = uuid
         conversationId = conversation.id
         title = conversation.title
@@ -136,11 +138,26 @@ final class Call {
         joined = callId != nil
         others = conversation.kind == .dm ? nil : Others(conversation.members)
         speaker = video || UIDevice.current.userInterfaceIdiom == .pad
-        status = callId != nil ? "Joining…" : dm ? "Calling…" : Self.waiting
+        status = callId != nil ? Self.joining : dm ? "Calling…" : Self.waiting
+        if let callId {
+            let known = conversation.ongoingCall.flatMap { $0.callId == callId ? $0.people : nil } ?? []
+            company = dm ? conversation.members : Self.whoIsThere(conversation.members, known: known, rang: rang)
+        }
         small.onBack = { [weak self] in self?.hidden = false }
     }
 
     fileprivate static let waiting = "Waiting for others…"
+    private static let joining = "Joining…"
+
+    /// On the way into a call that goes on without you so far.
+    var joins: Bool { status == Self.joining }
+
+    /// Who of a group is in its call already: those who are `known` to be, and whoever `rang` from there.
+    static func whoIsThere(_ members: [Person], known: [Person], rang: String?) -> [Person] {
+        // You may be in it as well, with another device.
+        let there = known.filter { one in members.contains { $0.userId == one.userId } }
+        return there.contains { $0.userId == rang } ? there : members.filter { $0.userId == rang } + there
+    }
 
     /// Nobody else is here. While reconnecting the room itself is empty, so
     /// go by what's on screen.
@@ -242,7 +259,9 @@ final class Call {
 
     /// Whose cameras there's something to see of just now, and which screens.
     private func look() {
-        let others = tiles.filter { !$0.local && !$0.screen }.map { Eyes.Eye(id: $0.id, shape: $0.shape, on: $0.on && !$0.undecryptable) }
+        var others = tiles.filter { !$0.local && !$0.screen }.map { Eyes.Eye(id: $0.id, shape: $0.shape, on: $0.on && !$0.undecryptable) }
+        // Of whoever is known to be there nothing else is known yet.
+        if others.isEmpty, joins { others = company.map { Eyes.Eye(id: $0.userId, shape: nil, on: false) } }
         let screens = tiles.filter { !$0.local && $0.screen }.map {
             Eyes.Eye(id: $0.id, shape: $0.shape, on: true, waits: $0.undecryptable ? 0 : 1.5, usual: 9 / 16)
         }
@@ -437,10 +456,10 @@ final class Calls: NSObject {
         }
     }
 
-    private func open(uuid: UUID, conversation: Conversation, callId: String?, video: Bool) {
+    private func open(uuid: UUID, conversation: Conversation, callId: String?, video: Bool, rang: String? = nil) {
         guard let client = model.client else { return }
         VoicePlayer.stopCurrent()
-        let call = Call(uuid: uuid, conversation: conversation, callId: callId, video: video)
+        let call = Call(uuid: uuid, conversation: conversation, callId: callId, video: video, rang: rang)
         // It may still have to be asked for.
         call.camera = video && [.authorized, .notDetermined].contains(AVCaptureDevice.authorizationStatus(for: .video))
         call.refresh()
@@ -1074,7 +1093,7 @@ final class Calls: NSObject {
             provider.reportCall(with: ringing.uuid, endedAt: nil, reason: .failed)
             return
         }
-        open(uuid: ringing.uuid, conversation: conversation, callId: callId, video: ringing.video)
+        open(uuid: ringing.uuid, conversation: conversation, callId: callId, video: ringing.video, rang: ringing.from)
     }
 }
 
@@ -1356,13 +1375,13 @@ extension Data {
 
 #if DEBUG
 extension Call {
-    /// Looks like a call with whoever is in the chat, for tests and pictures. "ring": nobody is there yet; "talk" and
-    /// "share": all of them are, and in the second one the first of them shares a screen; in "soon" too, but nothing of it
-    /// has come yet, and in "dark" it's known how large it is, but its first picture never comes. After that, whose cameras
-    /// are on, with yours at the end: "talk uw-u" (upright, wide, not at all, upright). At last who of a group isn't there,
-    /// or is even being rung: "talk --- -theo,priya". With a capital letter it's no still picture but a video, in which
-    /// something moves: "Share Uw". "1" is what most tests are about: a shared screen, or if it's a video call, all of your
-    /// cameras.
+    /// Looks like a call with whoever is in the chat, for tests and pictures. "ring": nobody is there yet; "join": they are,
+    /// but you aren't; "talk" and "share": all of you are, and in the second one the first of them shares a screen; in "soon"
+    /// too, but nothing of it has come yet, and in "dark" it's known how large it is, but its first picture never comes. After
+    /// that, whose cameras are on, with yours at the end: "talk uw-u" (upright, wide, not at all, upright). At last who of a
+    /// group isn't there, or is even being rung: "talk --- -theo,priya". With a capital letter it's no still picture but a
+    /// video, in which something moves: "Share Uw". "1" is what most tests are about: a shared screen, or if it's a video
+    /// call, all of your cameras.
     ///
     /// More of them, with "|" in between, come one after the other, again and again, for three seconds each or for as long
     /// as they say: "talk uu|0.5 share uu".
@@ -1393,18 +1412,25 @@ extension Call {
 
     /// It looks like that from now on.
     func pretend(_ scene: String, _ members: [Person], loud: Double = 0.7) {
-        let (rings, away, now) = Self.pretended(scene, members, loud: loud)
+        let (way, away, now) = Self.pretended(scene, members, loud: loud)
         camera = now.last?.on == true
-        (status, since) = rings ? (dm ? "Ringing…" : Self.waiting, nil) : (nil, since ?? .now.addingTimeInterval(-83))
-        tiles = now
+        switch way {
+        case "ring": (status, since) = (dm ? "Ringing…" : Self.waiting, nil)
+        case "join": (status, since) = (Self.joining, nil)
+        default: (status, since) = (nil, since ?? .now.addingTimeInterval(-83))
+        }
+        company = members.filter { !away.contains($0.username) && !away.contains("-" + $0.username) }
+        tiles = way == "join" ? [] : now
         small.show(tiles)
         look()
+        // Whoever joins learns who's there as they get in.
+        if way == "join" { return }
         others?.look(there: Set(tiles.filter { !$0.local }.map(\.userId)))
         for person in members where away.contains(person.username) { _ = others?.ring(person.userId, fromHere: true) }
     }
 
-    /// Whether nobody is there yet, who of them is being rung or isn't there, and everybody's tiles, with yours at the end.
-    private static func pretended(_ scene: String, _ members: [Person], loud: Double) -> (rings: Bool, away: [String], tiles: [Tile]) {
+    /// What goes on, who of them is being rung or isn't there, and everybody's tiles, with yours at the end.
+    private static func pretended(_ scene: String, _ members: [Person], loud: Double) -> (way: String, away: [String], tiles: [Tile]) {
         let words = scene.split(separator: " ").map(String.init)
         let (way, films) = (words[0].lowercased(), words.count > 1 ? Array(words[1]) : [])
         let away = words.count > 2 ? words[2].split(separator: ",").map(String.init) : []
@@ -1433,7 +1459,7 @@ extension Call {
                 muted: false, undecryptable: false, sound: true, still: moves || soon ? nil : Reel.still("screen", size)
             ))
         }
-        return (way == "ring", away, tiles + [tile("you", "you", films.last)])
+        return (way, away, tiles + [tile("you", "you", films.last)])
     }
 
     /// What a camera or a screen would show: a picture that's there for it, or only a ground; and as a video a bar goes

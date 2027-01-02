@@ -27,6 +27,21 @@ final class MissingTests: XCTestCase {
         XCTAssertEqual(missing("jonas", "mira", "theo"), [])
     }
 
+    /// In a call that's joined or answered, before it says itself who's there.
+    func testWhoeverRangIsInIt() {
+        func there(_ known: String..., rang: String? = nil) -> [String] {
+            Call.whoIsThere(group, known: known.map { person($0) }, rang: rang.map { "id-\($0)" }).map(\.username)
+        }
+        XCTAssertEqual(there("mira", "theo"), ["mira", "theo"])
+        // Not everybody has got round to telling the server.
+        XCTAssertEqual(there(rang: "mira"), ["mira"])
+        XCTAssertEqual(there("theo", rang: "mira"), ["mira", "theo"])
+        XCTAssertEqual(there("theo", "mira", rang: "mira"), ["theo", "mira"])
+        // You, with another device; and somebody who isn't in the group any more.
+        XCTAssertEqual(there("alice", "mira"), ["mira"])
+        XCTAssertEqual(there(rang: "robin"), [])
+    }
+
     func testItSaysWhatCameOfIt() {
         func said(_ state: Ringing) -> [String?] {
             let who = Missing(id: "1", name: "mira", state: state)

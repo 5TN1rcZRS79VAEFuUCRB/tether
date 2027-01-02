@@ -112,10 +112,11 @@ final class CamerasTests: XCTestCase {
         XCTAssert(look(2).pictures)
     }
 
-    /// Whoever answers may find them there already, with a camera that's only about to come.
-    func testAtFirstYouSeeYourself() {
-        XCTAssert(look(0, dark("bob")).pictures)
-        XCTAssert(look(2.5, dark("bob")).pictures)
+    /// Whoever answers finds them there already. Your own picture wouldn't be large for more than a moment.
+    func testWhoeverAnswersSeesThemOnTheLineFirst() {
+        XCTAssertFalse(look(0, off("bob")).pictures)
+        XCTAssertFalse(look(1, dark("bob")).pictures)
+        XCTAssert(look(1.2, on("bob", 1.7)).pictures)
     }
 
     /// Without a camera of your own there's no page of pictures until there's one of somebody else.
