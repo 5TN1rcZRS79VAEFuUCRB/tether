@@ -14,7 +14,7 @@ use axum::{
         ConnectInfo, FromRequestParts, Path, Query, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::{HeaderMap, StatusCode, header, request::Parts},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
@@ -504,15 +504,25 @@ impl FromRequestParts<AppState> for Auth {
 }
 
 fn client_address(state: &AppState, headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
-    if state.config.trust_cloudflare_ip
-        && let Some(address) = headers
-            .get("cf-connecting-ip")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse().ok())
-    {
-        return address;
-    }
-    peer.ip()
+    let said = if state.config.trust_cloudflare_ip {
+        headers.get("cf-connecting-ip").and_then(address)
+    } else if state.config.trust_proxy {
+        forwarded(headers)
+    } else {
+        None
+    };
+    said.unwrap_or_else(|| peer.ip())
+}
+
+fn address(value: &HeaderValue) -> Option<IpAddr> {
+    value.to_str().ok()?.trim().parse().ok()
+}
+
+/// Whom the proxy in front of this server got it from. It adds that to
+/// whatever somebody wrote there already.
+fn forwarded(headers: &HeaderMap) -> Option<IpAddr> {
+    let last = headers.get_all("x-forwarded-for").iter().next_back()?.to_str().ok()?;
+    last.rsplit(',').next()?.trim().parse().ok()
 }
 
 fn random_token(bytes: usize) -> String {
@@ -2396,4 +2406,26 @@ async fn unblock(
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_the_proxy_says_counts() {
+        let from = |lines: &[&'static str]| {
+            let lines = lines.iter().map(|line| (header::HeaderName::from_static("x-forwarded-for"), *line));
+            forwarded(&lines.map(|(name, line)| (name, HeaderValue::from_static(line))).collect())
+        };
+        let (phone, other) = ("203.0.113.5".parse().ok(), "2001:db8::7".parse().ok());
+        assert_eq!(from(&["203.0.113.5"]), phone);
+        assert_eq!(from(&["2001:db8::7"]), other);
+        // The phone can write whatever it likes before that.
+        assert_eq!(from(&["192.0.2.1, 203.0.113.5"]), phone);
+        assert_eq!(from(&["192.0.2.1", "2001:db8::7"]), other);
+        for nobody in [&[][..], &[""], &["203.0.113.5,"], &["somebody"]] {
+            assert_eq!(from(nobody), None, "{nobody:?}");
+        }
+    }
 }

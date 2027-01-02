@@ -7,6 +7,8 @@ data_dir = "/data"
 # Take the client's address from Cloudflare's CF-Connecting-IP header.
 # Only when the server is reachable through Cloudflare alone.
 trust_cloudflare_ip = false
+# The same for another reverse proxy, which says it in X-Forwarded-For.
+trust_proxy = false
 
 [signup]
 # `tether-server admin signups invite-only` switches this at runtime.

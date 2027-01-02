@@ -17,6 +17,10 @@ pub struct Config {
     /// Cloudflare alone.
     #[serde(default)]
     pub trust_cloudflare_ip: bool,
+    /// Take it from the `X-Forwarded-For` header instead. Only turn this on
+    /// when the server is reachable through a reverse proxy alone.
+    #[serde(default)]
+    pub trust_proxy: bool,
     #[serde(default)]
     pub signup: SignupConfig,
     #[serde(default)]
