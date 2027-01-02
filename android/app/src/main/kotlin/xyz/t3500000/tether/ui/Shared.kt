@@ -112,6 +112,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.TickRow
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.origin
 import xyz.t3500000.tether.look.writtenInLine
 import xyz.t3500000.tether.toast
@@ -241,7 +242,7 @@ fun SearchChatPage(tether: Tether, client: TetherClient, conversationId: String,
     Page("Search", onBack) { padding ->
         Column(Modifier.fillMaxSize()) {
             Above(padding) { SearchField(search, "Words in a message", Modifier.focusRequester(focus)) { search = it } }
-            LongRows(padding) {
+            LongRows(padding, by = hits?.map { it.message.id }) {
                 val found = hits
                 when {
                     found == null -> item { Nothing("Search in $title", Sign.Search, "Find a message by the words in it.") }
@@ -312,10 +313,15 @@ fun SharedPage(
     }
 }
 
-/** One of the three has nothing in it. */
+/** One of the three, once it has been read. Maybe there's nothing in it. */
 @Composable
-private fun NoneYet(padding: PaddingValues, kind: String, sign: Sign) =
-    Middle(padding) { Nothing("No $kind", sign, "Those sent in this chat show up here.") }
+private fun <T> Read(paged: Paged<T>, padding: PaddingValues, kind: String, sign: Sign, content: @Composable (List<T>) -> Unit) {
+    val all = paged.items
+    Box(Modifier.fillMaxSize().melts(all?.isEmpty())) {
+        if (all?.isEmpty() == true) Middle(padding) { Nothing("No $kind", sign, "Those sent in this chat show up here.") }
+        else if (all != null) content(all)
+    }
+}
 
 /** Reads more of a list as it's scrolled to its end. */
 @Composable
@@ -360,36 +366,36 @@ private fun Photos(
 ) {
     val context = LocalContext.current
     val paged = rememberPaged(conversationId, Message::receivedAt) { client.shared(conversationId, SharedKind.MEDIA, it, Paged.PAGE.toUInt()) }
-    val messages = paged.items ?: return
-    if (messages.isEmpty()) return NoneYet(padding, "Photos and Videos", Sign.Images)
-    val months = remember(messages) { messages.groupBy { monthName(context, it.sentAt) } }
-    val direction = LocalLayoutDirection.current
-    LazyVerticalGrid(
-        GridCells.Adaptive(108.dp),
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = padding.calculateStartPadding(direction) + 3.dp, end = padding.calculateEndPadding(direction) + 3.dp,
-            bottom = padding.calculateBottomPadding() + 3.dp,
-        ),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        months.forEach { (month, those) ->
-            item("month $month", { GridItemSpan(maxLineSpan) }) {
-                Heading(month, Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp))
-            }
-            items(those, key = { it.id }) { message ->
-                LaunchedEffect(Unit) { paged.showing(messages.indexOf(message)) }
-                val attachment = (message.body as MessageBody.Attachment).attachment
-                val sight = Sight(attachment, message)
-                Box(
-                    Modifier.aspectRatio(1f).origin(sight.id, 5.dp).clip(RoundedCornerShape(5.dp)).background(Shade.higher)
-                        .combinedClickable(onLongClickLabel = "open its menu", onLongClick = { onHold(message) }) {
-                            // Too big to look at here: what can be done with it instead.
-                            if (attachment.viewable) onOpen(sightsIn(messages), sight) else onHold(message)
-                        },
-                    contentAlignment = Alignment.Center,
-                ) { SmallPicture(client, attachment, "${attachment.spoken}, ${from(message)}") }
+    Read(paged, padding, "Photos and Videos", Sign.Images) { messages ->
+        val months = remember(messages) { messages.groupBy { monthName(context, it.sentAt) } }
+        val direction = LocalLayoutDirection.current
+        LazyVerticalGrid(
+            GridCells.Adaptive(108.dp),
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = padding.calculateStartPadding(direction) + 3.dp, end = padding.calculateEndPadding(direction) + 3.dp,
+                bottom = padding.calculateBottomPadding() + 3.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            months.forEach { (month, those) ->
+                item("month $month", { GridItemSpan(maxLineSpan) }) {
+                    Heading(month, Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp))
+                }
+                items(those, key = { it.id }) { message ->
+                    LaunchedEffect(Unit) { paged.showing(messages.indexOf(message)) }
+                    val attachment = (message.body as MessageBody.Attachment).attachment
+                    val sight = Sight(attachment, message)
+                    Box(
+                        Modifier.aspectRatio(1f).origin(sight.id, 5.dp).clip(RoundedCornerShape(5.dp)).background(Shade.higher)
+                            .combinedClickable(onLongClickLabel = "open its menu", onLongClick = { onHold(message) }) {
+                                // Too big to look at here: what can be done with it instead.
+                                if (attachment.viewable) onOpen(sightsIn(messages), sight) else onHold(message)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) { SmallPicture(client, attachment, "${attachment.spoken}, ${from(message)}") }
+                }
             }
         }
     }
@@ -399,7 +405,7 @@ private fun Photos(
 @Composable
 internal fun SmallPicture(client: TetherClient, attachment: Attachment, said: String = attachment.spoken) {
     val picture = if (attachment.viewable) rememberSmall(client, attachment) else null
-    Box(Modifier.fillMaxSize().semantics { contentDescription = said }, Alignment.Center) {
+    Box(Modifier.fillMaxSize().semantics { contentDescription = said }.melts(picture), Alignment.Center) {
         picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         if (attachment.mime.startsWith("video/")) PlayMark(size = 32.dp)
     }
@@ -422,23 +428,23 @@ private fun SharedFiles(client: TetherClient, conversationId: String, padding: P
         }
     }
     val paged = rememberPaged(conversationId, Message::receivedAt) { client.shared(conversationId, SharedKind.FILES, it, Paged.PAGE.toUInt()) }
-    val messages = paged.items ?: return
-    if (messages.isEmpty()) return NoneYet(padding, "Files", Sign.FileText)
-    LongRows(padding) {
-        items(messages, key = { it.id }) { message ->
-            LaunchedEffect(Unit) { paged.showing(messages.indexOf(message)) }
-            val attachment = (message.body as MessageBody.Attachment).attachment
-            val busy = opening?.fileId == attachment.fileId
-            val size = size(attachment.size)
-            SharedRow(
-                Sign.FileText, attachment.name,
-                here?.takeIf { busy }?.let { "$it% of $size" } ?: "$size · ${from(message)}",
-                busy, onMore = { onHold(message) },
-            ) {
-                // A big one takes a while to get here: not twice.
-                if (opening == null) scope.launch {
-                    opening = attachment
-                    try { openFile(context, client, attachment) } finally { opening = null }
+    Read(paged, padding, "Files", Sign.FileText) { messages ->
+        LongRows(padding) {
+            items(messages, key = { it.id }) { message ->
+                LaunchedEffect(Unit) { paged.showing(messages.indexOf(message)) }
+                val attachment = (message.body as MessageBody.Attachment).attachment
+                val busy = opening?.fileId == attachment.fileId
+                val size = size(attachment.size)
+                SharedRow(
+                    Sign.FileText, attachment.name,
+                    here?.takeIf { busy }?.let { "$it% of $size" } ?: "$size · ${from(message)}",
+                    busy, onMore = { onHold(message) },
+                ) {
+                    // A big one takes a while to get here: not twice.
+                    if (opening == null) scope.launch {
+                        opening = attachment
+                        try { openFile(context, client, attachment) } finally { opening = null }
+                    }
                 }
             }
         }
@@ -465,18 +471,18 @@ private fun Links(client: TetherClient, conversationId: String, padding: Padding
     val clipboard = LocalClipboard.current
     var holding by remember { mutableStateOf<SharedLink?>(null) }
     val paged = rememberPaged<SharedLink>(conversationId, { it.message.receivedAt }) { client.sharedLinks(conversationId, it, Paged.PAGE.toUInt()) }
-    val links = paged.items ?: return
-    if (links.isEmpty()) return NoneYet(padding, "Links", Sign.Link)
-    LongRows(padding) {
-        items(links.size) { index ->
-            LaunchedEffect(Unit) { paged.showing(index) }
-            val link = links[index]
-            val address = link.url.substringAfter("://").removePrefix("www.").trimEnd('/')
-            SharedRow(
-                Sign.Link, link.title ?: address,
-                if (link.title != null) "$address · ${from(link.message)}" else from(link.message),
-                onMore = { holding = link },
-            ) { runCatching { uris.openUri(link.url) } }
+    Read(paged, padding, "Links", Sign.Link) { links ->
+        LongRows(padding) {
+            items(links.size) { index ->
+                LaunchedEffect(Unit) { paged.showing(index) }
+                val link = links[index]
+                val address = link.url.substringAfter("://").removePrefix("www.").trimEnd('/')
+                SharedRow(
+                    Sign.Link, link.title ?: address,
+                    if (link.title != null) "$address · ${from(link.message)}" else from(link.message),
+                    onMore = { holding = link },
+                ) { runCatching { uris.openUri(link.url) } }
+            }
         }
     }
     holding?.let { link ->
@@ -511,8 +517,10 @@ private fun SharedRow(sign: Sign, name: String, detail: String, busy: Boolean = 
         }
         // One that's here already opens at once.
         val slow by produceState(false, busy) { value = false; if (busy) { delay(300); value = true } }
-        if (slow) Box(Modifier.size(42.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
-        else SignButton("More", Sign.EllipsisVertical, tint = Shade.dim, onClick = onMore)
+        Box(Modifier.size(42.dp).melts(slow), Alignment.Center) {
+            if (slow) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            else SignButton("More", Sign.EllipsisVertical, tint = Shade.dim, onClick = onMore)
+        }
     }
 }
 
@@ -562,7 +570,7 @@ fun ForwardPage(tether: Tether, client: TetherClient, conversationId: String, me
         Column(Modifier.fillMaxSize()) {
             Above(padding) { SearchField(search, "Search") { search = it } }
             val found = matching(chats.orEmpty(), search)
-            LongRows(padding) {
+            LongRows(padding, by = found.map { it.id }) {
                 items(found, key = { it.id }) { chat ->
                     val on = chosen.any { it.id == chat.id }
                     TickRow(chat.title, rememberPicture(tether, pictureId(chat)), on, enabled = !busy) {

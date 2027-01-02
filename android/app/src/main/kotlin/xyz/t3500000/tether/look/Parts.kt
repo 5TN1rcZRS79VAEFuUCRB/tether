@@ -1,6 +1,8 @@
 package xyz.t3500000.tether.look
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,12 +41,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -59,6 +61,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.ContentScale
@@ -112,7 +115,7 @@ val Sign.image: ImageVector
 /** A sign, and what a screen reader calls it, if the words beside it don't say. */
 @Composable
 fun Icon(sign: Sign, says: String?, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current, across: Dp = 21.dp) {
-    androidx.compose.material3.Icon(sign.image, says, modifier.size(across), tint)
+    androidx.compose.material3.Icon(sign.image, says, modifier.size(across).melts(sign to tint), tint)
 }
 
 /**
@@ -187,7 +190,7 @@ fun SignButton(
 ) {
     Box(
         modifier.size(room).clip(RoundedCornerShape(11.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.4f),
+            .ready(enabled, 0.4f),
         contentAlignment = Alignment.Center,
     ) { Icon(sign, title, tint = tint, across = across) }
 }
@@ -239,20 +242,23 @@ private fun Filled(
     onClick: () -> Unit,
 ) {
     val across = if (small) 16.dp else 19.dp
+    val works by animateFloatAsState(if (busy) 1f else 0f, turns(), label = "works")
     Box(
-        modifier.alpha(if (enabled || busy) 1f else 0.45f).clip(RoundedCornerShape(if (small) 9.dp else 12.dp)).background(ground)
+        modifier.ready(enabled || busy).clip(RoundedCornerShape(if (small) 9.dp else 12.dp)).background(ground)
             .clickable(enabled = enabled && !busy, role = Role.Button, onClick = onClick)
             .defaultMinSize(minHeight = if (small) 34.dp else 46.dp)
             .padding(horizontal = if (small) 14.dp else 18.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            Modifier.alpha(if (busy) 0f else 1f), Arrangement.spacedBy(if (small) 7.dp else 9.dp), Alignment.CenterVertically,
+            Modifier.graphicsLayer { alpha = 1 - works }.melts(title), Arrangement.spacedBy(if (small) 7.dp else 9.dp), Alignment.CenterVertically,
         ) {
             if (sign != null) Icon(sign, null, tint = words, across = across)
             Text(title, style = if (small) smallWords else words(), color = words, textAlign = TextAlign.Center)
         }
-        if (busy) CircularProgressIndicator(Modifier.size(across), words, strokeWidth = 2.dp)
+        if (busy || works > 0) {
+            CircularProgressIndicator(Modifier.size(across).graphicsLayer { alpha = works }, words, strokeWidth = 2.dp)
+        }
     }
 }
 
@@ -315,17 +321,14 @@ fun Slide(
 @Composable
 fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null, modifier: Modifier = Modifier) {
     val hue = Hues.of(name)
-    val round = modifier.size(size).clip(CircleShape)
-    if (picture != null) {
-        // Some are see-through in places.
-        Image(picture, null, round.background(hue.high), contentScale = ContentScale.Crop)
-        return
-    }
-    Box(round.background(remember(hue) { Brush.linearGradient(hue.face) }).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+    // Some are see-through in places.
+    val ground = if (picture != null) Modifier.background(hue.high) else Modifier.background(remember(hue) { Brush.linearGradient(hue.face) })
+    Box(modifier.size(size).clip(CircleShape).melts(picture to name).then(ground), Alignment.Center) {
+        if (picture != null) return@Box Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         // As large as the circle asks for, whatever size text has.
         val high = with(LocalDensity.current) { (size * 0.42f).toSp() }
         Text(
-            remember(name) { faceOf(name).initials }, color = hue.letters, maxLines = 1, softWrap = false,
+            remember(name) { faceOf(name).initials }, Modifier.clearAndSetSemantics {}, hue.letters, maxLines = 1, softWrap = false,
             style = TextStyle(fontFamily = Letters, fontSize = high, fontWeight = FontWeight.SemiBold),
         )
     }
@@ -334,7 +337,7 @@ fun Avatar(name: String, size: Dp, picture: ImageBitmap? = null, modifier: Modif
 /** With a ring in their colours around it. `size` is the whole. */
 @Composable
 fun Ringed(name: String, size: Dp, picture: ImageBitmap? = null, modifier: Modifier = Modifier, thick: Dp = 2.5.dp, gap: Dp = 2.dp) {
-    Box(modifier.size(size).border(thick, Hues.of(name).ring, CircleShape), contentAlignment = Alignment.Center) {
+    Box(modifier.size(size).melts(name).border(thick, Hues.of(name).ring, CircleShape), contentAlignment = Alignment.Center) {
         Avatar(name, size - (thick + gap) * 2, picture)
     }
 }
@@ -377,6 +380,7 @@ fun Field(
 ) {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
+    val lit by animateFloatAsState(if (focused) 1f else 0f, turns(), label = "lit")
     Column(Modifier.fillMaxWidth()) {
         BasicTextField(
             value, onValue,
@@ -398,26 +402,19 @@ fun Field(
             Row(
                 // Words that glide into it come from a bit over it.
                 (if (around == null) Modifier.clip(fieldShape) else Modifier).drawBehind {
-                    val shown = around?.shown?.coerceIn(0f, 1f) ?: 1f
-                    val (round, line) = ROUND.dp.toPx() to 1.5.dp.toPx()
-                    drawRoundRect(ground, cornerRadius = CornerRadius(round), alpha = shown)
-                    if (!focused) return@drawBehind
-                    val inside = Size(size.width - line, size.height - line)
-                    drawRoundRect(edge, Offset(line / 2, line / 2), inside, CornerRadius(round - line / 2), Stroke(line), shown)
-                }.heightIn(min = 46.dp),
+                    drawRoundRect(ground, cornerRadius = CornerRadius(ROUND.dp.toPx()), alpha = around?.shown?.coerceIn(0f, 1f) ?: 1f)
+                }.edged(edge, ROUND.dp) { lit * (around?.shown?.coerceIn(0f, 1f) ?: 1f) }.heightIn(min = 46.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 before?.invoke()
                 Box(
                     Modifier.weight(1f).then(if (lines > 1) Modifier.eased() else Modifier)
                         .padding(start = if (before == null) 14.dp else 0.dp, end = if (after == null) 14.dp else 4.dp)
-                        .padding(vertical = 10.dp).then(around?.inTheBox() ?: Modifier),
+                        .padding(vertical = 10.dp).melts(seen).then(around?.inTheBox() ?: Modifier),
                     contentAlignment = if (style.textAlign == TextAlign.Center) Alignment.Center else Alignment.CenterStart,
                 ) {
-                    if (value.text.isEmpty()) {
-                        Text(prompt, Modifier.clearAndSetSemantics {}, Shade.dim, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    words()
+                    Prompt(prompt, value.text.isEmpty(), style)
+                    key(seen) { words() }
                 }
                 after?.invoke()
             }
@@ -429,6 +426,30 @@ fun Field(
 }
 
 private val fieldShape = RoundedCornerShape(ROUND.dp)
+
+/** What a box to write in says while it's [empty]. It's gone with the first letter, and not as quickly there again. */
+@Composable
+internal fun Prompt(text: String, empty: Boolean, style: TextStyle, modifier: Modifier = Modifier) {
+    val again = remember { booleanArrayOf(false) }
+    if (empty) {
+        val there = remember { Animatable(if (again[0]) 0f else 1f) }
+        LaunchedEffect(Unit) { there.animateTo(1f, turns()) }
+        Text(
+            text, modifier.clearAndSetSemantics {}.graphicsLayer { alpha = there.value }, Shade.dim,
+            style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    } else {
+        again[0] = true
+    }
+}
+
+/** A line along the edge of something with that [round] corners: as much of it, of 1, as [lit] says for each picture. */
+internal fun Modifier.edged(colour: Color, round: Dp, lit: () -> Float): Modifier = drawBehind {
+    val (strong, line) = lit() to 1.5.dp.toPx()
+    if (strong == 0f) return@drawBehind
+    val inside = Size(size.width - line, size.height - line)
+    drawRoundRect(colour, Offset(line / 2, line / 2), inside, CornerRadius(round.toPx() - line / 2), Stroke(line), strong)
+}
 
 /** Where a page is there to write something: the keyboard comes along with it. */
 @Composable
@@ -488,10 +509,12 @@ fun SearchField(
         options = KeyboardOptions(autoCorrectEnabled = false, imeAction = if (onGo != null) ImeAction.Go else ImeAction.Search),
         actions = KeyboardActions(onSearch = { focus.clearFocus() }, onGo = { onGo?.invoke() }),
         before = { Icon(Sign.Search, null, Modifier.padding(start = 12.dp, end = 10.dp), Shade.dim, 19.dp) },
-        after = when {
-            busy -> ({ CircularProgressIndicator(Modifier.padding(end = 12.dp).size(18.dp), strokeWidth = 2.dp) })
-            text.isEmpty() -> null
-            else -> ({ SignButton("Clear", Sign.X, across = 18.dp, room = 40.dp, tint = Shade.dim) { onText("") } })
+        after = {
+            // Its room is there all the time.
+            Box(Modifier.size(40.dp), Alignment.Center) {
+                Fades(busy) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
+                Fades(!busy && text.isNotEmpty()) { SignButton("Clear", Sign.X, across = 18.dp, room = 40.dp, tint = Shade.dim) { onText("") } }
+            }
         },
     )
     // Back clears the search before it leaves.
@@ -513,8 +536,8 @@ fun Nothing(
         modifier.fillMaxWidth().padding(28.dp), Arrangement.spacedBy(6.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {
         if (sign != null) Icon(sign, null, Modifier.padding(bottom = 6.dp), Shade.faint, 34.dp)
-        Text(title, Modifier.widthIn(max = 420.dp), textAlign = TextAlign.Center, style = title(19.0))
-        if (text != null) Text(text, Modifier.widthIn(max = 420.dp), Shade.dim, textAlign = TextAlign.Center, style = look(15.0))
+        Text(title, Modifier.melts(title).widthIn(max = 420.dp), textAlign = TextAlign.Center, style = title(19.0))
+        if (text != null) Text(text, Modifier.melts(text).widthIn(max = 420.dp), Shade.dim, textAlign = TextAlign.Center, style = look(15.0))
         if (actions != null) {
             Spacer(Modifier.height(6.dp))
             actions()

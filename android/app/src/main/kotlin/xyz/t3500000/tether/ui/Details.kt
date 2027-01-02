@@ -64,6 +64,8 @@ import xyz.t3500000.tether.core.SharedKind
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.Ask
 import xyz.t3500000.tether.look.Bunch
+import xyz.t3500000.tether.look.Eases
+import xyz.t3500000.tether.look.Fades
 import xyz.t3500000.tether.look.Field
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
@@ -82,9 +84,11 @@ import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.SheetHead
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.among
+import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.focusedAtOnce
 import xyz.t3500000.tether.look.heading
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.origin
 import xyz.t3500000.tether.look.row
 import xyz.t3500000.tether.look.title
@@ -166,17 +170,17 @@ fun DetailsPage(
     Page(
         "Details",
         onBack,
-        actions = { if (busy && asking == null) CircularProgressIndicator(Modifier.padding(end = 10.dp).size(20.dp), strokeWidth = 2.dp) },
+        actions = { Fades(busy && asking == null) { CircularProgressIndicator(Modifier.padding(end = 10.dp).size(20.dp), strokeWidth = 2.dp) } },
         titled = false,
     ) { padding ->
         LongRows(padding) {
             among("who") {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Eases(Modifier.fillMaxWidth(), middle = true) {
                     val change = if (group && active) Modifier.clip(CircleShape).clickable(enabled = !busy) { choosePicture() } else Modifier
                     // There's a row for that too.
                     Box(Modifier.clearAndSetSemantics {}.then(change)) { Ringed(conversation.title, 104.dp, picture, thick = 3.5.dp, gap = 3.dp) }
                     Text(
-                        conversation.title, Modifier.padding(top = 14.dp).semantics { heading() },
+                        conversation.title, Modifier.eased().melts(conversation.title).padding(top = 14.dp).semantics { heading() },
                         textAlign = TextAlign.Center, style = title(22.0).written,
                     )
                     val under = when {
@@ -186,7 +190,7 @@ fun DetailsPage(
                         person?.verified == true -> "Safety number verified"
                         else -> null
                     }
-                    under?.let { Text(it, Modifier.padding(top = 2.dp), Shade.dim, textAlign = TextAlign.Center, style = look(15.0)) }
+                    under?.let { Text(it, Modifier.melts(it).padding(top = 2.dp), Shade.dim, textAlign = TextAlign.Center, style = look(15.0)) }
                     if (asking == null) error?.let {
                         Text(it, Modifier.padding(top = 10.dp), Shade.bad, textAlign = TextAlign.Center, style = look(14.0))
                     }
@@ -196,8 +200,9 @@ fun DetailsPage(
                         if (active) {
                             Quick("Call", Sign.Phone, Hues.of(conversation.title)) { onCall(false) }
                             Quick("Video", Sign.Video) { onCall(true) }
-                            if (conversation.muted) Quick("Unmute", Sign.Bell) { act { client.setMuted(conversation.id, false, null) } }
-                            else Quick("Mute", Sign.BellOff) { muting = true }
+                            Quick(if (conversation.muted) "Unmute" else "Mute", if (conversation.muted) Sign.Bell else Sign.BellOff) {
+                                if (conversation.muted) act { client.setMuted(conversation.id, false, null) } else muting = true
+                            }
                         }
                         Quick("Search", Sign.Search, onClick = onSearch)
                     }
@@ -217,10 +222,10 @@ fun DetailsPage(
             }
             if (group) {
                 heading("People")
-                item(key = "you") { PersonRow("You", rememberPicture(tether, me?.userId), avatarName = me?.username.orEmpty()) }
+                item(key = "you") { PersonRow("You", rememberPicture(tether, me?.userId), Modifier.among(this), me?.username.orEmpty()) }
                 items(conversation.members, key = { it.userId }) { one ->
                     PersonRow(
-                        one.username, rememberPicture(tether, one.userId), Modifier.animateItem(),
+                        one.username, rememberPicture(tether, one.userId), Modifier.among(this),
                         detail = if (one.blocked) "Blocked" else if (one.verified) "Safety number verified" else null,
                         onClick = { if (!busy) member = one },
                         end = { Icon(Sign.Ellipsis, null, Modifier.padding(end = 6.dp), Shade.faint, 18.dp) },
@@ -285,7 +290,7 @@ fun DetailsPage(
             fun rename() { if (other && !busy) act { client.renameGroup(conversation.id, name.trim()) } }
             Ask("Rename Group", "Rename", other, cancel, ::rename, busy = busy) {
                 Field(
-                    name, { name = it }, "Group name", Modifier.focusedAtOnce(), !busy, problem = error,
+                    name, { if (!busy) name = it }, "Group name", Modifier.focusedAtOnce(), problem = error,
                     options = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
                     actions = KeyboardActions(onDone = { rename() }),
                 )
@@ -320,7 +325,8 @@ fun DetailsPage(
 private fun RowScope.Quick(name: String, sign: Sign, hue: Hue? = null, onClick: () -> Unit) {
     val shape = RoundedCornerShape(13.dp)
     Column(
-        Modifier.weight(1f, fill = false).widthIn(max = 99.dp).fillMaxWidth().clip(shape).clickable(role = Role.Button, onClick = onClick),
+        Modifier.weight(1f, fill = false).widthIn(max = 99.dp).fillMaxWidth().clip(shape).clickable(role = Role.Button, onClick = onClick)
+            .melts(name),
         Arrangement.spacedBy(6.dp),
         Alignment.CenterHorizontally,
     ) {
@@ -334,7 +340,7 @@ private fun RowScope.Quick(name: String, sign: Sign, hue: Hue? = null, onClick: 
 /** The way to everything that was sent, and the newest of it. */
 @Composable
 private fun AllShared(client: TetherClient, photos: List<Message>, onAll: () -> Unit, onOne: (Sight) -> Unit) {
-    Column(Modifier.clickable(role = Role.Button, onClick = onAll).row()) {
+    Eases(Modifier.clickable(role = Role.Button, onClick = onAll).row()) {
         Row(Modifier.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
             RowWords("Photos, Files and Links", Sign.Images)
             Icon(Sign.ChevronRight, null, Modifier.padding(start = 10.dp), Shade.faint, 18.dp)

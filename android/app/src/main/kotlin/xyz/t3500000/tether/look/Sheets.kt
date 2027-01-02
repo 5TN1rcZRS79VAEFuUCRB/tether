@@ -89,7 +89,12 @@ fun SheetHead(name: String, picture: ImageBitmap?) {
 
 /** A window in the middle of the screen, over everything else but a call: it's there again after that. */
 @Composable
-fun Panel(title: String, onDone: () -> Unit, buttons: @Composable RowScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun Panel(
+    title: String,
+    onDone: () -> Unit,
+    buttons: @Composable RowScope.() -> Unit,
+    content: @Composable () -> Unit,
+) {
     if (LocalCovered.current) return
     Dialog(onDone) {
         CompositionLocalProvider(
@@ -103,7 +108,7 @@ fun Panel(title: String, onDone: () -> Unit, buttons: @Composable RowScope.() ->
                 Arrangement.spacedBy(12.dp),
             ) {
                 Text(title, Modifier.semantics { heading() }, style = title(19.0))
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp), content = content)
+                Eases(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), apart = 10.dp, content = content)
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(10.dp), content = buttons)
             }
         }
@@ -124,7 +129,7 @@ fun Ask(
     danger: Boolean = false,
     busy: Boolean = false,
     cancel: String = "Cancel",
-    content: @Composable ColumnScope.() -> Unit = {},
+    content: @Composable () -> Unit = {},
 ) = Panel(
     title, onCancel,
     buttons = {

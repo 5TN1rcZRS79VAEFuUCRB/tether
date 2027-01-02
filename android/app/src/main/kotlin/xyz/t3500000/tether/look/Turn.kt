@@ -21,9 +21,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -31,6 +35,7 @@ import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
@@ -61,16 +66,18 @@ internal class Glide(
         speed = (speed - quick * pulled * time) * left
     }
 
-    /** For each picture until it's there, once what set it in motion has been laid out: how far it still is. */
-    suspend fun home(quick: Float, each: (Float) -> Unit) = eachPicture { passed ->
+    /** So many seconds later, or there if that's all but so, in pixels. Is it still on its way? */
+    fun nears(quick: Float, passed: Float): Boolean {
         step(quick, passed)
         if (abs(away) < 0.5f && abs(speed) < 15) {
             away = 0f
             speed = 0f
         }
-        each(away)
-        away != 0f || speed != 0f
+        return away != 0f || speed != 0f
     }
+
+    /** For each picture until it's there, once what set it in motion has been laid out: how far it still is. */
+    suspend fun home(quick: Float, each: (Float) -> Unit) = eachPicture { passed -> nears(quick, passed).also { each(away) } }
 
     companion object {
         const val LATE = 0.025f
@@ -298,7 +305,7 @@ internal fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable
             }
             Box(Modifier.layoutId(Unit).background(Color.Black))
         },
-        Modifier.fillMaxSize().clipToBounds(),
+        Modifier.fillMaxSize().clip(OpenAbove),
     ) { all, room ->
         val whole = Constraints.fixed(room.maxWidth, room.maxHeight)
         val way = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
@@ -327,6 +334,12 @@ internal fun Pages(pages: List<String>, onBack: () -> Unit, content: @Composable
         (were - open.toSet()).forEach(places::removeState)
         were = open
     }
+}
+
+/** Nothing of it is seen beside it or below it. Above it a page may colour what a call's bar gives free. */
+private val OpenAbove = object : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density) =
+        Outline.Rectangle(Rect(0f, -size.height, size.width, size.height))
 }
 
 /** Leaving, or under another one: a finger doesn't reach it, nor does it get read out. */

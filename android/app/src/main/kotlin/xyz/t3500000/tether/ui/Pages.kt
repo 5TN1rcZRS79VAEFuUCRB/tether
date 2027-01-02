@@ -3,6 +3,7 @@ package xyz.t3500000.tether.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -51,6 +52,7 @@ import xyz.t3500000.tether.core.Person
 import xyz.t3500000.tether.core.TetherClient
 import xyz.t3500000.tether.look.Above
 import xyz.t3500000.tether.look.Bunch
+import xyz.t3500000.tether.look.Eases
 import xyz.t3500000.tether.look.Field
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
@@ -68,8 +70,10 @@ import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.TickRow
 import xyz.t3500000.tether.look.among
+import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.heading
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 
 /** For what sits at the bottom of a page: over the keyboard and the system's buttons, and beside the camera. */
 @Composable
@@ -113,9 +117,9 @@ fun NewChatPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onGrou
                     // Whoever it's surely about: the only one found, or that username.
                     onGo = { (found.singleOrNull()?.username ?: searchedUsername(search))?.let(::start) },
                 ) { search = it; error = null }
-                error?.let { Note(it, Modifier.padding(top = 7.dp), Shade.bad) }
+                Eases { error?.let { Note(it, Modifier.padding(top = 7.dp), Shade.bad) } }
             }
-            LongRows(padding) {
+            LongRows(padding, by = listOf(known == null, wanted.isEmpty(), username, found.map { it.userId })) {
                 if (wanted.isEmpty()) among("ways") {
                     Bunch {
                         RowButton("New Group", Sign.UsersRound, onClick = onGroup)
@@ -159,6 +163,13 @@ private class Picked {
         search = ""
     }
 
+    /** Those who were added, and those of the ones you [known], by what's typed. */
+    fun found(known: List<Person>?): Pair<List<String>, List<Person>> {
+        val wanted = tidy(search)
+        return others.filter { it.contains(wanted) } to
+            known.orEmpty().filter { it.username.contains(wanted) }.sortedBy { !it.username.startsWith(wanted) }
+    }
+
     /** What's typed, if it could be someone who isn't in the list. */
     fun stranger(known: List<Person>): String? =
         searchedUsername(search)?.takeIf { name -> name !in others && known.none { it.username == name } }
@@ -180,27 +191,27 @@ private fun PickedSearch(picked: Picked, known: List<Person>?, focus: FocusReque
 
 /** Everyone you know, and whoever was added by username. */
 private fun LazyListScope.people(tether: Tether, known: List<Person>?, picked: Picked, enabled: Boolean) {
-    val wanted = tidy(picked.search)
-    val others = picked.others.filter { it.contains(wanted) }
-    val found = known.orEmpty().filter { it.username.contains(wanted) }.sortedBy { !it.username.startsWith(wanted) }
+    val (others, found) = picked.found(known)
     val stranger = picked.stranger(known.orEmpty())
     if (stranger != null || others.isNotEmpty() || found.isNotEmpty()) heading("People")
     if (stranger != null) item(key = "stranger") {
         PersonRow(
-            "Add @$stranger", null, avatarName = stranger, onClick = { picked.add(stranger) },
+            "Add @$stranger", null, Modifier.among(this), avatarName = stranger, onClick = { picked.add(stranger) },
             end = { Icon(Sign.Plus, null, Modifier.padding(end = 6.dp), Hues.of(stranger).line, 22.dp) },
         )
     }
-    items(others, key = { "other $it" }) { name -> TickRow(name, null, name in picked.names, enabled) { picked.toggle(name) } }
+    items(others, key = { "other $it" }) { name ->
+        TickRow(name, null, name in picked.names, Modifier.among(this), enabled) { picked.toggle(name) }
+    }
     items(found, key = { it.userId }) { person ->
-        TickRow(person.username, rememberPicture(tether, person.userId), person.username in picked.names, enabled) {
+        TickRow(person.username, rememberPicture(tether, person.userId), person.username in picked.names, Modifier.among(this), enabled) {
             picked.toggle(person.username)
             // Found, so on to the next.
             picked.search = ""
         }
     }
     if (known?.isEmpty() == true && stranger == null && others.isEmpty()) {
-        item(key = "nobody") { Nothing("Nobody Here Yet", Sign.UserRound, "Add people by typing their usernames.") }
+        item(key = "nobody") { Nothing("Nobody Here Yet", Sign.UserRound, "Add people by typing their usernames.", Modifier.among(this)) }
     }
 }
 
@@ -209,7 +220,7 @@ private fun LazyListScope.people(tether: Tether, known: List<Person>?, picked: P
 internal fun Ticked(names: List<String>) {
     if (names.size > 1) {
         Text(
-            names.joinToString(", "), Modifier.padding(horizontal = 2.dp), Shade.dim,
+            names.joinToString(", "), Modifier.eased().melts(names).padding(horizontal = 2.dp), Shade.dim,
             style = look(13.5), maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
     }
@@ -247,7 +258,7 @@ fun NewGroupPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onOpe
         LongRows(padding) {
             among("name") {
                 Field(
-                    name, { name = it }, "Group name", enabled = !busy,
+                    name, { if (!busy) name = it }, "Group name",
                     options = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
                 )
                 Spacer(Modifier.height(10.dp))
@@ -291,7 +302,7 @@ fun AddPeoplePage(tether: Tether, client: TetherClient, conversationId: String, 
     ) { padding ->
         Column(Modifier.fillMaxSize()) {
             Above(padding) { PickedSearch(picked, known, focus) }
-            LongRows(padding) { people(tether, known, picked, !busy) }
+            LongRows(padding, by = picked.found(known)) { people(tether, known, picked, !busy) }
         }
     }
 }
@@ -322,17 +333,19 @@ fun BlockedPage(tether: Tether, client: TetherClient, onBack: () -> Unit) {
         }
     }
     Page("Blocked People", onBack) { padding ->
-        if (blocked.isEmpty()) {
-            Middle(padding) { Nothing("Nobody's Blocked", Sign.Ban, "People you block can't message or call you, and they aren't told.") }
-        } else LongRows(padding) {
-            items(blocked, key = { it.userId }) { person ->
-                PersonRow(
-                    person.username, rememberPicture(tether, person.userId), Modifier.animateItem(),
-                    end = { QuietButton("Unblock", small = true, enabled = busy == null, busy = busy == person.userId) { unblock(person) } },
-                )
-            }
-            among("about") {
-                Note(error ?: "They can't message or call you, and they aren't told.", colour = if (error == null) Shade.dim else Shade.bad)
+        Box(Modifier.fillMaxSize().melts(blocked.isEmpty())) {
+            if (blocked.isEmpty()) Middle(padding) {
+                Nothing("Nobody's Blocked", Sign.Ban, "People you block can't message or call you, and they aren't told.")
+            } else LongRows(padding) {
+                items(blocked, key = { it.userId }) { person ->
+                    PersonRow(
+                        person.username, rememberPicture(tether, person.userId), Modifier.among(this),
+                        end = { QuietButton("Unblock", small = true, enabled = busy == null, busy = busy == person.userId) { unblock(person) } },
+                    )
+                }
+                among("about") {
+                    Note(error ?: "They can't message or call you, and they aren't told.", colour = if (error == null) Shade.dim else Shade.bad)
+                }
             }
         }
     }
@@ -348,12 +361,15 @@ fun SharePage(tether: Tether, client: TetherClient, onBack: () -> Unit, onOpen: 
             .filter { it.state == ConversationState.ACTIVE }
     }
     Page("Send to…", onBack) { padding ->
-        val all = chats ?: return@Page
-        if (all.isEmpty()) return@Page Middle(padding) { Nothing("No Chats Yet", Sign.MessagesSquare, "Once you've started one, you can send it there.") }
-        Column(Modifier.fillMaxSize()) {
+        val all = chats
+        Column(Modifier.fillMaxSize().melts(all?.isEmpty())) {
+            if (all == null) return@Column
+            if (all.isEmpty()) return@Column Middle(padding) {
+                Nothing("No Chats Yet", Sign.MessagesSquare, "Once you've started one, you can send it there.")
+            }
             Above(padding) { SearchField(search, "Search") { search = it } }
             val found = matching(all, search)
-            LongRows(padding) {
+            LongRows(padding, by = found.map { it.id }) {
                 items(found, key = { it.id }) { chat ->
                     PersonRow(chat.title, rememberPicture(tether, pictureId(chat)), onClick = { onOpen(chat.id) })
                 }

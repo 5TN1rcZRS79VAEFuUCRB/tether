@@ -6,7 +6,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -17,9 +16,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -92,9 +91,11 @@ import xyz.t3500000.tether.look.Rows
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.fits
 import xyz.t3500000.tether.look.focusedAtOnce
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 
 /** What a username may be. */
 const val USERNAMES = "3 to 32 letters, numbers, dots or underscores, starting with a letter."
@@ -136,7 +137,7 @@ internal fun Onboarding(tether: Tether) {
 @Composable
 private fun Welcome(
     server: FoundServer?, onPage: (String) -> Unit,
-) = BoxWithConstraints(Modifier.fillMaxSize().background(Shade.side).safeDrawingPadding(), Alignment.TopCenter) {
+) = BoxWithConstraints(Modifier.fillMaxSize().background(Shade.side).windowInsetsPadding(edges()), Alignment.TopCenter) {
     Column(
         // It scrolls where a small screen leaves too little room.
         Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight).widthIn(max = 480.dp).fillMaxWidth()
@@ -362,12 +363,13 @@ private fun Restore(tether: Tether, server: String, onBack: () -> Unit) {
     ) { padding ->
         Rows(padding) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // The keyboard stays meanwhile, here too.
                 Field(
-                    username, { username = username(it); error = null }, "Username", enabled = !busy,
+                    username, { if (!busy) { username = username(it); error = null } }, "Username",
                     options = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 )
                 Field(
-                    key, { key = it.uppercase(); error = null }, "Recovery key", enabled = !busy, problem = error,
+                    key, { if (!busy) { key = it.uppercase(); error = null } }, "Recovery key", problem = error,
                     options = KeyboardOptions(KeyboardCapitalization.Characters, false, KeyboardType.Password, ImeAction.Go),
                     actions = KeyboardActions(onGo = { submit() }),
                     seen = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
@@ -414,7 +416,7 @@ private fun LinkThisPhone(tether: Tether, server: String, onBack: () -> Unit) {
             Text("On a device that's already signed in, choose Link a Device in Tether's settings and enter this code.", style = look(15.5))
             val code = pending?.code().takeIf { error == null }
             Column(
-                Modifier.fillMaxWidth().background(Shade.up, RoundedCornerShape(14.dp)).heightIn(min = 130.dp).padding(20.dp),
+                Modifier.fillMaxWidth().background(Shade.up, RoundedCornerShape(14.dp)).eased().melts(code ?: error).heightIn(min = 130.dp).padding(20.dp),
                 Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
                 Alignment.CenterHorizontally,
             ) {

@@ -115,6 +115,7 @@ import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.Hit
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Anew
 import xyz.t3500000.tether.look.Avatar
 import xyz.t3500000.tether.look.Bunch
 import xyz.t3500000.tether.look.Count
@@ -122,7 +123,6 @@ import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalPageNow
-import xyz.t3500000.tether.look.Looks
 import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.Mate
 import xyz.t3500000.tether.look.Nothing
@@ -135,8 +135,11 @@ import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.SheetHead
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.among
 import xyz.t3500000.tether.look.appendAbout
+import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.same
 import xyz.t3500000.tether.look.whileOpen
 import xyz.t3500000.tether.look.writtenInLine
@@ -164,7 +167,7 @@ fun Conversations(
     val call by tether.calls.activeOrJustLeft.collectAsStateWithLifecycle(remember { tether.calls.active.value })
     var search by rememberSaveable { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
-    // What's found is there at once, with every letter, and so are all the chats afterwards. They only move when something happens in them.
+    // All the chats are there at once when nothing's searched for any more. They only move when something happens in them.
     val looking = searching || search.isNotEmpty()
     var looked by remember { mutableStateOf(looking) }
     LaunchedEffect(looking) {
@@ -243,7 +246,7 @@ fun Conversations(
         NotificationsBanner()
         val all = chats
         val found = remember(all, search) { matching(all.orEmpty(), search) }
-        Box(Modifier.fillMaxWidth().weight(1f)) {
+        Box(Modifier.fillMaxWidth().weight(1f).melts(all?.isEmpty() == true && search.isEmpty())) {
             if (all == null) {
                 // Read in a moment.
             } else if (all.isEmpty() && search.isEmpty()) {
@@ -266,70 +269,76 @@ fun Conversations(
                     }
                     sought = words
                 }
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    state = list,
-                    contentPadding = (if (searching) safe.only(WindowInsetsSides.Bottom).exclude(WindowInsets(bottom = yours)) else WindowInsets(0))
-                        .add(WindowInsets(bottom = 10.dp)).asPaddingValues(),
-                ) {
-                    if (search.isEmpty()) item(key = "people") {
-                        val mates = mates(tether, all, typing)
-                        val waits = { page?.rests == false || list.isScrollInProgress }
-                        if (mates.isNotEmpty()) PeopleLine(mates, Modifier.padding(bottom = 6.dp), there = looked, waits, ::talk)
-                    }
-                    itemsIndexed(found, key = { _, conversation -> conversation.id }) { at, conversation ->
-                        val picture = rememberPicture(tether, pictureId(conversation))
-                        val left = conversation.state == ConversationState.LEFT
-                        val unread = conversation.news > 0u || conversation.markedUnread
-                        SwipedRow(
-                            Hues.of(conversation.title),
-                            // Accepting a request comes first.
-                            right = when {
-                                conversation.state != ConversationState.ACTIVE -> null
-                                unread -> Swipe("Read", Sign.MessageSquareCheck) { read(conversation) }
-                                else -> Swipe("Unread", Sign.MessageSquareDot) { unread(conversation) }
-                            },
-                            left = when {
-                                left -> Swipe("Delete", Sign.Trash2) { deleting = conversation }
-                                conversation.muted -> Swipe("Unmute", Sign.Bell) { mute(conversation) }
-                                else -> Swipe("Mute", Sign.BellOff) { mute(conversation) }
-                            },
-                            // The one that goes up goes over the others.
-                            Modifier.zIndex(-at.toFloat())
-                                .then(if (looking || looked || Looks.jumps) Modifier.animateItem(null, null, null) else Modifier.animateItem()),
-                        ) {
-                            ConversationRow(
-                                conversation, picture,
-                                typing = typing[conversation.id].orEmpty(),
-                                draft = drafts[conversation.id]?.text?.trim()
-                                    ?.takeIf { it.isNotEmpty() && conversation.id != selected },
-                                selected = conversation.id == selected,
-                                joined = conversation.id == call?.conversationId,
-                                onJoin = { onJoin(conversation.id, it) },
-                                onHold = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    holding = conversation
+                val username = searchedUsername(search)?.takeIf { name -> all.none { it.kind == ConversationKind.DM && it.title == name } }
+                val nothing = username == null && found.isEmpty() && hits.isEmpty() && sought == search
+                // What's found is a list of its own. All the chats are where they were left after that.
+                val by = if (search.isEmpty()) null else listOf(found.map { it.id }, username, nothing, hits.map { it.message.id })
+                Anew(by, Modifier.fillMaxSize()) {
+                    val below = if (searching) safe.only(WindowInsetsSides.Bottom).exclude(WindowInsets(bottom = yours)) else WindowInsets(0)
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        state = if (by == null) list else rememberLazyListState(),
+                        contentPadding = below.add(WindowInsets(bottom = 10.dp)).asPaddingValues(),
+                    ) {
+                        if (search.isEmpty()) item(key = "people") {
+                            val mates = mates(tether, all, typing)
+                            val waits = { page?.rests == false || list.isScrollInProgress }
+                            if (mates.isNotEmpty()) PeopleLine(mates, Modifier.padding(bottom = 6.dp), there = looked, waits, ::talk)
+                        }
+                        itemsIndexed(found, key = { _, conversation -> conversation.id }) { at, conversation ->
+                            val picture = rememberPicture(tether, pictureId(conversation))
+                            val left = conversation.state == ConversationState.LEFT
+                            val unread = conversation.news > 0u || conversation.markedUnread
+                            SwipedRow(
+                                Hues.of(conversation.title),
+                                // Accepting a request comes first.
+                                toRight = when {
+                                    conversation.state != ConversationState.ACTIVE -> null
+                                    unread -> Swipe("Read", Sign.MessageSquareCheck) { read(conversation) }
+                                    else -> Swipe("Unread", Sign.MessageSquareDot) { unread(conversation) }
                                 },
-                            ) { onOpen(conversation.id, null) }
+                                toLeft = when {
+                                    left -> Swipe("Delete", Sign.Trash2, opens = true) { deleting = conversation }
+                                    conversation.muted -> Swipe("Unmute", Sign.Bell) { mute(conversation) }
+                                    else -> Swipe("Mute", Sign.BellOff, opens = true) { mute(conversation) }
+                                },
+                                // The one that goes up goes over the others.
+                                Modifier.zIndex(-at.toFloat()).among(this),
+                            ) {
+                                ConversationRow(
+                                    conversation, picture,
+                                    typing = typing[conversation.id].orEmpty(),
+                                    draft = drafts[conversation.id]?.text?.trim()
+                                        ?.takeIf { it.isNotEmpty() && conversation.id != selected },
+                                    selected = conversation.id == selected,
+                                    joined = conversation.id == call?.conversationId,
+                                    onJoin = { onJoin(conversation.id, it) },
+                                    onHold = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        holding = conversation
+                                    },
+                                ) { onOpen(conversation.id, null) }
+                            }
                         }
-                    }
-                    val username = searchedUsername(search)
-                    if (username != null && all.none { it.kind == ConversationKind.DM && it.title == username }) {
-                        item(key = "start") { StartWith(client, username) { search = ""; onOpen(it, null) } }
-                    } else if (found.isEmpty() && hits.isEmpty() && sought == search) {
-                        item(key = "nothing") { Nothing("No Results for “${search.trim()}”", Sign.Search, "Check the spelling or try something else.") }
-                    }
-                    if (hits.isNotEmpty()) {
-                        item(key = "messages") {
-                            Text(
-                                "Messages",
-                                Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp).semantics { heading() },
-                                Shade.dim, style = look(13.0, FontWeight.SemiBold),
-                            )
+                        if (username != null) {
+                            item(key = "start") { StartWith(client, username) { search = ""; onOpen(it, null) } }
+                        } else if (nothing) {
+                            item(key = "nothing") {
+                                Nothing("No Results for “${search.trim()}”", Sign.Search, "Check the spelling or try something else.")
+                            }
                         }
-                        items(hits, key = { "message ${it.message.id}" }) { hit ->
-                            val chat = all.firstOrNull { it.id == hit.message.conversationId } ?: return@items
-                            HitRow(tether, hit, chat) { onOpen(chat.id, hit.message.id) }
+                        if (hits.isNotEmpty()) {
+                            item(key = "messages") {
+                                Text(
+                                    "Messages",
+                                    Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp).semantics { heading() },
+                                    Shade.dim, style = look(13.0, FontWeight.SemiBold),
+                                )
+                            }
+                            items(hits, key = { "message ${it.message.id}" }) { hit ->
+                                val chat = all.firstOrNull { it.id == hit.message.conversationId } ?: return@items
+                                HitRow(tether, hit, chat) { onOpen(chat.id, hit.message.id) }
+                            }
                         }
                     }
                 }
@@ -394,19 +403,23 @@ private fun mates(tether: Tether, chats: List<Conversation>, typing: Map<String,
     )
 }
 
-/** What dragging a chat sideways does. */
-private class Swipe(val name: String, val sign: Sign, val onDone: () -> Unit)
+/** What dragging a chat sideways does. If that [opens] something, it waits until the chat is back in its place. */
+private class Swipe(val name: String, val sign: Sign, val opens: Boolean = false, val onDone: () -> Unit)
 
 /**
  * A chat that can be dragged to either side: past a point, letting go does
  * what shows there. The menu, by holding it down, has all of it too.
  */
 @Composable
-private fun SwipedRow(hue: Hue, right: Swipe?, left: Swipe?, modifier: Modifier, content: @Composable () -> Unit) {
+private fun SwipedRow(hue: Hue, toRight: Swipe?, toLeft: Swipe?, modifier: Modifier, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val far = with(LocalDensity.current) { 84.dp.toPx() }
     val moved = remember { Animatable(0f) }
+    // Only while it's dragged, and which side it is.
+    val side by remember { derivedStateOf { moved.value.compareTo(0f) } }
+    // What's there then stays until the chat is back in its place: once that's muted, it isn't to say "Unmute" on its way.
+    val (right, left) = remember(if (side == 0) toRight?.name to toLeft?.name else null) { toRight to toLeft }
     var ready by remember { mutableStateOf(false) }
     val drag = rememberDraggableState { delta ->
         // Harder to pull the further it goes.
@@ -423,17 +436,18 @@ private fun SwipedRow(hue: Hue, right: Swipe?, left: Swipe?, modifier: Modifier,
             onDragStopped = {
                 val done = if (!ready) null else if (moved.value > 0) right else left
                 ready = false
-                scope.launch { moved.animateTo(0f) }
-                done?.onDone?.invoke()
+                scope.launch {
+                    moved.animateTo(0f)
+                    if (done?.opens == true) done.onDone()
+                }
+                if (done?.opens == false) done.onDone()
             },
         ),
     ) {
-        // Only while it's dragged, and which side it is.
-        val side by remember { derivedStateOf { moved.value.compareTo(0f) } }
         val shown = if (side > 0) right else if (side < 0) left else null
         if (shown != null) {
             Box(
-                Modifier.matchParentSize().background(if (ready) hue.high else Shade.up, rowShape),
+                Modifier.matchParentSize().melts(ready).background(if (ready) hue.high else Shade.up, rowShape),
                 contentAlignment = if (side > 0) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight,
             ) {
                 Column(Modifier.width(84.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
@@ -570,10 +584,8 @@ private fun StartWith(client: TetherClient, username: String, onStarted: (String
         Avatar(username, 46.dp)
         Column {
             Text("Message @$username", style = look(16.0, FontWeight.SemiBold))
-            Text(
-                error ?: if (busy) "Looking…" else "Start a new chat",
-                color = if (error != null) Shade.bad else Shade.dim, style = look(14.0),
-            )
+            val says = error ?: if (busy) "Looking…" else "Start a new chat"
+            Text(says, Modifier.eased().melts(says), if (error != null) Shade.bad else Shade.dim, style = look(14.0))
         }
     }
 }
@@ -614,7 +626,8 @@ private fun ConversationRow(
         else Text(briefTime(LocalContext.current, conversation.lastActivity), color = quiet, style = look(12.0), maxLines = 1)
     }
     Row(
-        Modifier.fillMaxWidth().clip(rowShape).background(if (lit) hue.middle else Color.Transparent)
+        Modifier.fillMaxWidth().clip(rowShape).melts(listOf(conversation, typing, draft, selected, joined))
+            .background(if (lit) hue.middle else Color.Transparent)
             .combinedClickable(onLongClickLabel = "open its menu", onLongClick = onHold, onClick = onClick)
             .heightIn(min = 66.dp).padding(horizontal = 10.dp, vertical = 6.dp),
         Arrangement.spacedBy(13.dp),
@@ -686,7 +699,8 @@ private fun CallTime(since: Long, colour: Color) {
     }
     val lasts = (now - since).coerceAtLeast(0)
     val says = minutesSoFar(lasts)?.let { "for $it" } ?: "just now"
-    Text(goingFor(lasts), Modifier.clearAndSetSemantics { text = AnnotatedString(says) }, colour, style = look(13.0), maxLines = 1)
+    val so = goingFor(lasts)
+    Text(so, Modifier.melts(so).clearAndSetSemantics { text = AnnotatedString(says) }, colour, style = look(13.0), maxLines = 1)
 }
 
 /** The second line of a chat in the list: what's going on in it, or what was said last. */

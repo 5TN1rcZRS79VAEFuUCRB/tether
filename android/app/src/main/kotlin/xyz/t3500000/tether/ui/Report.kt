@@ -82,7 +82,7 @@ fun ReportPage(
         Rows(padding) {
             Bunch("What's Wrong") { REASONS.forEach { Choice(it, it == reason) { reason = it } } }
             Field(
-                details, { details = it }, "Details (optional)", enabled = !busy, lines = 6,
+                details, { if (!busy) details = it }, "Details (optional)", lines = 6,
                 options = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             )
             Bunch(

@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,6 +85,7 @@ import xyz.t3500000.tether.look.Above
 import xyz.t3500000.tether.look.Ask
 import xyz.t3500000.tether.look.Bunch
 import xyz.t3500000.tether.look.Choice
+import xyz.t3500000.tether.look.Eases
 import xyz.t3500000.tether.look.Field
 import xyz.t3500000.tether.look.Heading
 import xyz.t3500000.tether.look.Icon
@@ -105,9 +107,12 @@ import xyz.t3500000.tether.look.RowWords
 import xyz.t3500000.tether.look.Rows
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
+import xyz.t3500000.tether.look.drawn
+import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.fits
 import xyz.t3500000.tether.look.focusedAtOnce
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.row
 import xyz.t3500000.tether.look.title
 
@@ -140,17 +145,19 @@ fun AccountPage(
         Column {
             Above(padding) { Tabs(tab) { tab = it } }
             // Each has its own place to be scrolled to.
-            when (tab) {
-                Tab.You -> Rows(padding) { AboutYou(tether, client, onEmojis, onBlocked, onCredits) }
-                Tab.Devices -> Rows(padding) {
-                    Bunch(note = "Your chats and calls are on each of them.") {
-                        for (device in devices) DeviceRow(client, device) { scope.launch { load() } }
-                        MainRow("Link a Device", Sign.Plus, onClick = onLink)
+            Box(Modifier.melts(tab)) {
+                when (tab) {
+                    Tab.You -> Rows(padding) { AboutYou(tether, client, onEmojis, onBlocked, onCredits) }
+                    Tab.Devices -> Rows(padding) {
+                        Bunch(note = "Your chats and calls are on each of them.") {
+                            for (device in devices) key(device.id) { DeviceRow(client, device) { scope.launch { load() } } }
+                            MainRow("Link a Device", Sign.Plus, onClick = onLink)
+                        }
+                        if (devices.isNotEmpty()) SignOut(tether, client, alone = devices.size == 1, onKey = { tab = Tab.You })
                     }
-                    if (devices.isNotEmpty()) SignOut(tether, client, alone = devices.size == 1, onKey = { tab = Tab.You })
+                    Tab.Look -> Rows(padding) { HowItLooks() }
+                    Tab.Notifications -> Rows(padding) { WhatItTells(tether, client) }
                 }
-                Tab.Look -> Rows(padding) { HowItLooks() }
-                Tab.Notifications -> Rows(padding) { WhatItTells(tether, client) }
             }
         }
     }
@@ -163,7 +170,7 @@ private fun Tabs(chosen: Tab, onChoose: (Tab) -> Unit) {
             val on = tab == chosen
             val words = if (on) Shade.ink else Shade.dim
             Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (on) Shade.higher else Color.Transparent)
+                Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).melts(on).background(if (on) Shade.higher else Color.Transparent)
                     .selectable(on, role = Role.Tab) { onChoose(tab) }.heightIn(min = 54.dp).padding(horizontal = 3.dp, vertical = 6.dp),
                 Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                 Alignment.CenterHorizontally,
@@ -243,7 +250,7 @@ private fun YourPicture(tether: Tether, client: TetherClient, me: Account) {
         }
     }
     fun choose() = pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+    Eases(Modifier.fillMaxWidth(), apart = 12.dp, middle = true) {
         Box(contentAlignment = Alignment.BottomEnd) {
             // The button beside it says what a tap does.
             Box(Modifier.clearAndSetSemantics {}.clip(CircleShape).clickable(enabled = !busy) { choose() }) {
@@ -251,7 +258,8 @@ private fun YourPicture(tether: Tether, client: TetherClient, me: Account) {
             }
             Box(
                 Modifier.offset(x = 6.dp, y = 4.dp).clip(CircleShape).background(LocalGround.current.under)
-                    .clickable(enabled = !busy, role = Role.Button) { choose() }.padding(3.dp).size(38.dp).background(mine.line, CircleShape),
+                    .clickable(enabled = !busy, role = Role.Button) { choose() }.padding(3.dp).size(38.dp).melts(busy)
+                    .background(mine.line, CircleShape),
                 Alignment.Center,
             ) {
                 if (busy) CircularProgressIndicator(Modifier.size(19.dp), mine.on, strokeWidth = 2.dp)
@@ -273,7 +281,7 @@ private fun YourPicture(tether: Tether, client: TetherClient, me: Account) {
             Modifier.widthIn(max = 420.dp), Shade.dim, textAlign = TextAlign.Center, style = look(13.5),
         )
         if (picture != null) QuietButton("Remove Picture", words = Shade.bad, small = true, enabled = !busy) { apply(null) }
-        error?.let { Text(it, color = Shade.bad, textAlign = TextAlign.Center, style = look(14.0)) }
+        error?.let { Text(it, Modifier.eased().melts(it), Shade.bad, textAlign = TextAlign.Center, style = look(14.0)) }
     }
 }
 
@@ -296,7 +304,7 @@ private fun RenameYou(tether: Tether, current: String, onDone: () -> Unit) {
     }
     Ask("Change Username", "Change", may && wanted != current, { if (!busy) onDone() }, ::change, busy = busy) {
         Field(
-            wanted, { wanted = it.trim().lowercase(); error = null }, "New username", Modifier.focusedAtOnce(), !busy,
+            wanted, { if (!busy) { wanted = it.trim().lowercase(); error = null } }, "New username", Modifier.focusedAtOnce(),
             problem = error, note = USERNAMES.takeIf { !may && wanted.length >= 3 },
             options = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
             actions = KeyboardActions(onDone = { change() }),
@@ -320,14 +328,15 @@ private fun DeleteAccount(tether: Tether, username: String, onDone: () -> Unit) 
             busy = false
         }
     }
-    Ask("Delete your account?", "Delete", typed.trim().lowercase() == username, { if (!busy) onDone() }, ::delete, danger = true, busy = busy) {
+    val may = typed.trim().lowercase() == username
+    Ask("Delete your account?", "Delete", may, { if (!busy) onDone() }, ::delete, danger = true, busy = busy) {
         Text(
             "This can't be undone. Your account, its backup and the files you sent are deleted from the server, all your devices are " +
                 "signed out, and everything in Tether on this phone is erased. People keep the messages you already sent them.",
         )
         Text("Type $username to go on.", color = Shade.ink)
         Field(
-            typed, { typed = it; error = null }, "Your username", enabled = !busy, problem = error,
+            typed, { if (!busy) { typed = it; error = null } }, "Your username", problem = error,
             options = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
         )
     }
@@ -358,6 +367,8 @@ private fun RecoveryKey(tether: Tether, client: TetherClient) {
     }
     fun make() = run("Couldn't set up a recovery key") {
         key = client.setUpRecovery()
+        // Nothing moves while the window for it is made.
+        drawn()
         on = true
     }
     Bunch(
@@ -532,8 +543,9 @@ fun LinkDevicePage(tether: Tether, client: TetherClient, onBack: () -> Unit) {
         Rows(padding) {
             Text(remember { client.howToLink(tether.serverUrl) }, style = look(15.0))
             Field(
-                code, { typed -> code = typed.filter { it in '0'..'9' }.take(12); error = null }, "1234-5678-9012", Modifier.focusedAtOnce(), !busy,
-                says = "Link code", problem = error, style = look(20.0).copy(fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center),
+                code, { typed -> if (!busy) { code = typed.filter { it in '0'..'9' }.take(12); error = null } }, "1234-5678-9012",
+                Modifier.focusedAtOnce(), says = "Link code", problem = error,
+                style = look(20.0).copy(fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center),
                 options = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
                 actions = KeyboardActions(onGo = { link() }), seen = InFours,
             )

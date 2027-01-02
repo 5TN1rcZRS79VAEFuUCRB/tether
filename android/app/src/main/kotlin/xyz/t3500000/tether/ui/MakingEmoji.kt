@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -90,8 +91,10 @@ import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sheet
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Tiles
+import xyz.t3500000.tether.look.among
 import xyz.t3500000.tether.look.focusedAtOnce
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.of
 import xyz.t3500000.tether.look.title
 import xyz.t3500000.tether.within
@@ -215,7 +218,8 @@ internal fun MakingEmoji(tether: Tether, client: TetherClient, about: Making, on
         val problem = wrong ?: says.says.takeIf { says.bad }
         Field(
             name,
-            { now ->
+            change@{ now ->
+                if (busy) return@change
                 val fine = emojiName(now.text)
                 if (fine != called) wrong = null
                 // A capital letter or a blank is only shown as what becomes of it. If it were changed
@@ -224,7 +228,7 @@ internal fun MakingEmoji(tether: Tether, client: TetherClient, about: Making, on
                 else TextFieldValue(fine, TextRange(emojiName(now.text.take(now.selection.start)).length))
             },
             // Somebody else's is only here for another name.
-            prompt = "", Modifier.focusRequester(focus).then(if (about is Making.Theirs) Modifier.focusedAtOnce() else Modifier), !busy,
+            prompt = "", Modifier.focusRequester(focus).then(if (about is Making.Theirs) Modifier.focusedAtOnce() else Modifier),
             says = "Name", problem = problem, note = says.says, style = look(17.0),
             options = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
             actions = KeyboardActions(onDone = { finish() }), seen = BetweenColons,
@@ -262,7 +266,7 @@ private fun Tile(look: EmojiLook?, onChoose: (() -> Unit)?, enabled: Boolean) {
         // The button on it says what a tap does.
         Box(
             Modifier.padding(end = HANGS.dp, bottom = if (onChoose == null) 0.dp else HANGS.dp).clearAndSetSemantics {}.size(118.dp)
-                .clip(RoundedCornerShape(18.dp)).background(ground.row).then(chooses),
+                .clip(RoundedCornerShape(18.dp)).background(ground.row).then(chooses).melts(look),
             Alignment.Center,
         ) {
             if (look != null) MadeEmoji(look, Modifier.size(92.dp)) else Icon(Sign.Image, null, tint = Shade.faint, across = 40.dp)
@@ -280,7 +284,9 @@ private fun Preview(tether: Tether, look: EmojiLook?, modifier: Modifier = Modif
     val me = tether.me.collectAsStateWithLifecycle().value ?: return
     val (mine, ground) = LocalMine.current to LocalGround.current
     val emoji = @Composable { side: Int ->
-        if (look != null) MadeEmoji(look, Modifier.size(side.dp)) else Box(Modifier.size(side.dp).background(ground.row, RoundedCornerShape(5.dp)))
+        Box(Modifier.size(side.dp).melts(look)) {
+            if (look != null) MadeEmoji(look, Modifier.fillMaxSize()) else Box(Modifier.fillMaxSize().background(ground.row, RoundedCornerShape(5.dp)))
+        }
     }
     Row(modifier.clearAndSetSemantics {}, Arrangement.spacedBy(10.dp)) {
         Avatar(me.username, 36.dp, rememberPicture(tether, me.userId), Modifier.padding(top = 2.dp))
@@ -385,7 +391,8 @@ fun EmojisPage(tether: Tether, client: TetherClient, onBack: () -> Unit) {
                 }
             }
             items(own, key = { it.id }) { one ->
-                One(Modifier.animateItem().background(LocalGround.current.row, tileShape), one.name, spoken(one.name), Shade.dim, { making = Making.Yours(one) }) {
+                val tile = Modifier.among(this).background(LocalGround.current.row, tileShape)
+                One(tile, one.name, spoken(one.name), Shade.dim, { making = Making.Yours(one) }) {
                     MadeEmoji(rememberLook(one.id), Modifier.size(55.dp))
                 }
             }
@@ -393,7 +400,7 @@ fun EmojisPage(tether: Tether, client: TetherClient, onBack: () -> Unit) {
                 Note(
                     if (own.isEmpty()) "Pick a picture or a GIF and give it a name. Then you can use it in any chat, and as a reaction."
                     else "Tap one to change its name or delete it. They're on all your devices, end-to-end encrypted.",
-                    Modifier.padding(vertical = 6.dp),
+                    Modifier.among(this).melts(own.isEmpty()).padding(vertical = 6.dp),
                 )
             }
         }
@@ -413,5 +420,5 @@ private fun One(
     Alignment.CenterHorizontally,
 ) {
     Box(Modifier.size(55.dp), Alignment.Center) { picture() }
-    Text(name, color = colour, style = tileWords, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(name, Modifier.melts(name), colour, style = tileWords, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }

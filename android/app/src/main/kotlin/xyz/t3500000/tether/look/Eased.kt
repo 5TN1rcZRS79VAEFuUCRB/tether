@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Measurable
@@ -77,6 +78,16 @@ internal class Height {
         high = height.toFloat()
         speed = 0f
     }
+
+    /** So many seconds later: is it still on its way? */
+    fun nears(quick: Float, passed: Float): Boolean {
+        val there = goal ?: return false
+        val glide = Glide(high - there, speed)
+        return glide.nears(quick, passed).also {
+            high = there + glide.away
+            speed = glide.speed
+        }
+    }
 }
 
 /** How quickly heights and the places in a list change. */
@@ -126,24 +137,28 @@ private data class EasedHeight(val by: Any?, val waits: () -> Boolean, val quick
          * What's drawn here is as large as what's in it, not as this is now.
          */
         override fun ContentDrawScope.draw() {
-            if (height.moves) clipRect(bottom = height.high) { this@draw.drawContent() } else drawContent()
+            if (height.moves) cutUnder(height.high) { this@draw.drawContent() } else drawContent()
         }
 
         private fun go() {
             going?.cancel()
             val pull = quick()
             going = coroutineScope.launch {
-                val goal = height.goal ?: return@launch
-                val glide = Glide(height.high - goal, height.speed)
-                glide.home(pull) { away ->
-                    height.high = goal + away
-                    height.speed = glide.speed
-                    invalidateMeasurement()
-                    invalidateDraw()
+                eachPicture { passed ->
+                    height.nears(pull, passed).also {
+                        invalidateMeasurement()
+                        invalidateDraw()
+                    }
                 }
             }
         }
     }
+}
+
+/** There's nothing to be seen of it under that. At the other sides letters and shadows can lean out as ever. */
+internal inline fun DrawScope.cutUnder(bottom: Float, draw: DrawScope.() -> Unit) {
+    val far = 100_000f
+    clipRect(-far, -far, far, bottom, block = draw)
 }
 
 /** While [still] says so, what's in it doesn't scroll itself into view: somebody else takes care of that. */
