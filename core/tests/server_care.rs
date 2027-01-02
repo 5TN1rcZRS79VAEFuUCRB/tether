@@ -515,6 +515,18 @@ async fn a_removed_device_doesnt_come_back_through_a_link() {
     assert_eq!(count(&server, "devices WHERE removed = 0"), 1);
 }
 
+/// A phone's token goes into the address of Apple's that it's woken at, so
+/// it's looked at. A ticket for another server isn't, as it's only sent there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_cant_be_passed_off_as_a_ticket() {
+    let server = server("").await;
+    let alice = Raw::register(&server, "alice").await;
+    for tickets in [false, true] {
+        let body = json!({ "service": "apns", "token": "../elsewhere", "tickets": tickets });
+        assert_eq!(alice.post("/v1/push", &body).await.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
 /// Six digits are quickly gone through.
 #[tokio::test(flavor = "multi_thread")]
 async fn link_codes_cant_be_tried_one_after_the_other() {

@@ -225,6 +225,11 @@ INSERT INTO taking_part
 ALTER TABLE users ADD COLUMN backup_since_blob_id TEXT;
 ALTER TABLE users ADD COLUMN backup_since_at INTEGER;
 "#,
+    // Whether a device's push tokens are tickets for another server, which
+    // wakes it for this one.
+    r#"
+ALTER TABLE devices ADD COLUMN push_tickets INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.

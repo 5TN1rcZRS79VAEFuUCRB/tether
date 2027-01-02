@@ -446,7 +446,8 @@ class Tether(private val app: Application) {
         scope.launch {
             try {
                 val current = token ?: FirebaseMessaging.getInstance().token.await()
-                client.registerPush("fcm", current, null)
+                // Another server may not have this app's keys, and then needs to know whose they are.
+                client.registerPush("fcm", current, null, FirebaseApp.getInstance().options.projectId)
                 Log.i("Tether", "registered for push")
             } catch (error: Exception) {
                 Log.w("Tether", "couldn't register for push", error)

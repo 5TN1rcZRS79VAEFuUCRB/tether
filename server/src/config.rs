@@ -49,6 +49,12 @@ pub struct PushConfig {
     pub fcm_credentials: Option<PathBuf>,
     /// For notifications and calls on iPhones.
     pub apns: Option<ApnsConfig>,
+    /// The Tether server that wakes the phones this one has no keys for, such
+    /// as `https://t.3500000.xyz` for the apps in the stores.
+    pub through: Option<String>,
+    /// Wake phones for other servers.
+    #[serde(default)]
+    pub pass_on: bool,
     /// How long a message is kept quiet on a phone while its owner is using
     /// another device, before the phone announces it after all.
     #[serde(default = "hold_seconds")]
@@ -69,7 +75,14 @@ fn taken_seconds() -> u64 {
 
 impl Default for PushConfig {
     fn default() -> Self {
-        Self { fcm_credentials: None, apns: None, hold_seconds: hold_seconds(), taken_seconds: taken_seconds() }
+        Self {
+            fcm_credentials: None,
+            apns: None,
+            through: None,
+            pass_on: false,
+            hold_seconds: hold_seconds(),
+            taken_seconds: taken_seconds(),
+        }
     }
 }
 

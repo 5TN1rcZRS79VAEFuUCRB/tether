@@ -115,7 +115,7 @@ impl Drop for Going {
 }
 
 /// One home or phone gets a whole IPv6 /64, so that's what counts as one address.
-fn network(address: IpAddr) -> IpAddr {
+pub fn network(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V6(v6) if v6.to_ipv4_mapped().is_none() => {
             let segments = v6.segments();

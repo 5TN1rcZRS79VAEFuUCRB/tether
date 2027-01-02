@@ -83,6 +83,11 @@ impl Api {
         })
     }
 
+    /// Where the server is, without a slash at the end.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     pub fn set_token(&self, token: Option<String>) {
         *self.token.write().expect("token lock") = token;
     }
@@ -215,6 +220,16 @@ impl Api {
         let body = serde_json::to_vec(body).map_err(|error| Error::Invalid(error.to_string()))?;
         Self::check(self.request(Method::POST, path, Some(body), true).await?).await?;
         Ok(())
+    }
+
+    /// POST that may answer with no body.
+    pub async fn post_maybe<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<Option<T>> {
+        let body = serde_json::to_vec(body).map_err(|error| Error::Invalid(error.to_string()))?;
+        let response = Self::check(self.request(Method::POST, path, Some(body), true).await?).await?;
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        Ok(Some(response.json().await?))
     }
 
     /// PUT that answers with no body.

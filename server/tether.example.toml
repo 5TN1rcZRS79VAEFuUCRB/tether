@@ -37,12 +37,15 @@ inbox_items = 50000
 # api_key = "tether"
 # api_secret = "at least 32 random characters"
 
-# Waking Android phones through Firebase Cloud Messaging. Pushes carry no
-# content, only "check your inbox" or "a call is ringing".
+# Waking phones. Pushes carry no content, only "check your inbox" or "a call is
+# ringing". It takes keys that only whoever made an app has: for the apps in
+# the stores, Tether's own server has them and wakes the phones for yours.
 # [push]
-# fcm_credentials = "/etc/tether/fcm.json"
+# through = "https://t.3500000.xyz"
 
-# The same for iPhones, through Apple.
+# For apps you've built yourself: Android's, through Firebase Cloud Messaging...
+# fcm_credentials = "/etc/tether/fcm.json"
+# ...and the iPhone's, through Apple.
 # [push.apns]
 # key = "/etc/tether/apns.p8"
 # key_id = "ABCDE12345"

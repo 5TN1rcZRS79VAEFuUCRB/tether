@@ -184,8 +184,9 @@ final class AppModel {
     func registerPush() {
         guard let client, pushToken != nil || calls.voipToken != nil else { return }
         let (token, voip) = (pushToken, calls.voipToken)
-        // The notification extension shows messages (see `Shared`).
-        Task { try? await client.registerPush(service: "apns-nse", token: token, voipToken: voip) }
+        // The notification extension shows messages (see `Shared`). Another server may not have this app's keys, and then
+        // needs to know whose they are.
+        Task { try? await client.registerPush(service: "apns-nse", token: token, voipToken: voip, app: Bundle.main.bundleIdentifier) }
     }
 
     /// Nobody sees the chats: there's a call over them.

@@ -11,6 +11,7 @@ pub mod livekit;
 pub mod notify;
 pub mod push;
 pub mod releases;
+pub mod tickets;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -18,11 +19,12 @@ use rusqlite::params;
 use tokio::net::TcpListener;
 
 use crate::{
-    api::AppState,
+    api::{AppState, Passing},
     config::Config,
     db::Db,
     limits::{Allowance, RateLimiter},
     push::Pusher,
+    tickets::Tickets,
 };
 
 /// Build the server's state from its settings, opening the database.
@@ -32,6 +34,12 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
     let signups = RateLimiter::new(config.signup.per_ip_per_day, Duration::from_secs(24 * 3600));
     let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
     let pusher = Pusher::new(&config.push, http.clone())?;
+    let passing = if config.push.pass_on {
+        let tickets = db.with(|connection| Ok(Tickets::load(connection)?));
+        Some(Arc::new(Passing::new(tickets.map_err(|error| anyhow::anyhow!(error.body.message))?)))
+    } else {
+        None
+    };
     Ok(AppState {
         db,
         signups,
@@ -42,6 +50,7 @@ pub fn state(config: Config) -> anyhow::Result<AppState> {
         requests: Allowance::new(3000, 20.0),
         codes: Allowance::new(30, 1.0 / 60.0),
         call_tokens: Allowance::new(120, 0.5),
+        passing,
         uploads: Default::default(),
         streams: Default::default(),
         challenges: Default::default(),

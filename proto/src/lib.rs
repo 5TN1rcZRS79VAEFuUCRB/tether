@@ -411,7 +411,8 @@ pub struct ServerInfo {
     pub invite_only: bool,
 }
 
-/// `POST /v1/push`: where to wake this device.
+/// `POST /v1/push`: where to wake this device. Answers 204, or a
+/// [`PushThrough`] if this server needs another's help for it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterPush {
     /// `fcm`, `apns`, `apns-nse` (an iPhone app with a notification extension) or `none`.
@@ -421,6 +422,72 @@ pub struct RegisterPush {
     /// iOS only: the PushKit token for incoming calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voip_token: Option<String>,
+    /// Which app the tokens are for: an Android app's Firebase project, an
+    /// iPhone app's bundle id. Only whoever made it has the keys to wake it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// These aren't the tokens but tickets for them ([`PushTickets`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tickets: bool,
+}
+
+/// This server doesn't have the keys to wake the app; the Tether server at
+/// `through` does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushThrough {
+    pub through: String,
+}
+
+/// `POST /v1/push/tickets`, to the server that has an app's keys: a phone
+/// that's on another server asks for something to have itself woken with.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushTicketsRequest {
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voip_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Another for each of the phone's servers, so that they can't tell by
+    /// their tickets that it's the same phone.
+    pub apart: String,
+}
+
+/// A ticket for each of the tokens. They hold them, sealed: nothing but the
+/// server that gave them out can read them, and it keeps none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushTickets {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voip_token: Option<String>,
+}
+
+/// `POST /v1/push/pass`, from another server: wake the phone that this ticket
+/// is for. 410 means that it can't be any more.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PassPush {
+    pub ticket: String,
+    pub wake: Wake,
+    /// Also while the phone sleeps.
+    #[serde(default)]
+    pub at_once: bool,
+}
+
+/// What a push is for. It says no more than that to anyone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wake {
+    /// A call.
+    Ring,
+    /// A new message to announce.
+    Announce,
+    /// Something to fetch, with nothing to announce.
+    Fetch,
+    /// Like Fetch, to take back notifications; counted apart so it isn't
+    /// skipped for coming right after the push it tidies up.
+    Tidy,
 }
 
 /// `POST /v1/calls/token`.

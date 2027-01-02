@@ -13,7 +13,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use common::{TestServer, fake_livekit, server, with_calls};
+use common::{BadConnection, TestServer, fake_livekit, server, with_calls};
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
 use serde_json::{Value, json};
 use tether_core::{Client, ConversationKind, Event};
@@ -60,8 +60,9 @@ async fn apns_server(apns: &str, push: &str, more: &str) -> TestServer {
     let key = keys.path().join("apns.p8");
     let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
     std::fs::write(&key, secret.to_pkcs8_pem(LineEnding::LF).unwrap().as_bytes()).unwrap();
+    // Behind a proxy, which says who asks.
     server(&format!(
-        "[push]\n{push}\n[push.apns]\nkey = {key:?}\nkey_id = \"KEY\"\nteam_id = \"TEAM\"\ntopic = \"app\"\nurl = \"{apns}\"\n{more}"
+        "trust_proxy = true\n[push]\n{push}\n[push.apns]\nkey = {key:?}\nkey_id = \"KEY\"\nteam_id = \"TEAM\"\ntopic = \"app\"\nurl = \"{apns}\"\n{more}"
     ))
     .await
 }
@@ -118,10 +119,10 @@ async fn iphones_announce_messages_ring_for_calls_and_stay_quiet_otherwise() {
         client.sync().await.unwrap();
     }
 
-    assert!(alice.register_push("apns", Some("../elsewhere".into()), None).await.is_err(), "tokens are hex");
+    assert!(alice.register_push("apns", Some("../elsewhere".into()), None, None).await.is_err(), "tokens are hex");
     // iOS gives the two tokens one at a time: registering with one keeps the other.
-    alice.register_push("apns", Some("aa".into()), None).await.unwrap();
-    alice.register_push("apns", None, Some("bb".into())).await.unwrap();
+    alice.register_push("apns", Some("aa".into()), None, None).await.unwrap();
+    alice.register_push("apns", None, Some("bb".into()), None).await.unwrap();
 
     let message = bob.send_text(&chat, "a secret").await.unwrap();
     let push = next(&mut pushes).await;
@@ -169,7 +170,7 @@ async fn iphones_announce_messages_ring_for_calls_and_stay_quiet_otherwise() {
     none(&mut pushes).await;
 
     // A token Apple no longer knows is forgotten.
-    alice.register_push("apns", Some("dead".into()), None).await.unwrap();
+    alice.register_push("apns", Some("dead".into()), None, None).await.unwrap();
     bob.sync().await.unwrap();
     bob.send_text(&chat, "gone").await.unwrap();
     assert_eq!(next(&mut pushes).await.token, "dead");
@@ -191,7 +192,7 @@ async fn a_message_kept_quiet_for_another_device_is_announced_if_nobody_looks() 
     for client in [&laptop, &phone, &bob, &laptop, &phone] {
         client.sync().await.unwrap();
     }
-    phone.register_push("apns", Some("aa".into()), None).await.unwrap();
+    phone.register_push("apns", Some("aa".into()), None, None).await.unwrap();
     laptop.set_in_use(true);
     let _stream = laptop.spawn_stream();
     timeout(Duration::from_secs(5), async {
@@ -276,7 +277,7 @@ async fn reading_on_another_device_wakes_the_phone_to_take_its_notification_back
     for client in [&laptop, &phone, &bob, &laptop, &phone] {
         client.sync().await.unwrap();
     }
-    phone.register_push("apns", Some("aa".into()), None).await.unwrap();
+    phone.register_push("apns", Some("aa".into()), None, None).await.unwrap();
     while pushes.try_recv().is_ok() {}
 
     // A read receipt for a conversation the phone never notified about
@@ -322,7 +323,7 @@ async fn messages_close_together_get_one_more_push_unless_the_phone_has_them() {
     let (apns, mut pushes) = fake_apns().await;
     let server = apns_server(&apns, "", "").await;
     let (alice, bob, chat) = alice_and_bob(&server).await;
-    alice.register_push("apns", Some("aa".into()), None).await.unwrap();
+    alice.register_push("apns", Some("aa".into()), None, None).await.unwrap();
 
     // Two come right after the first, which the phone fetched before: it's
     // told once more, not twice.
@@ -351,14 +352,14 @@ async fn a_push_that_fails_is_tried_again_unless_it_never_would_be_taken() {
     let server = apns_server(&apns, "", "").await;
     let (alice, bob, chat) = alice_and_bob(&server).await;
 
-    alice.register_push("apns", Some("f1a4e".into()), None).await.unwrap();
+    alice.register_push("apns", Some("f1a4e".into()), None, None).await.unwrap();
     bob.send_text(&chat, "one").await.unwrap();
     assert_eq!(next(&mut pushes).await.token, "f1a4e");
     assert_eq!(next(&mut pushes).await.token, "f1a4e", "tried again");
     tokio::time::sleep(Duration::from_millis(4_500)).await;
     none(&mut pushes).await;
 
-    alice.register_push("apns", Some("bad".into()), None).await.unwrap();
+    alice.register_push("apns", Some("bad".into()), None, None).await.unwrap();
     bob.send_text(&chat, "two").await.unwrap();
     assert_eq!(next(&mut pushes).await.token, "bad");
     tokio::time::sleep(Duration::from_millis(1_500)).await;
@@ -370,7 +371,7 @@ async fn a_connected_phone_that_takes_nothing_gets_a_push_after_all() {
     let (apns, mut pushes) = fake_apns().await;
     let server = apns_server(&apns, "taken_seconds = 1", "").await;
     let (alice, bob, chat) = alice_and_bob(&server).await;
-    alice.register_push("apns", Some("aa".into()), None).await.unwrap();
+    alice.register_push("apns", Some("aa".into()), None, None).await.unwrap();
 
     // The connection is there as far as the server knows, but the phone is
     // out of reach.
@@ -391,7 +392,10 @@ async fn a_connected_phone_that_takes_nothing_gets_a_push_after_all() {
 
 /// A server that pushes to a stand-in for Google's, which answers each push
 /// with what `answer` says for its token.
-async fn fcm_server(answer: fn(&str) -> (StatusCode, Value)) -> (TestServer, mpsc::UnboundedReceiver<Value>) {
+async fn fcm_server(
+    push: &str,
+    answer: fn(&str) -> (StatusCode, Value),
+) -> (TestServer, mpsc::UnboundedReceiver<Value>) {
     let (sender, pushes) = mpsc::unbounded_channel::<Value>();
     let router = Router::new()
         .route("/token", post(|| async { Json(json!({ "access_token": "token", "expires_in": 3600 })) }))
@@ -417,14 +421,14 @@ async fn fcm_server(answer: fn(&str) -> (StatusCode, Value)) -> (TestServer, mps
         "fcm_url": google,
     });
     std::fs::write(&credentials, account.to_string()).unwrap();
-    (server(&format!("[push]\nfcm_credentials = {credentials:?}\n")).await, pushes)
+    (server(&format!("[push]\n{push}\nfcm_credentials = {credentials:?}\n")).await, pushes)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn android_wakes_at_once_only_for_what_shows() {
-    let (server, mut pushes) = fcm_server(|_| (StatusCode::OK, json!({}))).await;
+    let (server, mut pushes) = fcm_server("", |_| (StatusCode::OK, json!({}))).await;
     let (alice, bob, chat) = alice_and_bob(&server).await;
-    alice.register_push("fcm", Some("aa".into()), None).await.unwrap();
+    alice.register_push("fcm", Some("aa".into()), None, None).await.unwrap();
 
     let message = bob.send_text(&chat, "a secret").await.unwrap();
     let push = timeout(Duration::from_secs(5), pushes.recv()).await.expect("a push").unwrap();
@@ -447,7 +451,7 @@ async fn android_wakes_at_once_only_for_what_shows() {
 /// everyone theirs.
 #[tokio::test(flavor = "multi_thread")]
 async fn androids_dead_tokens_are_forgotten_and_only_those() {
-    let (server, mut pushes) = fcm_server(|token| match token {
+    let (server, mut pushes) = fcm_server("", |token| match token {
         "uninstalled" => (
             StatusCode::NOT_FOUND,
             json!({ "error": { "code": 404, "status": "NOT_FOUND", "details": [{ "errorCode": "UNREGISTERED" }] } }),
@@ -468,7 +472,7 @@ async fn androids_dead_tokens_are_forgotten_and_only_those() {
     .await;
     let (alice, bob, chat) = alice_and_bob(&server).await;
     for (token, kept) in [("uninstalled", false), ("garbled", false), ("another-project", true), ("good", true)] {
-        alice.register_push("fcm", Some(token.into()), None).await.unwrap();
+        alice.register_push("fcm", Some(token.into()), None, None).await.unwrap();
         bob.send_text(&chat, "hello").await.unwrap();
         // At most one every few seconds.
         let push = timeout(Duration::from_secs(8), pushes.recv()).await.expect("a push").unwrap();
@@ -494,7 +498,7 @@ async fn blocked_people_cant_make_a_phone_ring() {
     );
     let server = apns_server(&apns, "", &calls).await;
     let (alice, bob, chat) = alice_and_bob(&server).await;
-    alice.register_push("apns", Some("aa".into()), Some("bb".into())).await.unwrap();
+    alice.register_push("apns", Some("aa".into()), Some("bb".into()), None).await.unwrap();
     alice.block(&bob.account().user_id).await.unwrap();
     bob.send_text(&chat, "let me in").await.unwrap();
     let call = bob.start_call(&chat, false).await.unwrap();
@@ -522,8 +526,8 @@ async fn a_phone_rings_only_for_people_its_owner_has_dealt_with() {
     let server = apns_server(&apns, "", &calls).await;
     let alice = server.register("alice", "phone").await;
     let [bob, carol] = [server.register("bob", "laptop").await, server.register("carol", "laptop").await];
-    alice.register_push("apns", Some("aa".into()), None).await.unwrap();
-    alice.register_push("apns", None, Some("bb".into())).await.unwrap();
+    alice.register_push("apns", Some("aa".into()), None, None).await.unwrap();
+    alice.register_push("apns", None, Some("bb".into()), None).await.unwrap();
     // What the phone is sent when she's called, besides that there's something
     // to fetch. A call in a group rings only whoever is wanted there.
     let mut a_call_is = async |expected: &str, from: &Client, chat: &str| {
@@ -584,7 +588,7 @@ async fn a_call_in_a_group_rings_only_who_is_wanted() {
         client.sync().await.unwrap();
         client.accept_request(&group).unwrap();
         client.sync().await.unwrap();
-        client.register_push("apns", Some(alerts.into()), Some(calls.into())).await.unwrap();
+        client.register_push("apns", Some(alerts.into()), Some(calls.into()), None).await.unwrap();
     }
     carol.sync().await.unwrap();
     while pushes.try_recv().is_ok() {}
@@ -626,7 +630,7 @@ async fn a_message_is_announced_also_when_the_server_stops_before_that() {
     for client in [&laptop, &phone, &bob, &laptop, &phone] {
         client.sync().await.unwrap();
     }
-    phone.register_push("apns", Some("aa".into()), None).await.unwrap();
+    phone.register_push("apns", Some("aa".into()), None, None).await.unwrap();
     laptop.set_in_use(true);
     let _stream = laptop.spawn_stream();
     timeout(Duration::from_secs(5), async {
@@ -672,4 +676,230 @@ async fn a_message_is_announced_also_when_the_server_stops_before_that() {
     start().await;
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     none(&mut pushes).await;
+}
+
+/// What a server has written down to wake the phones on it.
+fn kept_for_pushes(server: &TestServer) -> Vec<(String, Option<String>, Option<String>, bool)> {
+    let database = server.database();
+    let mut devices = database
+        .prepare(
+            "SELECT push_service, push_token, voip_token, push_tickets FROM devices WHERE push_service IS NOT NULL",
+        )
+        .unwrap();
+    let all = devices.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).unwrap();
+    all.collect::<Result<_, _>>().unwrap()
+}
+
+/// Somebody's own server doesn't have the keys for the apps in the stores.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_keys_has_another_wake_its_phones() {
+    let (apns, mut pushes) = fake_apns().await;
+    let ours = apns_server(&apns, "pass_on = true", "").await;
+    let road = BadConnection::to(&ours).await;
+    let calls = with_calls(&fake_livekit().await);
+    let theirs = server(&format!("[push]\nthrough = \"{}/\"\n{calls}", road.url)).await;
+    let (alice, bob, chat) = alice_and_bob(&theirs).await;
+
+    // iOS gives the two tokens one at a time.
+    let app = || Some("app".to_owned());
+    alice.register_push("apns-nse", Some("aa".into()), None, app()).await.unwrap();
+    alice.register_push("apns-nse", None, Some("bb".into()), app()).await.unwrap();
+    let kept = kept_for_pushes(&theirs);
+    let [(service, Some(token), Some(voip), true)] = &kept[..] else { panic!("{kept:?}") };
+    assert_eq!(service, "apns-nse");
+    assert!(token.len() > 40 && voip.len() > 40 && token != voip);
+    assert_eq!(kept_for_pushes(&ours), [], "and ours keeps nothing");
+
+    let message = bob.send_text(&chat, "a secret").await.unwrap();
+    let push = next(&mut pushes).await;
+    assert_eq!((push.token.as_str(), push.kind.as_str(), push.topic.as_str()), ("aa", "alert", "app"));
+    assert_eq!(push.body, json!({ "aps": { "alert": "New message", "sound": "default", "mutable-content": 1 } }));
+    bob.react(&chat, &message.id, Some("👍")).await.unwrap();
+    let push = next(&mut pushes).await;
+    assert_eq!((push.token.as_str(), push.kind.as_str()), ("aa", "background"));
+    let call = bob.start_call(&chat, false).await.unwrap();
+    let push = next(&mut pushes).await;
+    assert_eq!((push.token.as_str(), push.kind.as_str(), push.topic.as_str()), ("bb", "voip", "app.voip"));
+    bob.end_call(&chat, &call.call_id, false).await.unwrap();
+    assert_eq!(next(&mut pushes).await.kind, "background", "to stop ringing");
+
+    // Tether tells its server each time it starts. That's nobody else's business.
+    assert_eq!(road.take_asked().iter().filter(|path| path.contains("tickets")).count(), 2);
+    alice.register_push("apns-nse", Some("aa".into()), Some("bb".into()), app()).await.unwrap();
+    assert_eq!(road.take_asked(), [""; 0]);
+    assert_eq!(kept_for_pushes(&theirs), kept);
+
+    // Signing out ends it, without any help.
+    alice.register_push("none", None, None, None).await.unwrap();
+    assert_eq!(kept_for_pushes(&theirs), [("none".into(), None, None, false)]);
+}
+
+/// Nothing shows two servers that it's the same phone on both.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_server_gets_its_own_ticket_for_a_phone() {
+    let (apns, _pushes) = fake_apns().await;
+    let ours = apns_server(&apns, "pass_on = true", "").await;
+    let mut tickets = Vec::new();
+    for _ in 0..2 {
+        let theirs = server(&format!("[push]\nthrough = \"{}\"\n", ours.url)).await;
+        let alice = theirs.register("alice", "phone").await;
+        alice.register_push("apns", Some("aa".into()), None, None).await.unwrap();
+        tickets.extend(kept_for_pushes(&theirs).into_iter().map(|(_, ticket, ..)| ticket.unwrap()));
+    }
+    assert_eq!(tickets.len(), 2);
+    assert_ne!(tickets[0], tickets[1]);
+}
+
+/// A server got keys of its own, or has none any more. iOS gives an app its
+/// two tokens one at a time, and what the other was before is no use now.
+#[tokio::test(flavor = "multi_thread")]
+async fn tickets_and_tokens_arent_kept_side_by_side() {
+    let (apns, _pushes) = fake_apns().await;
+    let ours = apns_server(&apns, "pass_on = true", "").await;
+    let theirs = server(&format!("[push]\nthrough = \"{}\"\n", ours.url)).await;
+    for (server, tickets) in [(&ours, false), (&theirs, true)] {
+        let alice = server.register("alice", "phone").await;
+        for (token, voip) in [(Some("aa"), None), (None, Some("bb"))] {
+            let before =
+                "UPDATE devices SET push_service = 'apns', push_token = 'c', voip_token = 'd', push_tickets = ?1";
+            server.database().execute(before, [!tickets]).unwrap();
+            let (token, voip) = (token.map(str::to_owned), voip.map(str::to_owned));
+            alice.register_push("apns", token.clone(), voip.clone(), None).await.unwrap();
+            let kept = kept_for_pushes(server);
+            let [(_, now, voip_now, with)] = &kept[..] else { panic!("{kept:?}") };
+            assert_eq!((now.is_some(), voip_now.is_some(), *with), (token.is_some(), voip.is_some(), tickets));
+        }
+    }
+}
+
+/// The app was deleted, say. What can't be reached just now is tried again.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_server_hears_what_became_of_a_push() {
+    let (apns, mut pushes) = fake_apns().await;
+    let ours = apns_server(&apns, "pass_on = true", "").await;
+    let theirs = server(&format!("[push]\nthrough = \"{}\"\n", ours.url)).await;
+    let (alice, bob, chat) = alice_and_bob(&theirs).await;
+    for (token, times, stays) in [("f1a4e", 2, true), ("bad", 1, true), ("dead", 1, false)] {
+        alice.register_push("apns", Some(token.into()), None, None).await.unwrap();
+        bob.send_text(&chat, "hello").await.unwrap();
+        for _ in 0..times {
+            assert_eq!(next(&mut pushes).await.token, token);
+        }
+        // At most one every few seconds.
+        tokio::time::sleep(Duration::from_millis(4_500)).await;
+        none(&mut pushes).await;
+        let kept = kept_for_pushes(&theirs);
+        assert_eq!((kept[0].1.is_some(), kept[0].3), (stays, true), "{token}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_goes_through_another_only_if_it_has_to() {
+    let ok = |_: &str| (StatusCode::OK, json!({}));
+    let (ours, mut at_ours) = fcm_server("pass_on = true", ok).await;
+    let (theirs, mut at_theirs) = fcm_server(&format!("through = \"{}\"", ours.url), ok).await;
+    let (alice, bob, chat) = alice_and_bob(&theirs).await;
+    // They made this app themselves (or it doesn't say).
+    for app in [Some("tests"), None] {
+        alice.register_push("fcm", Some("aa".into()), None, app.map(str::to_owned)).await.unwrap();
+        assert_eq!(kept_for_pushes(&theirs), [("fcm".into(), Some("aa".into()), None, false)]);
+    }
+    bob.send_text(&chat, "one").await.unwrap();
+    assert_eq!(timeout(Duration::from_secs(5), at_theirs.recv()).await.unwrap().unwrap()["token"], "aa");
+    // Nobody here has the keys for that one.
+    let unknown = alice.register_push("fcm", Some("aa".into()), None, Some("elsewhere".into())).await;
+    assert!(unknown.unwrap_err().to_string().contains("doesn't have the keys"));
+    assert!(at_ours.try_recv().is_err());
+
+    // Theirs can only wake Android phones, and ours neither.
+    let iphone = alice.register_push("apns", Some("aa".into()), None, Some("app".into())).await;
+    assert!(iphone.is_err());
+
+    let keyless = server(&format!("[push]\nthrough = \"{}\"", ours.url)).await;
+    let (alice, bob, chat) = alice_and_bob(&keyless).await;
+    alice.register_push("fcm", Some("aa".into()), None, Some("tests".into())).await.unwrap();
+    let message = bob.send_text(&chat, "two").await.unwrap();
+    let push = timeout(Duration::from_secs(5), at_ours.recv()).await.unwrap().unwrap();
+    assert_eq!((&push["token"], &push["data"]["wake"]), (&json!("aa"), &json!("message")));
+    assert_eq!(push["android"]["priority"], "HIGH");
+    bob.react(&chat, &message.id, Some("👍")).await.unwrap();
+    let push = timeout(Duration::from_secs(5), at_ours.recv()).await.unwrap().unwrap();
+    assert_eq!((&push["data"]["wake"], &push["android"]["priority"]), (&json!("inbox"), &json!("NORMAL")));
+
+    // Without a word about another, a server without keys wakes nobody.
+    let alone = server("").await;
+    let (alice, ..) = alice_and_bob(&alone).await;
+    alice.register_push("fcm", Some("aa".into()), None, Some("tests".into())).await.unwrap();
+    assert_eq!(kept_for_pushes(&alone), [("fcm".into(), Some("aa".into()), None, false)]);
+}
+
+/// Anyone can ask it, so it mustn't do more than wake the phone that gave its
+/// ticket away, and not without end.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_ticket_is_good_for() {
+    let (apns, mut pushes) = fake_apns().await;
+    let ours = apns_server(&apns, "pass_on = true", "").await;
+    let post = async |server: &TestServer, path: &str, body: Value| {
+        let response = reqwest::Client::new().post(format!("{}{path}", server.url)).json(&body).send().await.unwrap();
+        (response.status().as_u16(), response.json::<Value>().await.unwrap_or_default())
+    };
+    let tickets = |token: &str| json!({ "service": "apns", "token": token, "voip_token": "bb", "apart": "theirs" });
+    let (status, given) = post(&ours, "/v1/push/tickets", tickets("aa")).await;
+    assert_eq!(status, 200, "{given}");
+    let pass = |ticket: &Value, wake: &str| json!({ "ticket": ticket, "wake": wake });
+    for (body, answer) in [
+        (pass(&given["token"], "fetch"), 204),
+        (pass(&given["voip_token"], "ring"), 204),
+        (pass(&given["voip_token"], "announce"), 400),
+        (pass(&json!("made up"), "fetch"), 410),
+        (pass(&given["token"], "Buy now!"), 422),
+    ] {
+        assert_eq!(post(&ours, "/v1/push/pass", body.clone()).await.0, answer, "{body}");
+    }
+    assert_eq!((next(&mut pushes).await.kind, next(&mut pushes).await.kind), ("background".into(), "voip".into()));
+    none(&mut pushes).await;
+    assert_eq!(post(&ours, "/v1/push/tickets", tickets("../elsewhere")).await.0, 400);
+
+    // So many at once, and then a few.
+    let mut passed = 0;
+    for _ in 0..100 {
+        passed += (post(&ours, "/v1/push/pass", pass(&given["token"], "announce")).await.0 == 204) as u32;
+    }
+    assert!((55..80).contains(&passed), "{passed}");
+    let other = post(&ours, "/v1/push/tickets", tickets("cc")).await.1;
+    assert_eq!(post(&ours, "/v1/push/pass", pass(&other["token"], "announce")).await.0, 204, "others still can");
+
+    // Only a server that's told to does it.
+    let alone = apns_server(&apns, "", "").await;
+    assert_eq!(post(&alone, "/v1/push/tickets", tickets("aa")).await.0, 404);
+    assert_eq!(post(&alone, "/v1/push/pass", pass(&given["token"], "fetch")).await.0, 404);
+}
+
+/// Nobody keeps the others waiting by asking without end.
+#[tokio::test(flavor = "multi_thread")]
+async fn so_much_is_passed_on_for_one_address() {
+    let (apns, _pushes) = fake_apns().await;
+    let ours = apns_server(&apns, "pass_on = true", "").await;
+    let passing = ours.state.passing.as_deref().unwrap();
+    let post = async |from: &str, path: &str, body: Value| {
+        let request = reqwest::Client::new().post(format!("{}{path}", ours.url)).header("x-forwarded-for", from);
+        request.json(&body).send().await.unwrap().status().as_u16()
+    };
+    let (busy, other) = ("203.0.113.5", "203.0.113.6");
+    let pass = json!({ "ticket": "made up", "wake": "fetch" });
+    assert_eq!(post(busy, "/v1/push/pass", pass.clone()).await, 410);
+    let mut refused = false;
+    for _ in 0..50 {
+        // A little of it comes back all the time.
+        while passing.from.take(busy) {}
+        refused |= post(busy, "/v1/push/pass", pass.clone()).await == 503;
+    }
+    assert!(refused);
+    assert_eq!(post(other, "/v1/push/pass", pass).await, 410);
+
+    let tickets = json!({ "service": "apns", "token": "aa", "apart": "theirs" });
+    assert_eq!(post(busy, "/v1/push/tickets", tickets.clone()).await, 200);
+    while passing.given.allow(busy.parse().unwrap()) {}
+    assert_eq!(post(busy, "/v1/push/tickets", tickets.clone()).await, 429);
+    assert_eq!(post(other, "/v1/push/tickets", tickets).await, 200);
 }

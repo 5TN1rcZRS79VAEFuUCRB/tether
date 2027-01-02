@@ -72,7 +72,7 @@ impl Client {
         if alone {
             // The server keeps it, to know which conversations to bring back
             // when the account is recovered. It just isn't woken any more.
-            return self.register_push("none", None, None).await;
+            return self.register_push("none", None, None, None).await;
         }
         self.api().delete(&format!("/v1/devices/{}", self.account().device_id)).await
     }

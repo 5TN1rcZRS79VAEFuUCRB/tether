@@ -31,10 +31,10 @@ use tether_proto::{
     CallTokenRequest, ChallengeRequest, ChallengeResponse, ChangeUsername, ClaimKeyPackages, ClaimedKeyPackage,
     ClaimedKeyPackages, CommitAccepted, CreateGroup, DeleteAccount, DeviceEvent, DeviceInfo, GroupStatus, InboxItem,
     InboxKind, InboxPage, KeyPackageCount, LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest,
-    LoginRequest, MessageAccepted, NewDevice, OngoingCall, OngoingCallRequest, OwnDevice, RecoverInfo, RecoverRequest,
-    RecoverStart, RegisterPush, RegisterRequest, ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal,
-    ServerInfo, SessionResponse, SetBackup, SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo,
-    cert::DeviceCertificate,
+    LoginRequest, MessageAccepted, NewDevice, OngoingCall, OngoingCallRequest, OwnDevice, PassPush, PushThrough,
+    PushTickets, PushTicketsRequest, RecoverInfo, RecoverRequest, RecoverStart, RegisterPush, RegisterRequest,
+    ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal, ServerInfo, SessionResponse, SetBackup,
+    SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, Wake, cert::DeviceCertificate,
 };
 use tokio::io::AsyncWriteExt;
 use tower_http::services::ServeFile;
@@ -48,7 +48,8 @@ use crate::{
     limits::{Allowance, Going, RateLimiter, Underway},
     livekit,
     notify::{InUse, Notifier, Usage},
-    push::Pusher,
+    push::{Pusher, Sent},
+    tickets::Tickets,
 };
 
 /// Key packages one device may keep on the server.
@@ -92,6 +93,8 @@ pub struct AppState {
     pub codes: Allowance,
     /// The calls an account joins.
     pub call_tokens: Allowance,
+    /// For waking phones for other servers, if this one does that.
+    pub passing: Option<Arc<Passing>>,
     pub uploads: Underway,
     pub streams: Underway,
     pub challenges: Challenges,
@@ -108,6 +111,31 @@ pub struct AppState {
     pub shown: Shown,
     /// Who's in which call.
     pub calls: livekit::Calls,
+}
+
+/// Waking phones for other servers, and how much of it there may be.
+pub struct Passing {
+    pub tickets: Tickets,
+    /// The tickets given out, per address.
+    pub given: RateLimiter,
+    /// The pushes, per address they come from...
+    pub from: Allowance,
+    /// ...and per phone they go to: as many as a server sends by itself,
+    /// and calls.
+    pub to: Allowance,
+    pub rings: Allowance,
+}
+
+impl Passing {
+    pub fn new(tickets: Tickets) -> Self {
+        Self {
+            tickets,
+            given: RateLimiter::new(200, Duration::from_secs(3600)),
+            from: Allowance::new(1000, 50.0),
+            to: Allowance::new(60, 1.0),
+            rings: Allowance::new(20, 1.0 / 30.0),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -431,6 +459,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/recover/backup", post(recover_backup))
         .route("/v1/recover", post(recover))
         .route("/v1/push", post(register_push))
+        .route("/v1/push/tickets", post(push_tickets))
+        .route("/v1/push/pass", post(pass_push))
         .route("/v1/calls/token", post(call_token))
         .route("/v1/calls/ongoing", post(ongoing_call))
         .route("/v1/link", post(start_link))
@@ -2008,23 +2038,47 @@ async fn download_blob(
     Ok(response.into_response())
 }
 
-async fn register_push(
-    State(state): State<AppState>,
-    Auth(caller): Auth,
-    Json(request): Json<RegisterPush>,
-) -> AppResult<StatusCode> {
-    if !matches!(request.service.as_str(), "fcm" | "apns" | "apns-nse" | "none") {
+/// Whether these can be a push service's tokens.
+fn check_push_tokens(service: &str, token: &Option<String>, voip_token: &Option<String>) -> AppResult<()> {
+    if !matches!(service, "fcm" | "apns" | "apns-nse" | "none") {
         return Err(AppError::bad_request("bad_service", "Push service must be fcm, apns, apns-nse or none."));
     }
     // Apple's tokens are hex, and go into the address pushes are sent to.
     let hex = |token: &Option<String>| {
         token.as_ref().is_none_or(|token| token.len() <= 200 && token.bytes().all(|byte| byte.is_ascii_hexdigit()))
     };
-    if request.service.starts_with("apns") && !(hex(&request.token) && hex(&request.voip_token)) {
+    if service.starts_with("apns") && !(hex(token) && hex(voip_token)) {
         return Err(AppError::bad_request("bad_token", "That isn't an APNs token."));
     }
-    if [&request.token, &request.voip_token].into_iter().flatten().any(|token| token.len() > 4096) {
+    check_push_length(token, voip_token)
+}
+
+fn check_push_length(token: &Option<String>, voip_token: &Option<String>) -> AppResult<()> {
+    if [token, voip_token].into_iter().flatten().any(|token| token.len() > 4096) {
         return Err(AppError::bad_request("bad_token", "That's too long for a push token."));
+    }
+    Ok(())
+}
+
+async fn register_push(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<RegisterPush>,
+) -> AppResult<Response> {
+    let none = request.token.is_none() && request.voip_token.is_none();
+    if request.tickets && !none {
+        if state.pusher.through().is_none() {
+            return Err(AppError::bad_request("bad_token", "This server doesn't wake phones through another."));
+        }
+        check_push_length(&request.token, &request.voip_token)?;
+    } else {
+        check_push_tokens(&request.service, &request.token, &request.voip_token)?;
+        if !none
+            && !state.pusher.has_keys(&request.service, request.app.as_deref())
+            && let Some(through) = state.pusher.through()
+        {
+            return Ok(Json(PushThrough { through: through.to_owned() }).into_response());
+        }
     }
     state
         .db
@@ -2044,17 +2098,82 @@ async fn register_push(
             // the other: no messages would be announced until the app is next
             // opened. One that stops working is forgotten when Apple says so.
             transaction.execute(
-                "UPDATE devices SET push_service = ?2,
-                     push_token = CASE WHEN ?2 LIKE 'apns%' THEN COALESCE(?3, push_token) ELSE ?3 END,
-                     voip_token = CASE WHEN ?2 LIKE 'apns%' THEN COALESCE(?4, voip_token) ELSE ?4 END
+                "UPDATE devices SET push_service = ?2, push_tickets = ?5,
+                     push_token = CASE WHEN ?2 LIKE 'apns%' AND push_tickets = ?5
+                                       THEN COALESCE(?3, push_token) ELSE ?3 END,
+                     voip_token = CASE WHEN ?2 LIKE 'apns%' AND push_tickets = ?5
+                                       THEN COALESCE(?4, voip_token) ELSE ?4 END
                  WHERE device_id = ?1",
-                params![caller.device_id, request.service, request.token, request.voip_token],
+                params![caller.device_id, request.service, request.token, request.voip_token, request.tickets],
             )?;
             transaction.commit()?;
             Ok(())
         })
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn passing(state: &AppState) -> AppResult<&Passing> {
+    let passing = state.passing.as_deref();
+    passing.ok_or_else(|| AppError::not_found("not_passed_on", "This server doesn't wake phones for others."))
+}
+
+/// A phone that's on a server without the keys to wake it gets itself
+/// something to be woken with.
+async fn push_tickets(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<PushTicketsRequest>,
+) -> AppResult<Json<PushTickets>> {
+    let passing = passing(&state)?;
+    let PushTicketsRequest { service, token, voip_token, app, apart } = request;
+    check_push_tokens(&service, &token, &voip_token)?;
+    if apart.len() > 100 {
+        return Err(AppError::bad_request("bad_request", "That's too long."));
+    }
+    if !state.pusher.has_keys(&service, app.as_deref()) {
+        return Err(AppError::not_found("no_keys", "This server doesn't have the keys for that app."));
+    }
+    if !passing.given.allow(client_address(&state, &headers, peer)) {
+        return Err(AppError::too_many("That's a lot of phones from your network. Wait a bit."));
+    }
+    let give = |token: Option<String>, voip| token.map(|token| passing.tickets.give(&service, token, voip, &apart));
+    Ok(Json(PushTickets { token: give(token, false), voip_token: give(voip_token, true) }))
+}
+
+/// Another server has a phone woken that's on it.
+async fn pass_push(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(PassPush { ticket, wake, at_once }): Json<PassPush>,
+) -> AppResult<StatusCode> {
+    let passing = passing(&state)?;
+    if !passing.from.take(&crate::limits::network(client_address(&state, &headers, peer)).to_string()) {
+        return Err(AppError::busy("That's a lot at once. Wait a moment."));
+    }
+    let gone = || AppError::new(StatusCode::GONE, "gone", "That phone can't be woken with this any more.");
+    let ticket = passing.tickets.open(&ticket).ok_or_else(gone)?;
+    if ticket.voip && wake != Wake::Ring {
+        return Err(AppError::bad_request("bad_wake", "That's only for calls."));
+    }
+    let limit = if wake == Wake::Ring { &passing.rings } else { &passing.to };
+    if !limit.take(&hex::encode(Sha256::digest(ticket.token.as_bytes()))) {
+        return Err(AppError::too_many("That phone was woken a lot just now."));
+    }
+    match state.pusher.pass_on(&ticket, wake, at_once).await {
+        Ok(Sent::Delivered) => Ok(StatusCode::NO_CONTENT),
+        Ok(Sent::Unregistered) => Err(gone()),
+        Ok(Sent::Refused(why)) => {
+            tracing::warn!(?wake, "a push for another server failed: {why}");
+            Err(AppError::bad_request("refused", "The phone's push service didn't take it."))
+        }
+        Err(error) => {
+            tracing::info!(?wake, "a push for another server failed for now: {error:#}");
+            Err(AppError::busy("The phone's push service can't be reached right now."))
+        }
+    }
 }
 
 async fn call_token(

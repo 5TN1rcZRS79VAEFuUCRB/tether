@@ -949,11 +949,6 @@ impl Client {
     pub async fn delete_account(&self, username: &str) -> Result<()> {
         self.api().post_empty("/v1/account/delete", &proto::DeleteAccount { username: username.to_owned() }).await
     }
-
-    /// Tell the server where to wake this device (phones).
-    pub async fn register_push(&self, service: &str, token: Option<String>, voip_token: Option<String>) -> Result<()> {
-        self.api().post_empty("/v1/push", &proto::RegisterPush { service: service.to_owned(), token, voip_token }).await
-    }
 }
 
 pub(crate) fn person(connection: &Connection, user_id: &str) -> Result<Option<Person>> {

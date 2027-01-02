@@ -730,14 +730,16 @@ impl TetherClient {
         call!(self, |client| client.approve_link(&code))
     }
 
-    /// Tell the server where to send wake-up pushes (ids only, never content).
+    /// Tell the server where to send wake-up pushes (which carry no content).
+    /// `app` is an Android app's Firebase project, or an iPhone app's bundle id.
     pub async fn register_push(
         &self,
         service: String,
         token: Option<String>,
         voip_token: Option<String>,
+        app: Option<String>,
     ) -> Result<(), TetherError> {
-        call!(self, |client| client.register_push(&service, token, voip_token))
+        call!(self, |client| client.register_push(&service, token, voip_token, app))
     }
 
     /// Returns the new conversation's id.
