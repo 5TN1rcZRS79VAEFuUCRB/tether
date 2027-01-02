@@ -219,6 +219,12 @@ CREATE INDEX taking_part_user ON taking_part(user_id);
 INSERT INTO taking_part
     SELECT DISTINCT m.group_id, d.user_id FROM group_members m JOIN devices d ON d.device_id = m.device_id;
 "#,
+    // A second, small backup with what came since the other was made, which
+    // is brought up to date much more often.
+    r#"
+ALTER TABLE users ADD COLUMN backup_since_blob_id TEXT;
+ALTER TABLE users ADD COLUMN backup_since_at INTEGER;
+"#,
 ];
 
 /// Milliseconds since the Unix epoch.

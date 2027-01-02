@@ -541,10 +541,25 @@ pub struct BackupStatus {
     /// The upload holding it.
     #[serde(default)]
     pub blob_id: Option<String>,
+    /// A second, small one: what came since. Servers from before that keep
+    /// none, and don't say anything about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<BackupSince>,
+}
+
+/// What came since an account's whole backup was made. It's small, so it's
+/// brought up to date much more often.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BackupSince {
+    /// When the newest was stored (ms), if any.
+    pub at: Option<i64>,
+    /// The upload holding it.
+    pub blob_id: Option<String>,
 }
 
 /// `PUT /v1/account/backup`: one of the caller's uploads is now the
-/// account's backup (the previous one is deleted).
+/// account's backup (the previous one is deleted). The same at
+/// `/v1/account/backup/since` for what came since.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetBackup {
     pub blob_id: String,

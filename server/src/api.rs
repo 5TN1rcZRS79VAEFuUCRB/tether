@@ -27,13 +27,14 @@ use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use tether_proto::{
-    self as proto, AckInbox, BackupStatus, BlobUploaded, BlockRequest, CallGoingOn, CallToken, CallTokenRequest,
-    ChallengeRequest, ChallengeResponse, ChangeUsername, ClaimKeyPackages, ClaimedKeyPackage, ClaimedKeyPackages,
-    CommitAccepted, CreateGroup, DeleteAccount, DeviceEvent, DeviceInfo, GroupStatus, InboxItem, InboxKind, InboxPage,
-    KeyPackageCount, LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest, LoginRequest, MessageAccepted,
-    NewDevice, OngoingCall, OngoingCallRequest, OwnDevice, RecoverInfo, RecoverRequest, RecoverStart, RegisterPush,
-    RegisterRequest, ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal, SessionResponse, SetBackup,
-    SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo, cert::DeviceCertificate,
+    self as proto, AckInbox, BackupSince, BackupStatus, BlobUploaded, BlockRequest, CallGoingOn, CallToken,
+    CallTokenRequest, ChallengeRequest, ChallengeResponse, ChangeUsername, ClaimKeyPackages, ClaimedKeyPackage,
+    ClaimedKeyPackages, CommitAccepted, CreateGroup, DeleteAccount, DeviceEvent, DeviceInfo, GroupStatus, InboxItem,
+    InboxKind, InboxPage, KeyPackageCount, LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest,
+    LoginRequest, MessageAccepted, NewDevice, OngoingCall, OngoingCallRequest, OwnDevice, RecoverInfo, RecoverRequest,
+    RecoverStart, RegisterPush, RegisterRequest, ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal,
+    SessionResponse, SetBackup, SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo,
+    cert::DeviceCertificate,
 };
 use tokio::io::AsyncWriteExt;
 use tower_http::services::ServeFile;
@@ -423,6 +424,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/account/username", put(change_username))
         .route("/v1/account/recovery", put(set_recovery).delete(clear_recovery))
         .route("/v1/account/backup", get(backup_status).put(set_backup))
+        .route("/v1/account/backup/since", put(set_backup_since))
         .route("/v1/recover/start", post(recover_start))
         .route("/v1/recover/backup", post(recover_backup))
         .route("/v1/recover", post(recover))
@@ -1642,37 +1644,62 @@ async fn backup_status(State(state): State<AppState>, Auth(caller): Auth) -> App
         .db
         .call(move |connection| {
             Ok(connection.query_row(
-                "SELECT recovery_auth_hash IS NOT NULL, backup_at, backup_blob_id FROM users WHERE user_id = ?1",
+                "SELECT recovery_auth_hash IS NOT NULL, backup_at, backup_blob_id, backup_since_at, backup_since_blob_id
+                 FROM users WHERE user_id = ?1",
                 params![caller.user_id],
-                |row| Ok(BackupStatus { enabled: row.get(0)?, backup_at: row.get(1)?, blob_id: row.get(2)? }),
+                |row| {
+                    Ok(BackupStatus {
+                        enabled: row.get(0)?,
+                        backup_at: row.get(1)?,
+                        blob_id: row.get(2)?,
+                        since: Some(BackupSince { at: row.get(3)?, blob_id: row.get(4)? }),
+                    })
+                },
             )?)
         })
         .await?;
     Ok(Json(status))
 }
 
-/// Keep one of the caller's uploads as the account's backup, replacing (and
-/// deleting) the previous one.
 async fn set_backup(
     State(state): State<AppState>,
     Auth(caller): Auth,
     Json(request): Json<SetBackup>,
+) -> AppResult<StatusCode> {
+    keep_backup(&state, caller.user_id, request.blob_id, ("backup_blob_id", "backup_at")).await
+}
+
+async fn set_backup_since(
+    State(state): State<AppState>,
+    Auth(caller): Auth,
+    Json(request): Json<SetBackup>,
+) -> AppResult<StatusCode> {
+    keep_backup(&state, caller.user_id, request.blob_id, ("backup_since_blob_id", "backup_since_at")).await
+}
+
+/// Keep one of somebody's uploads as their account's backup (or as the small
+/// one: in other columns), replacing (and deleting) the previous one.
+async fn keep_backup(
+    state: &AppState,
+    user_id: String,
+    blob_id: String,
+    (column, at): (&'static str, &'static str),
 ) -> AppResult<StatusCode> {
     let old = state
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
             let old: Option<String> = transaction.query_row(
-                "SELECT backup_blob_id FROM users WHERE user_id = ?1",
-                params![caller.user_id],
+                &format!("SELECT {column} FROM users WHERE user_id = ?1"),
+                params![user_id],
                 |row| row.get(0),
             )?;
-            check_own_blob(&transaction, Some(&request.blob_id), &caller.user_id)?;
+            check_own_blob(&transaction, Some(&blob_id), &user_id)?;
             transaction.execute(
-                "UPDATE users SET backup_blob_id = ?2, backup_at = ?3 WHERE user_id = ?1",
-                params![caller.user_id, request.blob_id, now_ms()],
+                &format!("UPDATE users SET {column} = ?2, {at} = ?3 WHERE user_id = ?1"),
+                params![user_id, blob_id, now_ms()],
             )?;
-            let old = old.filter(|old| *old != request.blob_id);
+            let old = old.filter(|old| *old != blob_id);
             if let Some(old) = &old {
                 forget_blob(&transaction, old)?;
             }
@@ -1680,7 +1707,7 @@ async fn set_backup(
             Ok(old)
         })
         .await?;
-    delete_blob_file(&state, old).await;
+    delete_blob_file(state, old).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
