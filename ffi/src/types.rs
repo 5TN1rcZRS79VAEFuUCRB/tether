@@ -24,11 +24,15 @@ pub enum TetherError {
     /// A verified contact's key changed; they must be verified again.
     #[error("{username}'s safety number changed. Compare it again before sending.")]
     KeyChanged { username: String },
+    /// Signing up on that server needs an invite code, or a better one.
+    #[error("{message}")]
+    InviteNeeded { message: String },
 }
 
 impl From<core::Error> for TetherError {
     fn from(error: core::Error) -> Self {
         match error {
+            core::Error::Server { code, message, .. } if code == "invite_needed" => Self::InviteNeeded { message },
             core::Error::Server { status, code, message, .. } => Self::Server { status, code, message },
             core::Error::Network(message) => Self::Network { message },
             core::Error::Storage(message) | core::Error::StorageUnavailable(message) => Self::Storage { message },
@@ -59,6 +63,22 @@ impl From<core::Account> for Account {
             device_id: account.device_id,
             server_url: account.server_url,
         }
+    }
+}
+
+/// A Tether server that answered.
+#[derive(uniffi::Record)]
+pub struct FoundServer {
+    pub url: String,
+    /// What people call it: without the `https://`.
+    pub name: String,
+    /// Signing up there needs an invite code.
+    pub invite_only: bool,
+}
+
+impl From<core::FoundServer> for FoundServer {
+    fn from(server: core::FoundServer) -> Self {
+        Self { url: server.url, name: server.name, invite_only: server.invite_only }
     }
 }
 

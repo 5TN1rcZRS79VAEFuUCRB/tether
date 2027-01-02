@@ -21,8 +21,7 @@ use tether_proto::{BackupStatus, NewDevice, RecoverInfo, RecoverRequest, Recover
 
 use crate::{
     Client, ClientConfig,
-    api::Api,
-    client::{certificate, check_platform, signer_for},
+    client::{certificate, check_platform, reach, signer_for},
     error::{Error, Result},
 };
 
@@ -159,8 +158,7 @@ impl Client {
         }
         let key = parse(recovery_key)?;
         let username = username.trim().trim_start_matches('@').to_lowercase();
-        let api = Api::new(&config.server_url)?;
-        api.check_clock().await?;
+        let (config, api) = reach(config).await?;
         let proof = RecoverStart { username: username.clone(), auth: auth(&key).to_vec() };
         let info: RecoverInfo = api.post("/v1/recover/start", &proof).await?;
         let identity = SigningKey::from_bytes(&unwrap(&key, &info.user_id, &info.wrapped_identity)?);

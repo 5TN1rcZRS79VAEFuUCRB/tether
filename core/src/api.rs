@@ -23,6 +23,8 @@ use crate::error::{Error, Result};
 /// them as "from the future" (or this device rejects theirs).
 pub const CLOCK_TOLERANCE_SECONDS: i64 = 30 * 60;
 
+pub const USER_AGENT: &str = concat!("tether/", env!("CARGO_PKG_VERSION"));
+
 /// How long the server may take for an ordinary request, all of it.
 const ANSWER: Duration = Duration::from_secs(120);
 /// A file takes as long as it takes, on a slow connection many minutes: it's
@@ -63,7 +65,7 @@ fn stalled() -> Error {
 impl Api {
     pub fn new(base: &str) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .user_agent(concat!("tether/", env!("CARGO_PKG_VERSION")))
+            .user_agent(USER_AGENT)
             // Only link previews need it; what comes from here is mostly encrypted.
             .no_gzip()
             .connect_timeout(Duration::from_secs(10))
@@ -139,10 +141,25 @@ impl Api {
         self.clock_known.load(Ordering::Relaxed).then(|| self.clock_skew.load(Ordering::Relaxed))
     }
 
+    /// Before an account goes on this device: fail if there's no Tether server
+    /// at that address, or see [`Self::check_clock`].
+    pub async fn greet(&self) -> Result<()> {
+        let response = self.send(Method::GET, "/v1/health", None, false).await?;
+        let status = response.status();
+        if !status.is_server_error() && (!status.is_success() || response.text().await? != "ok") {
+            return Err(crate::server::no_server(&self.base));
+        }
+        self.clock_fits()
+    }
+
     /// Ask the server the time and fail if this device's clock is too far
     /// off for encryption to work. Any answer carries the time.
     pub async fn check_clock(&self) -> Result<()> {
         self.send(Method::GET, "/v1/health", None, false).await?;
+        self.clock_fits()
+    }
+
+    fn clock_fits(&self) -> Result<()> {
         match self.clock_skew() {
             Some(skew) if skew.abs() > CLOCK_TOLERANCE_SECONDS => Err(Error::ClockWrong(skew)),
             _ => Ok(()),

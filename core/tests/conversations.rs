@@ -269,14 +269,14 @@ async fn leaving_lasts_when_the_group_changes_at_the_same_moment() {
 async fn sign_up_rules() {
     let server = server("[signup]\nper_ip_per_day = 2\n").await;
     assert!(matches!(
-        tether_core::Client::register(server.client_config("bad"), "9lives", "x", "cli").await,
+        tether_core::Client::register(server.client_config("bad"), "9lives", "x", "cli", None).await,
         Err(Error::Invalid(_))
     ));
     server.register("first", "a").await;
-    let taken = tether_core::Client::register(server.client_config("dup"), "first", "b", "cli").await;
+    let taken = tether_core::Client::register(server.client_config("dup"), "first", "b", "cli", None).await;
     assert!(matches!(taken, Err(Error::Server { status: 409, .. })), "{taken:?}");
     server.register("second", "a").await;
-    let limited = tether_core::Client::register(server.client_config("third"), "third", "a", "cli").await;
+    let limited = tether_core::Client::register(server.client_config("third"), "third", "a", "cli", None).await;
     assert!(matches!(limited, Err(Error::Server { status: 429, .. })), "{limited:?}");
 }
 
@@ -472,7 +472,7 @@ async fn someone_blocked_in_a_group_isnt_heard_there() {
 async fn reopening_keeps_everything() {
     let server = server("").await;
     let config = server.client_config("alice-laptop");
-    let alice = tether_core::Client::register(config.clone(), "alice", "laptop", "cli").await.unwrap();
+    let alice = tether_core::Client::register(config.clone(), "alice", "laptop", "cli", None).await.unwrap();
     let bob = server.register("bob", "phone").await;
     let dm = alice.start_dm("bob").await.unwrap();
     alice.send_text(&dm, "one").await.unwrap();
@@ -1051,7 +1051,7 @@ async fn usernames_can_change() {
     assert_eq!(reopened.account().username, "dorothy");
 
     // The old name stays hers for a while, so nobody can pose as her.
-    let taken = Client::register(server.client_config("mallory"), "alice", "x", "cli").await;
+    let taken = Client::register(server.client_config("mallory"), "alice", "x", "cli", None).await;
     assert!(matches!(taken, Err(Error::Server { status: 409, .. })), "{taken:?}");
     let taken = bob.change_username("alice").await;
     assert!(matches!(taken, Err(Error::Server { status: 409, .. })), "{taken:?}");

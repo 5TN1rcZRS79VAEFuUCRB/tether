@@ -90,8 +90,8 @@ object Files {
     }
 
     /** An invitation to Tether, for any other app: whoever is on Tether doesn't need one. */
-    fun invite(context: Context, client: TetherClient) {
-        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, client.invitation())
+    fun invite(context: Context, tether: Tether, client: TetherClient) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, client.invitation(tether.serverUrl))
         val here = arrayOf(ComponentName(context, MainActivity::class.java))
         context.startActivity(Intent.createChooser(send, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, here))
     }

@@ -328,7 +328,7 @@ pub fn new_chat(ui: &Rc<Ui>) {
         #[weak]
         toasts,
         move |invite| {
-            invite.clipboard().set_text(&ui.client.invitation());
+            invite.clipboard().set_text(&ui.client.invitation(&crate::default_server()));
             toasts.add_toast(dialogs::toast("Invitation copied. Paste it to someone."));
         }
     ));

@@ -195,7 +195,8 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
                 error,
                 async move {
                     let result =
-                        rt::run(async move { Client::register(config, &name, &device_name, platform()).await }).await;
+                        rt::run(async move { Client::register(config, &name, &device_name, platform(), None).await })
+                            .await;
                     match result {
                         Ok(client) => done(client),
                         Err(problem) => {

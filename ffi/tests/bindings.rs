@@ -34,9 +34,13 @@ async fn a_phone_signs_up_chats_and_hears_messages_live() {
     assert!(matches!(tether_ffi::open(short_key).await, Err(TetherError::Invalid { .. })));
     assert!(!tether_ffi::account_exists(config("phone", 1)).unwrap());
 
-    let phone =
-        tether_ffi::register(config("phone", 1), "alice".into(), "Pixel".into(), "android".into()).await.unwrap();
-    let laptop = tether_ffi::register(config("laptop", 2), "bob".into(), "Laptop".into(), "cli".into()).await.unwrap();
+    let found = tether_ffi::find_server(format!("{url}/")).await.unwrap();
+    assert_eq!((found.url, found.invite_only), (url.clone(), false));
+    let register = async |config, name: &str, device: &str, platform: &str| {
+        tether_ffi::register(config, name.into(), device.into(), platform.into(), None).await.unwrap()
+    };
+    let phone = register(config("phone", 1), "alice", "Pixel", "android").await;
+    let laptop = register(config("laptop", 2), "bob", "Laptop", "cli").await;
     assert!(tether_ffi::account_exists(config("phone", 1)).unwrap());
     assert_eq!(phone.account().username, "alice");
 

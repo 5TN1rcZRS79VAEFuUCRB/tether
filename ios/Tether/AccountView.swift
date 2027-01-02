@@ -137,7 +137,7 @@ struct AccountView: View {
             }
             .buttonStyle(.row(goes: true))
             NavigationLink { YourEmojis() } label: { Label("Your Emojis", sign: .sticker) }.buttonStyle(.row(goes: true))
-            ShareLink(item: client.invitation()) { Label("Invite a Friend", sign: .userRoundPlus) }.buttonStyle(.row)
+            ShareLink(item: client.invitation(usualServer: model.serverURL)) { Label("Invite a Friend", sign: .userRoundPlus) }.buttonStyle(.row)
             NavigationLink { BlockedView(client: client) } label: { Label("Blocked People", sign: .ban) }.buttonStyle(.row(goes: true))
         }
         RecoverySection(client: client, key: $newKey)

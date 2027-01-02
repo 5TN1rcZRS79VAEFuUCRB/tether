@@ -35,6 +35,9 @@ enum Command {
         username: String,
         #[arg(long, default_value = "terminal")]
         device: String,
+        /// Some servers want one.
+        #[arg(long)]
+        invite_code: Option<String>,
     },
     /// Add this device to an account you have on another device.
     Link {
@@ -381,8 +384,8 @@ async fn main() -> Result<()> {
     let config = config(&cli)?;
 
     match &cli.command {
-        Command::Register { username, device } => {
-            let client = Client::register(config, username, device, "cli").await?;
+        Command::Register { username, device, invite_code } => {
+            let client = Client::register(config, username, device, "cli", invite_code.as_deref()).await?;
             std::fs::write(cli.data.join("server"), &cli.server)?;
             println!("Registered @{} on {}.", client.account().username, client.account().server_url);
             return Ok(());

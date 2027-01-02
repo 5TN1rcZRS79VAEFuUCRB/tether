@@ -102,7 +102,7 @@ async fn a_silently_dead_connection_is_replaced() {
     let via = proxy(server.url.trim_start_matches("http://").to_owned(), frozen.clone(), cut.clone()).await;
     let mut config = server.client_config("alice-laptop");
     config.server_url = via;
-    let alice = Client::register(config, "alice", "laptop", "cli").await.unwrap();
+    let alice = Client::register(config, "alice", "laptop", "cli", None).await.unwrap();
     let bob = server.register("bob", "phone").await;
 
     let dm = bob.start_dm("alice").await.unwrap();

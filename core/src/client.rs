@@ -25,6 +25,7 @@ use crate::{
     error::{Error, Result},
     provider::Provider,
     seal::{self, LinkKey},
+    server::{not_an_address, server_name, server_url},
     store::{self, AccountRow},
     todo::{self, Task},
     views::{Account, Event, Person},
@@ -246,9 +247,24 @@ pub(crate) fn check_platform(platform: &str) -> Result<()> {
     }
 }
 
+/// The server somebody chose, once it's clear that there is one.
+pub(crate) async fn reach(config: ClientConfig) -> Result<(ClientConfig, Api)> {
+    let server_url = server_url(&config.server_url).ok_or_else(not_an_address)?;
+    let api = Api::new(&server_url)?;
+    api.greet().await?;
+    Ok((ClientConfig { server_url, ..config }, api))
+}
+
 impl Client {
-    /// Create a new account, with this device as its first.
-    pub async fn register(config: ClientConfig, username: &str, device_name: &str, platform: &str) -> Result<Self> {
+    /// Create a new account, with this device as its first. Some servers want
+    /// an invite code for it.
+    pub async fn register(
+        config: ClientConfig,
+        username: &str,
+        device_name: &str,
+        platform: &str,
+        invite_code: Option<&str>,
+    ) -> Result<Self> {
         let username = username.trim().to_lowercase();
         if !proto::valid_username(&username) {
             return Err(Error::Invalid(
@@ -264,8 +280,7 @@ impl Client {
         let signer = signer_for(&device_key);
         let user_id = uuid::Uuid::new_v4().to_string();
         let device_id = uuid::Uuid::new_v4().to_string();
-        let api = Api::new(&config.server_url)?;
-        api.check_clock().await?;
+        let (config, api) = reach(config).await?;
         let session: SessionResponse = api
             .post(
                 "/v1/register",
@@ -280,7 +295,7 @@ impl Client {
                     device_id: device_id.clone(),
                     user_id: user_id.clone(),
                     certificate: certificate(&identity, &user_id, &device_id, signer.public()),
-                    invite_code: None,
+                    invite_code: invite_code.map(|code| code.trim().to_owned()).filter(|code| !code.is_empty()),
                 },
             )
             .await?;
@@ -293,8 +308,7 @@ impl Client {
         if config.db_path().exists() {
             return Err(Error::Invalid("This device already has an account.".into()));
         }
-        let api = Api::new(&config.server_url)?;
-        api.check_clock().await?;
+        let (config, api) = reach(config).await?;
         let key = LinkKey::generate();
         let password = format!("{:06}", rand::random::<u32>() % 1_000_000);
         let (pake, message) = Spake2::<Ed25519Group>::start_a(
@@ -478,13 +492,38 @@ impl Client {
         self.inner.username.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
+    /// What people call the server this account is on, if it isn't `usual`:
+    /// the one the apps use unless told otherwise.
+    pub fn other_server(&self, usual: &str) -> Option<&str> {
+        let server = &self.inner.account.server_url;
+        (server_url(server) != server_url(usual)).then(|| server_name(server))
+    }
+
     /// What to send someone who isn't on Tether yet: who to write to, and where
-    /// to get it.
-    pub fn invitation(&self) -> String {
+    /// to get it. For `usual`, see [`Self::other_server`].
+    pub fn invitation(&self, usual: &str) -> String {
+        let name = self.username();
+        let (there, last) = match self.other_server(usual) {
+            Some(server) => (
+                format!("{name} on the server {server}"),
+                format!(" On its first page, choose \"Use Another Server\" and type {server}."),
+            ),
+            None => (format!("{name} there"), String::new()),
+        };
         format!(
-            "Write to me on Tether: I'm {} there. It's an end-to-end encrypted messenger for iPhone, Android, Windows and Linux: {GET_TETHER}",
-            self.username()
+            "Write to me on Tether: I'm {there}. It's an end-to-end encrypted messenger for iPhone, Android, Windows and Linux: {GET_TETHER}{last}"
         )
+    }
+
+    /// What to do with a device that's to be linked to this account.
+    pub fn how_to_link(&self, usual: &str) -> String {
+        match self.other_server(usual) {
+            Some(server) => format!(
+                "On the new device, choose “Use Another Server” and enter {server}, then choose “I Already Have One”. \
+                 Here, type the 12-digit code it shows."
+            ),
+            None => "On the new device, choose “I Already Have One”, then type the 12-digit code it shows.".into(),
+        }
     }
 
     /// Listen for things that happen.

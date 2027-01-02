@@ -739,7 +739,7 @@ private struct NewChatView: View {
                 }
                 Bunch {
                     Button("New Group", sign: .usersRound, action: onGroup)
-                    ShareLink(item: client.invitation()) { Label("Invite a Friend", sign: .userRoundPlus) }
+                    ShareLink(item: client.invitation(usualServer: model.serverURL)) { Label("Invite a Friend", sign: .userRoundPlus) }
                 }
                 .buttonStyle(.row)
                 if !found.isEmpty {

@@ -236,17 +236,40 @@ pub fn emoji_name_of_file(file: String) -> String {
     tether_core::name_of_file(&file)
 }
 
-/// A new account, with this device as its first.
+/// See whether there's a Tether server at the address somebody typed. The
+/// error says what's wrong with it.
+#[uniffi::export]
+pub async fn find_server(typed: String) -> Result<FoundServer, TetherError> {
+    Ok(run(async move { tether_core::find_server(&typed).await }).await?.into())
+}
+
+/// Whether that looks like a server's address at all.
+#[uniffi::export]
+pub fn is_server_address(typed: String) -> bool {
+    tether_core::server_url(&typed).is_some()
+}
+
+/// A server as people see it, without the `https://`.
+#[uniffi::export]
+pub fn server_name(url: String) -> String {
+    tether_core::server_name(&url).to_owned()
+}
+
+/// A new account, with this device as its first. Some servers want an invite
+/// code for it.
 #[uniffi::export]
 pub async fn register(
     config: ClientConfig,
     username: String,
     device_name: String,
     platform: String,
+    invite_code: Option<String>,
 ) -> Result<Arc<TetherClient>, TetherError> {
     let config = config.try_into()?;
-    let client =
-        run(async move { tether_core::Client::register(config, &username, &device_name, &platform).await }).await?;
+    let client = run(async move {
+        tether_core::Client::register(config, &username, &device_name, &platform, invite_code.as_deref()).await
+    })
+    .await?;
     Ok(TetherClient::new(client))
 }
 
@@ -354,9 +377,20 @@ impl TetherClient {
         self.client.account().into()
     }
 
+    /// What people call the server this account is on, if it isn't the usual
+    /// one: the one this app uses unless told otherwise.
+    pub fn other_server(&self, usual: String) -> Option<String> {
+        self.client.other_server(&usual).map(str::to_owned)
+    }
+
     /// What to send someone who isn't on Tether yet.
-    pub fn invitation(&self) -> String {
-        self.client.invitation()
+    pub fn invitation(&self, usual_server: String) -> String {
+        self.client.invitation(&usual_server)
+    }
+
+    /// What to do with a device that's to be linked to this account.
+    pub fn how_to_link(&self, usual_server: String) -> String {
+        self.client.how_to_link(&usual_server)
     }
 
     /// Hear about new messages, calls and changes until the client goes away.

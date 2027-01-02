@@ -476,7 +476,7 @@ class Tether(private val app: Application) {
 
     suspend fun signUp(username: String) {
         val config = withContext(Dispatchers.IO) { config() }
-        signedIn(registerAccount(config, username.trim(), deviceName, "android"))
+        signedIn(registerAccount(config, username.trim(), deviceName, "android", null))
     }
 
     suspend fun startLinking(): PendingLink {

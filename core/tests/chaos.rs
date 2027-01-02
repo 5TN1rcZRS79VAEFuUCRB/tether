@@ -200,7 +200,7 @@ async fn phone(server: &TestServer, calls: &Calls, user: &str, device: &str, fir
     let name = format!("{user}-{device}");
     let config = ClientConfig { server_url: line.url.clone(), ..server.client_config(&name) };
     let client = match first {
-        None => Client::register(config.clone(), user, device, "cli").await.unwrap(),
+        None => Client::register(config.clone(), user, device, "cli", None).await.unwrap(),
         Some(first) => {
             let pending = Client::begin_link(config.clone(), device, "cli").await.unwrap();
             let code = pending.code();

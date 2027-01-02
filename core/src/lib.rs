@@ -35,6 +35,7 @@ mod provider;
 mod recovery;
 mod safely;
 pub mod seal;
+mod server;
 pub mod shape;
 mod signals;
 mod small;
@@ -59,6 +60,7 @@ pub use own::{
 };
 pub use payload::{Album, Attachment, CustomEmoji, LinkPreview};
 pub use safely::{go_on, why};
+pub use server::{FoundServer, find_server, server_name, server_url};
 pub use small::{Sheet as EmojiSheet, sheet as emoji_sheet};
 pub use tether_proto::Release;
 pub use views::*;

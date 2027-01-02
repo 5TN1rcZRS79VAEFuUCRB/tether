@@ -239,7 +239,7 @@ final class AppModel {
 
     func signUp(username: String) async throws {
         signedIn(try await register(
-            config: config(), username: username, deviceName: deviceName, platform: "ios"
+            config: config(), username: username, deviceName: deviceName, platform: "ios", inviteCode: nil
         ))
     }
 
@@ -425,7 +425,7 @@ extension Error {
     var text: String {
         switch self as? TetherError {
         case .Server(let message), .Network(let message), .Storage(let message), .Crypto(let message),
-             .Invalid(let message), .NotFound(let message), .KeyChanged(let message):
+             .Invalid(let message), .NotFound(let message), .KeyChanged(let message), .InviteNeeded(let message):
             message
         case nil:
             localizedDescription

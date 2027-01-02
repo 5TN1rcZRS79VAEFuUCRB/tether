@@ -119,7 +119,7 @@ fun NewChatPage(tether: Tether, client: TetherClient, onBack: () -> Unit, onGrou
                 if (wanted.isEmpty()) among("ways") {
                     Bunch {
                         RowButton("New Group", Sign.UsersRound, onClick = onGroup)
-                        RowButton("Invite a Friend", Sign.UserRoundPlus) { Files.invite(context, client) }
+                        RowButton("Invite a Friend", Sign.UserRoundPlus) { Files.invite(context, tether, client) }
                     }
                 }
                 if (username != null) item(key = "start") {

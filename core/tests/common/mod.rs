@@ -34,7 +34,7 @@ impl TestServer {
     }
 
     pub async fn register(&self, username: &str, device: &str) -> Client {
-        Client::register(self.client_config(&format!("{username}-{device}")), username, device, "cli")
+        Client::register(self.client_config(&format!("{username}-{device}")), username, device, "cli", None)
             .await
             .unwrap_or_else(|error| panic!("registering {username}: {error}"))
     }
@@ -484,7 +484,7 @@ impl TestServer {
     pub async fn register_over(&self, connection: &BadConnection, username: &str, device: &str) -> Client {
         let config =
             ClientConfig { server_url: connection.url.clone(), ..self.client_config(&format!("{username}-{device}")) };
-        Client::register(config, username, device, "cli").await.unwrap()
+        Client::register(config, username, device, "cli", None).await.unwrap()
     }
 
     /// The server's own database.

@@ -193,7 +193,7 @@ private fun AboutYou(tether: Tether, client: TetherClient, onEmojis: () -> Unit,
     Bunch {
         RowButton("Change Username", Sign.Pencil) { renaming = true }
         RowButton("Your Emojis", Sign.Sticker, goes = true, onClick = onEmojis)
-        RowButton("Invite a Friend", Sign.UserRoundPlus) { Files.invite(context, client) }
+        RowButton("Invite a Friend", Sign.UserRoundPlus) { Files.invite(context, tether, client) }
         RowButton("Blocked People", Sign.Ban, goes = true, onClick = onBlocked)
     }
     RecoveryKey(tether, client)
