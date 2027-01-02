@@ -26,28 +26,29 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
@@ -76,15 +77,20 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.CoreSource
 import xyz.t3500000.tether.core.Attachment
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Fades
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.Lately
 import xyz.t3500000.tether.look.Levels
 import xyz.t3500000.tether.look.LocalMine
+import xyz.t3500000.tether.look.Looks
+import xyz.t3500000.tether.look.Playhead
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
 import xyz.t3500000.tether.look.Wave
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.saysButton
 import xyz.t3500000.tether.look.saysWhere
 import xyz.t3500000.tether.look.speaker
@@ -252,8 +258,11 @@ internal object Playback {
         private set
     var voicePlaying by mutableStateOf(false)
         private set
-    var voicePosition by mutableIntStateOf(0)
+
+    /** Where it's at, in milliseconds, for the next picture of it. */
+    var voicePlace by mutableFloatStateOf(0f)
         private set
+    private val head = Playhead()
     var voiceLength by mutableIntStateOf(0)
         private set
 
@@ -282,7 +291,12 @@ internal object Playback {
         voicePlayer = null
         voiceId = null
         voicePlaying = false
-        voicePosition = 0
+        goTo(0)
+    }
+
+    private fun goTo(place: Int) {
+        head.goesTo(place)
+        voicePlace = place.toFloat()
     }
 
     /** Fetch a voice message and play it, from there if given. */
@@ -347,7 +361,7 @@ internal object Playback {
 
     fun seekVoice(to: Int) {
         voicePlayer?.seekTo(to.toLong(), MediaPlayer.SEEK_CLOSEST)
-        voicePosition = to
+        goTo(to)
     }
 
     fun nextSpeed() {
@@ -357,9 +371,9 @@ internal object Playback {
         runCatching { player.playbackParams = player.playbackParams.setSpeed(speed) }
     }
 
-    /** Catch up with where it's at; called while its row is on screen. */
-    fun tick() {
-        voicePlayer?.takeIf { voicePlaying }?.let { voicePosition = it.currentPosition }
+    /** It's on the screen, and this is the picture of [now]. */
+    fun tick(now: Long) {
+        voicePlayer?.takeIf { voicePlaying }?.let { voicePlace = head.next(now, speed, it::getCurrentPosition) }
     }
 }
 
@@ -368,27 +382,30 @@ fun formatDuration(milliseconds: Long): String {
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
+/** What a voice message is recorded to, and how. */
+internal data class Recorded(
+    val to: VoiceRecorder,
+    /** The button is held down, and lets go to send. */
+    val held: Boolean,
+    /** How far the finger has slid towards throwing it away, of 1. */
+    val slid: Float,
+)
+
 /** Over the message box while it records: for how long, and whether it hears you. */
 @Composable
-internal fun RecordingBar(
-    recorder: VoiceRecorder,
-    /** The button is held down, and lets go to send. */
-    held: Boolean,
-    /** How far the finger has slid towards throwing it away, of 1. */
-    slid: Float,
-    modifier: Modifier = Modifier,
-) {
+internal fun RecordingBar(recorded: Recorded, modifier: Modifier = Modifier) {
+    val (recorder, held, slid) = recorded
     var elapsed by remember(recorder) { mutableLongStateOf(0L) }
-    val levels = remember(recorder) { mutableStateListOf<Float>() }
+    val lately = remember(recorder) { Lately() }
     LaunchedEffect(recorder) {
-        while (true) {
+        while (true) withFrameNanos { now ->
             elapsed = recorder.elapsedMs()
-            levels += recorder.loudness()
-            if (levels.size > LEVELS) levels.removeAt(0)
-            delay(80)
+            lately.next(now, recorder::loudness)
         }
     }
-    val time = formatDuration(elapsed)
+    val time by remember(recorder) { derivedStateOf { formatDuration(elapsed) } }
+    // What's read out is recorded, too.
+    val says by remember(recorder) { derivedStateOf { minutesSoFar(elapsed)?.let { "Recording for $it" } ?: "Recording" } }
     val turn = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     Row(
         // What's under it is still there, but not to be tapped.
@@ -396,28 +413,25 @@ internal fun RecordingBar(
             .padding(start = 10.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
-        // What's read out is recorded, too.
-        val says = minutesSoFar(elapsed)?.let { "Recording for $it" } ?: "Recording"
         Text(time, Modifier.clearAndSetSemantics { contentDescription = says }, Shade.dim, style = timeWords, maxLines = 1)
-        if (held) {
-            Row(
-                Modifier.weight(1f).graphicsLayer {
-                    translationX = -60.dp.toPx() * slid * turn
-                    alpha = 1f - slid
-                }.padding(end = 20.dp),
-                Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
-            ) {
-                Icon(Sign.ChevronLeft, null, tint = Shade.dim, across = 16.dp)
-                Text("Slide to Cancel", color = Shade.dim, style = timeWords, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        } else Levels(levels, Modifier.weight(1f).padding(end = 10.dp))
+        Box(Modifier.weight(1f).melts(held), Alignment.CenterStart) {
+            if (held) {
+                Row(
+                    Modifier.fillMaxWidth().graphicsLayer {
+                        translationX = -60.dp.toPx() * slid * turn
+                        alpha = 1f - slid
+                    }.padding(end = 20.dp),
+                    Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+                ) {
+                    Icon(Sign.ChevronLeft, null, tint = Shade.dim, across = 16.dp)
+                    Text("Slide to Cancel", color = Shade.dim, style = timeWords, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else Levels(lately, Modifier.fillMaxWidth().padding(end = 10.dp))
+        }
     }
 }
 
 private val timeWords = look(14.0).copy(fontFeatureSettings = "tnum")
-
-/** As many as fit on the widest screen. */
-private const val LEVELS = 160
 
 /** Let go sooner than this, it was a tap. */
 private const val TAP_MS = 350L
@@ -497,11 +511,10 @@ internal fun RecordButton(
         },
         contentAlignment = Alignment.Center,
     ) {
-        if (alone) return@Box SendButton(true, onSend)
-        if (recording) {
-            // Over the messages, out of the way of the finger.
+        // Over the messages, out of the way of the finger.
+        Fades(recording, Modifier.offset(y = (-90).dp).wrapContentHeight(unbounded = true)) {
             Column(
-                Modifier.offset(y = (-90).dp).requiredWidth(38.dp).background(Shade.higher, CircleShape).padding(vertical = 11.dp),
+                Modifier.width(38.dp).background(Shade.higher, CircleShape).padding(vertical = 11.dp),
                 Arrangement.spacedBy(8.dp),
                 Alignment.CenterHorizontally,
             ) {
@@ -517,9 +530,9 @@ internal fun RecordButton(
                 alpha = large
             }.background(mine.line, CircleShape),
         )
-        SignButton(
-            "Record a Voice Message", Sign.Mic, room = 38.dp, tint = lerp(Shade.dim, mine.on, large), enabled = enabled, onClick = onRecord,
-        )
+        SignButton("Record a Voice Message", Sign.Mic, room = 38.dp, tint = Shade.dim, enabled = enabled, onClick = onRecord)
+        if (large > 0) Icon(Sign.Mic, null, Modifier.graphicsLayer { alpha = large }, mine.on)
+        Fades(alone) { SendButton(true, onSend) }
     }
 }
 
@@ -532,24 +545,23 @@ private val LOCK_AT = 72.dp
 @Composable
 fun VoiceMessage(client: TetherClient, attachment: Attachment) {
     val context = LocalContext.current
-    // Where the slider is while you drag it.
+    // Where a finger has the line, of 1.
     var dragging by remember { mutableStateOf<Float?>(null) }
     val mine = Playback.voiceId == attachment.fileId
     val playing = mine && Playback.voicePlaying
     val length = if (mine && Playback.voiceLength > 0) Playback.voiceLength else attachment.durationMs?.toInt() ?: 0
-    val position = if (mine) Playback.voicePosition else 0
     LaunchedEffect(playing) {
         while (playing) {
-            Playback.tick()
-            delay(200)
+            if (Looks.still) delay(200)
+            withFrameNanos(Playback::tick)
         }
     }
 
     val hue = speaker
-    fun part(milliseconds: Float) = if (length > 0) (milliseconds / length).coerceIn(0f, 1f) else 0f
-    val at = dragging ?: position.toFloat()
+    // That's another one for each picture while it plays: it's only for what's drawn.
+    val at = { dragging ?: if (mine && length > 0) (Playback.voicePlace / length).coerceIn(0f, 1f) else 0f }
     // As tall with the speed as without, so nothing moves.
-    Row(Modifier.padding(vertical = 2.dp).heightIn(min = 40.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Row(Modifier.padding(vertical = 2.dp).heightIn(min = 40.dp).melts(mine), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Box(
             Modifier.size(36.dp).clip(CircleShape).background(hue.middle)
                 .clickable(role = Role.Button) { if (mine) Playback.toggleVoice() else Playback.playVoice(context, client, attachment) },
@@ -560,7 +572,8 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
                 if (playing) Modifier else Modifier.offset(x = 1.dp), hue.line, 17.dp,
             )
         }
-        val (gone, whole) = formatDuration(at.toLong()) to formatDuration(length.toLong())
+        // How long a file takes may not be known until it plays.
+        val whole = if (length > 0) formatDuration(length.toLong()) else ""
         // Moving it plays from there.
         fun move(part: Float) {
             dragging = null
@@ -570,13 +583,16 @@ fun VoiceMessage(client: TetherClient, attachment: Attachment) {
         // The longer it takes, the longer the line, as far as there's room.
         val wide = (110 + 3 * (attachment.durationMs?.toLong() ?: 0) / 1000).coerceAtMost(190).toInt().dp
         Wave(
-            part(at), hue, attachment.loudness,
+            at, hue, attachment.loudness,
             Modifier.weight(1f, fill = false).widthIn(max = wide).fillMaxWidth()
-                .saysWhere(part(at), playing, { "${formatDuration((it * length).toLong())} of $whole" }) { move(it) },
-            onMove = { dragging = it * length }, onEnd = { move(it) },
+                .saysWhere(at, playing, { "${formatDuration((it * length).toLong())} of $whole" }) { move(it) },
+            onMove = { dragging = it }, onEnd = { move(it) },
         )
+        val shown by remember(mine, length) {
+            derivedStateOf { if (mine || dragging != null) "${formatDuration((at() * length).toLong())} / $whole" else whole }
+        }
         Text(
-            if (mine || dragging != null) "$gone / $whole" else whole, Modifier.semantics { contentDescription = "Voice message, $whole" },
+            shown, Modifier.semantics { contentDescription = if (whole.isEmpty()) "Voice message" else "Voice message, $whole" },
             Shade.dim, style = lengthWords, maxLines = 1, softWrap = false,
         )
         if (mine) SpeedButton(hue)
@@ -595,5 +611,5 @@ private fun SpeedButton(hue: Hue) {
             .clickable(onClickLabel = "Change", role = Role.Button, onClick = Playback::nextSpeed)
             .semantics { contentDescription = "Speed $shown" }.defaultMinSize(40.dp, 27.dp).padding(horizontal = 6.dp),
         Alignment.Center,
-    ) { Text(shown, Modifier.clearAndSetSemantics {}, hue.line, style = speedWords, maxLines = 1) }
+    ) { Text(shown, Modifier.melts(shown).clearAndSetSemantics {}, hue.line, style = speedWords, maxLines = 1) }
 }

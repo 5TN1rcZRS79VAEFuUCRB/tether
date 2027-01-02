@@ -7,6 +7,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -42,9 +44,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,9 +70,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -94,6 +104,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import xyz.t3500000.tether.core.faceOf
 import xyz.t3500000.tether.look.AroundWords.Companion.ROUND
 
@@ -281,34 +293,71 @@ fun Modifier.saysSlider(
         setProgress { onValue(it.coerceIn(range)); true }
     }
 
-/** How much of something there is: a thumb to pull along a line. [says] is for screen readers. */
+/** How much of something there is: a thumb to pull along a line. What it says to screen readers is up to [modifier]. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Slide(
-    value: Float,
+    value: () -> Float,
     range: ClosedFloatingPointRange<Float>,
-    says: String,
     modifier: Modifier = Modifier,
     colour: Color = LocalMine.current.line,
-    /** What it's set to, where that isn't so much of a hundred. */
-    now: String? = null,
+    /** A finger takes hold of it, or lets go of it. */
+    onHold: (Boolean) -> Unit = {},
     onValue: (Float) -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
-    val state = remember(range) { SliderState(value, trackRange = range) }
-    state.value = value
+    val scope = rememberCoroutineScope()
+    val along = remember { Along(scope) }
+    val state = remember(range) { SliderState(value(), trackRange = range) }
+    var held by remember { mutableStateOf(false) }
+    var wide by remember { mutableIntStateOf(0) }
+    val now by rememberUpdatedState(value)
+    val holds by rememberUpdatedState(onHold)
+    // Keys go on from there. It's too much work to have that right in each picture: what's seen is drawn beside it.
+    LaunchedEffect(state) {
+        snapshotFlow { now() to held }.collect { (there, taken) ->
+            if (!taken) state.value = there
+            delay(200)
+        }
+    }
+    // Where the finger is, also where it can't be set to just that.
+    fun part() = along.place((((if (held) state.value else now()) - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f))
+    val turned = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val fingers = Modifier.pointerInput(state) {
+        fun hold(on: Boolean) {
+            if (on) state.value = now()
+            held = on
+            along.hold(on)
+            holds(on)
+        }
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            hold(true)
+            try {
+                while (awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }) Unit
+            } finally {
+                hold(false)
+            }
+        }
+    }
     Slider(
-        state, onValue, modifier.saysSlider(says, now, value, range, onValue),
+        state, { state.value = it; onValue(it) }, modifier.then(fingers),
         interactionSource = source,
-        thumb = { Box(Modifier.size(20.dp).clip(CircleShape).background(colour).indication(source, Pressed)) },
+        thumb = {
+            Box(
+                Modifier.graphicsLayer {
+                    val away = wide * part() - (wide * state.coercedValueAsFraction).roundToInt()
+                    translationX = if (turned) -away else away
+                }.size(20.dp).clip(CircleShape).background(colour).indication(source, Pressed),
+            )
+        },
         track = {
             Box(
-                Modifier.fillMaxWidth().height(4.dp).drawBehind {
+                Modifier.fillMaxWidth().height(4.dp).onSizeChanged { wide = it.width }.drawBehind {
                     val round = CornerRadius(size.height / 2)
                     drawRoundRect(Shade.highest, cornerRadius = round)
-                    val until = Size(size.width * state.coercedValueAsFraction, size.height)
-                    val from = if (layoutDirection == LayoutDirection.Rtl) size.width - until.width else 0f
-                    drawRoundRect(colour, Offset(from, 0f), until, round)
+                    val until = Size(size.width * part(), size.height)
+                    drawRoundRect(colour, Offset(if (turned) size.width - until.width else 0f, 0f), until, round)
                 },
             )
         },

@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +33,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -52,6 +52,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,6 +105,7 @@ import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.Inked
 import xyz.t3500000.tether.look.LocalOrigins
 import xyz.t3500000.tether.look.Looks
+import xyz.t3500000.tether.look.Playhead
 import xyz.t3500000.tether.look.QuietButton
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
@@ -112,6 +114,7 @@ import xyz.t3500000.tether.look.Slide
 import xyz.t3500000.tether.look.drawn
 import xyz.t3500000.tether.look.goesAway
 import xyz.t3500000.tether.look.look
+import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.pulls
 import xyz.t3500000.tether.look.saysWhere
 import xyz.t3500000.tether.look.shown
@@ -253,9 +256,16 @@ fun Viewer(
                     if (onForward != null && message != null) SignButton("Forward", Sign.Forward) { onForward(message) }
                 }
                 val caption = sight.attachment.caption
+                var said by remember { mutableStateOf(caption) }
                 // A video has its own things down there.
-                Under(bars && rests && caption != null && !sight.attachment.mime.startsWith("video/")) {
-                    Text(caption.orEmpty(), Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()), Shade.ink, style = captionWords)
+                val says = caption != null && !sight.attachment.mime.startsWith("video/")
+                if (says) said = caption
+                Under(bars && rests && says) {
+                    val scroll = remember(said) { ScrollState(0) }
+                    Text(
+                        said.orEmpty(), Modifier.melts(said).fillMaxWidth().heightIn(max = 160.dp).verticalScroll(scroll),
+                        Shade.ink, style = captionWords,
+                    )
                 }
             }
         }
@@ -302,7 +312,10 @@ private fun BoxScope.Over(shown: Boolean, name: String?, detail: String?, onClos
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SignButton("Close", Sign.ArrowLeft, across = 23.dp, onClick = onClose)
-                Column(Modifier.weight(1f).padding(horizontal = 6.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(1.dp)) {
+                Column(
+                    Modifier.weight(1f).melts(name to detail).padding(horizontal = 6.dp).semantics(mergeDescendants = true) {},
+                    Arrangement.spacedBy(1.dp),
+                ) {
                     name?.let { Text(it, style = nameWords, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     detail?.let { Text(it, color = Shade.dim, style = dateWords, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
@@ -358,20 +371,21 @@ private fun PicturePage(
     LaunchedEffect(current) { if (!current) zoom.reset() }
     LaunchedEffect(zoom.zoomed, current) { if (current) onZoomed(zoom.zoomed) }
     val picture = large ?: small
-    if (picture == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (failed) Text("Couldn't load this picture.", color = Shade.dim, style = problemWords)
-            else FetchRing(rememberFetched(client, attachment), color = Shade.ink)
-        }
-        return
-    }
     var arrived by remember { mutableStateOf(flight.arrived) }
     if (flight.arrived) arrived = true
     val moving = if (current && arrived) rememberMoving(client, attachment, 4096) else null
-    Image(
-        moving ?: remember(picture) { BitmapPainter(picture) }, attachment.spoken, Modifier.fillMaxSize().zooms(zoom, picture.width / picture.height.toFloat(), onTap),
-        contentScale = ContentScale.Fit,
-    )
+    Box(Modifier.fillMaxSize().melts((picture == null) to failed), Alignment.Center) {
+        if (picture != null) {
+            Image(
+                moving ?: remember(picture) { BitmapPainter(picture) }, attachment.spoken,
+                Modifier.fillMaxSize().zooms(zoom, picture.width / picture.height.toFloat(), onTap), contentScale = ContentScale.Fit,
+            )
+        } else if (failed) {
+            Text("Couldn't load this picture.", color = Shade.dim, style = problemWords)
+        } else {
+            FetchRing(rememberFetched(client, attachment), color = Shade.ink)
+        }
+    }
 }
 
 /** One video: its first frame until it plays, which the one that was tapped does at once. */
@@ -414,13 +428,11 @@ private fun VideoPage(
             VideoPlayer(ready, bars, attachment.caption, onBars, { rolling = true }) { film = null; wanted = false; failed = true }
             // That's what it is in its place, too.
             if (flight.leaving) still(Modifier.graphicsLayer { alpha = 1 - flight.out })
-            return@Box
+        } else {
+            val watched = Modifier.semantics { contentDescription = attachment.spoken; onClick("play") { wanted = true; true } }
+            Box(Modifier.fillMaxSize().then(watched).clickable(interactionSource = null, indication = null) { onBars(!bars) })
         }
-        val watched = Modifier.semantics { contentDescription = attachment.spoken; onClick("play") { wanted = true; true } }
-        Box(
-            Modifier.fillMaxSize().then(watched).clickable(interactionSource = null, indication = null) { onBars(!bars) },
-            contentAlignment = Alignment.Center,
-        ) {
+        Box(Modifier.melts(listOf(failed, flight.arrived, ready == null, wanted)), Alignment.Center) {
             when {
                 failed -> Column(
                     Modifier.background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(14.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
@@ -432,6 +444,7 @@ private fun VideoPage(
                 }
                 // The sign on it goes while it grows.
                 !flight.arrived -> Box(Modifier.fillMaxSize().graphicsLayer { with(flight) { goes() } }, Alignment.Center) { PlayMark() }
+                ready != null -> Unit
                 wanted -> FetchRing(rememberFetched(client, attachment), color = Shade.ink)
                 else -> PlayButton(false) { wanted = true }
             }
@@ -484,15 +497,25 @@ private fun VideoPlayer(
     var ready by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var shape by remember { mutableFloatStateOf(16f / 9f) }
-    var position by remember { mutableIntStateOf(0) }
+    /** Where it's at, in milliseconds, for the next picture of its slider. */
+    var place by remember { mutableFloatStateOf(0f) }
+    val head = remember { Playhead() }
+    var ended by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf<TextureView?>(null) }
     val failed by rememberUpdatedState(onError)
     val rolls by rememberUpdatedState(onRolling)
     val setBars by rememberUpdatedState(onBars)
     val context = LocalContext.current
+    fun goTo(to: Int) {
+        ended = false
+        head.goesTo(to)
+        place = to.toFloat()
+    }
+    val along = remember { TakenAlong(player, { playing }, ::goTo) }
     fun setPlaying(on: Boolean) {
         if (!ready || on == playing) return
         if (on) {
+            if (ended) goTo(0)
             Playback.claim(player) { setPlaying(false) }
             // One without sound leaves the music alone.
             if (player.trackInfo.any { it.trackType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO }) {
@@ -513,11 +536,13 @@ private fun VideoPlayer(
         player.setOnCompletionListener {
             Sound.giveBack()
             playing = false
-            position = player.duration.coerceAtLeast(0)
+            goTo(player.duration.coerceAtLeast(0))
+            ended = true
             // To watch it again, or go.
             setBars(true)
         }
         player.setOnInfoListener { _, what, _ -> (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START).also { if (it) rolls() } }
+        player.setOnSeekCompleteListener { if (ready) along.there() }
         player.setOnErrorListener { _, _, _ -> failed(); true }
         runCatching { player.setDataSource(film); player.prepareAsync() }.onFailure { failed() }
         onDispose {
@@ -527,18 +552,19 @@ private fun VideoPlayer(
             player.release()
         }
     }
-    LaunchedEffect(playing) {
-        view?.keepScreenOn = playing
-        while (playing && ready) {
-            position = player.currentPosition
-            delay(250)
+    LaunchedEffect(playing) { view?.keepScreenOn = playing }
+    val seen = playing && ready && bars && along.goal == null
+    LaunchedEffect(seen) {
+        while (seen) {
+            if (Looks.still) delay(250)
+            withFrameNanos { place = head.next(it, 1f, player::getCurrentPosition) }
         }
     }
     var touched by remember { mutableIntStateOf(0) }
     val aloud = readAloud()
-    // Out of its way, unless something there was just touched.
-    LaunchedEffect(playing, bars, touched) {
-        if (!playing || !bars || aloud) return@LaunchedEffect
+    // Out of its way, unless something there is touched, or was just now.
+    LaunchedEffect(playing, bars, touched, along.held) {
+        if (!playing || !bars || aloud || along.held) return@LaunchedEffect
         delay(BARS_STAY)
         setBars(false)
     }
@@ -575,30 +601,75 @@ private fun VideoPlayer(
         AnimatedVisibility(bars && ready, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
             PlayButton(playing) { setPlaying(!playing) }
         }
-        Under(bars) {
+        Under(bars && ready) {
             caption?.let { Text(it, color = Shade.ink, style = captionWords, maxLines = 3, overflow = TextOverflow.Ellipsis) }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 val length = if (ready) player.duration.coerceAtLeast(1) else 1
                 val whole = formatDuration(length.toLong())
-                val at = position.toFloat().coerceIn(0f, length.toFloat())
+                val at = { (along.goal?.toFloat() ?: place).coerceIn(0f, length.toFloat()) }
                 fun move(to: Float) {
                     if (!ready) return
                     touched++
-                    position = to.toInt()
-                    // To the very spot: the plain seek goes to the whole picture before it, and
-                    // screen recordings can have one at the start only.
-                    player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
+                    ended = false
+                    along.take(to.toInt())
                 }
-                Text(formatDuration(position.toLong()), Modifier.clearAndSetSemantics {}, Shade.ink, style = clockWords)
+                val gone by remember(length) { derivedStateOf { formatDuration(at().toLong()) } }
+                Text(gone, Modifier.clearAndSetSemantics {}, Shade.ink, style = clockWords)
                 Slide(
-                    at, remember(length) { 0f..length.toFloat() }, "Where it's at",
+                    at, remember(length) { 0f..length.toFloat() },
                     Modifier.weight(1f)
-                        .saysWhere(at / length, playing, { "${formatDuration((it * length).toLong())} of $whole" }) { move(it * length) },
-                    Shade.ink,
+                        .saysWhere({ at() / length }, playing, { "${formatDuration((it * length).toLong())} of $whole" }) { move(it * length) },
+                    Shade.ink, onHold = { if (ready) along.hold(it) },
                 ) { move(it) }
                 Text(whole, Modifier.clearAndSetSemantics {}, Shade.ink, style = clockWords)
             }
         }
+    }
+}
+
+/** Takes a video along with its slider, as fast as it can, and lets it play on from where that's let go. */
+private class TakenAlong(private val player: MediaPlayer, private val plays: () -> Boolean, private val onThere: (Int) -> Unit) {
+    /** Where it's to be, in milliseconds, until it's there. */
+    var goal by mutableStateOf<Int?>(null)
+        private set
+
+    /** A finger is on the slider. */
+    var held by mutableStateOf(false)
+        private set
+    private var seeking: Int? = null
+
+    fun hold(on: Boolean) {
+        held = on
+        if (on && plays()) player.pause()
+        if (!on) goesOn()
+    }
+
+    fun take(to: Int) {
+        goal = to
+        seek()
+    }
+
+    private fun seek() {
+        val to = goal ?: return
+        if (seeking != null) return
+        seeking = to
+        // To the very spot: the plain seek goes to the whole picture before it, and
+        // screen recordings can have one at the start only.
+        player.seekTo(to.toLong(), MediaPlayer.SEEK_CLOSEST)
+    }
+
+    /** The player is where it was last sent. */
+    fun there() {
+        val at = seeking
+        seeking = null
+        if (goal != at) seek() else goesOn()
+    }
+
+    private fun goesOn() {
+        if (held || seeking != null) return
+        goal?.let(onThere)
+        goal = null
+        if (plays()) player.start()
     }
 }
 

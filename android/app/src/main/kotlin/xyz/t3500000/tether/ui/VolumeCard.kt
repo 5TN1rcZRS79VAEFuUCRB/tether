@@ -55,6 +55,7 @@ import kotlin.math.roundToInt
 import xyz.t3500000.tether.calls.Calls
 import xyz.t3500000.tether.calls.Tile
 import xyz.t3500000.tether.calls.Volumes
+import xyz.t3500000.tether.look.Fades
 import xyz.t3500000.tether.look.Ground
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
@@ -64,6 +65,7 @@ import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.Slide
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.of
+import xyz.t3500000.tether.look.saysSlider
 
 // How loud everybody in a call is.
 
@@ -167,7 +169,7 @@ private fun VolumeRow(calls: Calls, tile: Tile) {
             Box(Modifier.weight(1f).clearAndSetSemantics {}) {
                 Text(tile.name, style = words.of(hue), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
             }
-            if (level != Volumes.NORMAL) {
+            Fades(level != Volumes.NORMAL) {
                 Text(
                     "Reset", Modifier.clickable(null, null, role = Role.Button) { calls.setVolume(tile, Volumes.NORMAL) },
                     style = look(13.5, FontWeight.SemiBold), maxLines = 1,
@@ -177,9 +179,9 @@ private fun VolumeRow(calls: Calls, tile: Tile) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(loudSign(level), null, tint = Shade.dim, across = 20.dp)
-            Slide(level, 0f..Volumes.LOUDEST, tile.volume, Modifier.weight(1f), hue.line, percent) {
-                calls.setVolume(tile, (it * 20).roundToInt() / 20f)
-            }
+            val range = 0f..Volumes.LOUDEST
+            fun set(to: Float) = calls.setVolume(tile, (to * 20).roundToInt() / 20f)
+            Slide({ level }, range, Modifier.weight(1f).saysSlider(tile.volume, percent, level, range, ::set), hue.line) { set(it) }
         }
     }
 }

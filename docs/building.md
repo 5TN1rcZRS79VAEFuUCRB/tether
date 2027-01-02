@@ -244,8 +244,10 @@ from the message box to their places meanwhile, by the same clock
 What gets higher or lower, like the message box, does so gently
 (`look/Eased.kt`, `look/AroundWords.kt`), and what changes in its place turns
 into what it's like then (`look/Melts.kt`): how it looked before is kept as a
-picture, which goes while the new one comes. With Android's animations off none
-of this is even begun.
+picture, which goes while the new one comes. The line of something that plays or
+is recorded, and every slider, goes on with each picture of the screen
+(`look/Along.kt`), however seldom the player says where it is. With Android's
+animations off none of this is even begun.
 
 Android compiles an app's code by and by, most of it only in a night on the
 charger, and until then everything moves in jerks. What's compiled from the

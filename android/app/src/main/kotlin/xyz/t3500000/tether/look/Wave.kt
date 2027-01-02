@@ -13,11 +13,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
@@ -33,7 +37,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
-import kotlin.math.min
 import kotlin.math.roundToInt
 import xyz.t3500000.tether.core.swings
 
@@ -50,7 +53,7 @@ private const val PIECE = 5f
  */
 @Composable
 fun Wave(
-    at: Float,
+    at: () -> Float,
     hue: Hue,
     /** From its start to its end, if anybody knows. */
     loudness: ByteArray,
@@ -64,13 +67,25 @@ fun Wave(
     val move by rememberUpdatedState(onMove)
     val end by rememberUpdatedState(onEnd)
     val turned = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val scope = rememberCoroutineScope()
+    val along = remember { Along(scope) }
     fun PointerInputScope.part(x: Float) = (x / size.width).coerceIn(0f, 1f).let { if (turned) 1 - it else it }
     Box(
         modifier.height(26.dp)
-            .pointerInput(turned) { detectTapGestures { end(part(it.x)) } }
+            .pointerInput(turned) {
+                detectTapGestures {
+                    along.hold(true)
+                    end(part(it.x))
+                    along.hold(false)
+                }
+            }
             .pointerInput(turned) {
                 var last = 0f
-                detectHorizontalDragGestures({ last = part(it.x) }, { end(last) }, { end(last) }) { change, _ ->
+                fun done() {
+                    along.hold(false)
+                    end(last)
+                }
+                detectHorizontalDragGestures({ along.hold(true); last = part(it.x) }, ::done, ::done) { change, _ ->
                     last = part(change.position.x)
                     move(last)
                 }
@@ -81,7 +96,8 @@ fun Wave(
                 val line = swinging(wide, loudness)
                 val colours = Brush.horizontalGradient(hue.both, 0f, wide)
                 onDrawBehind {
-                    val gone = wide * now.coerceIn(0f, 1f)
+                    // At its start it's at rest: there it is at once, when another one plays.
+                    val gone = wide * now().let { if (it > 0) along.place(it) else 0f.also { along.rest() } }
                     alongside {
                         translate(THICK / 2, high / 2) {
                             clipRect(-THICK, -high, gone, high) { drawPath(line, colours, style = voiceLine) }
@@ -98,13 +114,13 @@ fun Wave(
  * that would be read out again and again, over what's to be heard. So then it only says from where it plays.
  */
 @Composable
-fun Modifier.saysWhere(at: Float, playing: Boolean, words: (Float) -> String, onEnd: (Float) -> Unit): Modifier {
+fun Modifier.saysWhere(at: () -> Float, playing: Boolean, words: (Float) -> String, onEnd: (Float) -> Unit): Modifier {
     val now by rememberUpdatedState(at)
     val end by rememberUpdatedState(onEnd)
-    var from by remember(playing) { mutableFloatStateOf(at) }
-    val said = if (playing) from else at
+    var from by remember(playing) { mutableFloatStateOf(Snapshot.withoutReadObservation(at)) }
+    val said = if (playing) from else at()
     return saysSlider("Where it's at", if (playing) "Playing from ${words(said)}" else words(said), said, 0f..1f) { to ->
-        from = stepped(to, said, now)
+        from = stepped(to, said, now())
         end(from)
     }
 }
@@ -124,9 +140,47 @@ private fun swinging(wide: Float, loudness: ByteArray) = Path().apply {
     }
 }
 
-/** How loud the last moments of a recording were: your line swings with it, the newest at the end. */
+/** How loud the last moments of a recording were, for each picture there is of them. */
+@Stable
+class Lately {
+    private val levels = ArrayDeque<Float>()
+
+    /** When the next one is due, and how far the newest has come in by now, of 1. */
+    private var next = 0L
+    private var come by mutableFloatStateOf(1f)
+    private var count by mutableIntStateOf(0)
+
+    /** For the picture of [now], in nanoseconds. [loudness] is how loud it has been since that was asked last, of 1. */
+    fun next(now: Long, loudness: () -> Float) {
+        if (now >= next) {
+            levels.addFirst(loudness())
+            if (levels.size > MOST) levels.removeLast()
+            next = (if (now - next < EVERY) next else now) + EVERY
+            count++
+        }
+        come = if (Looks.still) 1f else 1 - (next - now).toFloat() / EVERY
+    }
+
+    /** How loud it is to be seen, so many places from the newest: little by little it gets from the one before to its own. */
+    internal fun level(at: Int): Float {
+        count
+        val before = levels.getOrElse(at + 1) { 0f }
+        return before + (levels.getOrElse(at) { 0f } - before) * come
+    }
+
+    private companion object {
+        /** As many as fit on the widest screen. */
+        const val MOST = 160
+        const val EVERY = 80_000_000L
+    }
+}
+
+/**
+ * How loud the last moments of a recording were: your line swings with it, the newest at the end. Where something is up it
+ * stays up, however many come after it: the line swings in its place, and only how far goes along it.
+ */
 @Composable
-fun Levels(levels: List<Float>, modifier: Modifier = Modifier) {
+fun Levels(lately: Lately, modifier: Modifier = Modifier) {
     val mine = LocalMine.current
     Canvas(modifier.height(28.dp)) {
         val apart = 7f
@@ -136,17 +190,17 @@ fun Levels(levels: List<Float>, modifier: Modifier = Modifier) {
             moveTo(wide, middle)
             var x = wide
             var y = middle
-            // Up and down from one to the next.
-            for (at in levels.indices) {
+            var at = 0
+            // Up and down from one to the next, until it's out of sight.
+            while (x > 0) {
                 val toX = wide - (at + 1) * apart
-                if (toX <= -apart) break
-                val toY = middle + (if (at % 2 == 0) -1 else 1) * levels[levels.lastIndex - at] * (middle - 2)
+                val toY = middle + (if (at % 2 == 0) -1 else 1) * lately.level(at) * (middle - 2)
                 val half = (x + toX) / 2
                 cubicTo(half, y, half, toY, toX, toY)
                 x = toX
                 y = toY
+                at++
             }
-            lineTo(min(x, 0f), if (x > 0) middle else y)
         }
         val colours = Brush.horizontalGradient(mine.both, 0f, wide)
         alongside { clipRect(0f, 0f, wide, middle * 2) { drawPath(line, colours, style = voiceLine) } }

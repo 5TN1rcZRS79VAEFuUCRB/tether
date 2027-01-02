@@ -266,7 +266,7 @@ internal fun Composer(
                             SignButton("Take Photo", Sign.Camera, room = 38.dp, tint = Shade.dim, enabled = enabled, onClick = onCamera)
                         }
                     }
-                    if (recorder != null) RecordingBar(recorder, held, slid, Modifier.matchParentSize())
+                    if (recorder != null) RecordingBar(Recorded(recorder, held, slid), Modifier.matchParentSize())
                 }
                 if (recorder != null || draft.isBlank() && !picks.any) {
                     RecordButton(recorder, held, enabled, onRecord, { held = it }, { slid = it }, onCancelRecording, onSendRecording)
