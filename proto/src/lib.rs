@@ -400,6 +400,17 @@ pub struct BlobUploaded {
     pub blob_id: String,
 }
 
+/// `GET /v1/server`: that there's a Tether server here, and what to know
+/// before signing up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    /// Its version.
+    pub tether: String,
+    /// Signing up needs an invite code.
+    #[serde(default)]
+    pub invite_only: bool,
+}
+
 /// `POST /v1/push`: where to wake this device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterPush {

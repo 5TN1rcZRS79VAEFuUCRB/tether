@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use clap::Subcommand;
-use rand::RngCore;
+use rand::seq::SliceRandom;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
@@ -87,6 +87,23 @@ pub fn delete_account(connection: &mut Connection, username: &str) -> AppResult<
     Ok(Some(Deleted { blobs, deliveries, devices, calls }))
 }
 
+/// Something like "k7f2-m9qd-x4tw": people read it out to each other, so
+/// there's nothing in it that looks like something else. Nor are there vowels:
+/// they would make words.
+fn invite_code() -> String {
+    let mut random = rand::thread_rng();
+    let mut letter = || char::from(*b"23456789bcdfghjkmnpqrstvwxyz".choose(&mut random).expect("there are some"));
+    [0; 3].map(|_| [0; 4].map(|_| letter()).iter().collect::<String>()).join("-")
+}
+
+/// A code as it's written above, however it was typed: phones like to begin
+/// with a capital letter, and people leave the dashes out.
+pub fn as_written(typed: &str) -> String {
+    let letters: Vec<_> = typed.chars().filter(char::is_ascii_alphanumeric).collect();
+    let parts: Vec<_> = letters.chunks(4).map(|part| part.iter().collect::<String>().to_lowercase()).collect();
+    parts.join("-")
+}
+
 pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {
     db.with(|connection| {
         match action {
@@ -134,9 +151,7 @@ pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {
                 println!("{}", if changed > 0 { "resolved" } else { "no such report" });
             }
             Action::Invite => {
-                let mut bytes = [0u8; 9];
-                rand::thread_rng().fill_bytes(&mut bytes);
-                let code = tether_proto::b64::encode(&bytes);
+                let code = invite_code();
                 connection
                     .execute("INSERT INTO invites (code, created_at) VALUES (?1, ?2)", params![code, now_ms()])?;
                 println!("{code}");
@@ -181,4 +196,26 @@ pub fn run(db: &Db, blob_dir: &Path, action: Action) -> anyhow::Result<()> {
         Ok(())
     })
     .map_err(|error| anyhow::anyhow!(error.body.message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invite_code_can_be_read_out() {
+        let code = invite_code();
+        let parts: Vec<_> = code.split('-').collect();
+        assert_eq!(parts.iter().map(|part| part.len()).collect::<Vec<_>>(), [4, 4, 4], "{code}");
+        assert!(!code.contains(|letter| "01aeioul".contains(letter)) && code == code.to_lowercase(), "{code}");
+        assert_ne!(code, invite_code());
+    }
+
+    #[test]
+    fn a_code_is_known_however_its_typed() {
+        for typed in ["k7f2-m9qd-x4tw", "K7F2 M9QD X4TW", "k7f2m9qdx4tw", " k7f2–m9qd–x4tw.\n"] {
+            assert_eq!(as_written(typed), "k7f2-m9qd-x4tw", "{typed}");
+        }
+        assert_eq!(as_written(" -\n"), "");
+    }
 }

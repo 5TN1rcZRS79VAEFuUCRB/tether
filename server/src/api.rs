@@ -33,13 +33,14 @@ use tether_proto::{
     InboxKind, InboxPage, KeyPackageCount, LinkApproval, LinkComplete, LinkCreated, LinkInfo, LinkRequest,
     LoginRequest, MessageAccepted, NewDevice, OngoingCall, OngoingCallRequest, OwnDevice, RecoverInfo, RecoverRequest,
     RecoverStart, RegisterPush, RegisterRequest, ReportRequest, SendCommit, SendMessage, SendProposal, SendSignal,
-    SessionResponse, SetBackup, SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo,
+    ServerInfo, SessionResponse, SetBackup, SetPicture, SetRecovery, StreamEvent, UploadKeyPackages, UserInfo,
     cert::DeviceCertificate,
 };
 use tokio::io::AsyncWriteExt;
 use tower_http::services::ServeFile;
 
 use crate::{
+    admin,
     config::Config,
     db::{Db, now_ms, setting},
     ds::{self, Delivery, DeviceRef},
@@ -399,6 +400,7 @@ async fn to_the_end(request: axum::extract::Request, next: axum::middleware::Nex
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/health", get(|| async { "ok" }))
+        .route("/v1/server", get(server_info))
         .route("/v1/updates", get(updates))
         .route("/v1/register", post(register))
         .route("/v1/auth/challenge", post(challenge))
@@ -603,6 +605,19 @@ fn insert_device(
     Ok(())
 }
 
+/// Anyone may ask, to see whether this is a Tether server.
+async fn server_info(State(state): State<AppState>) -> AppResult<Json<ServerInfo>> {
+    let default = state.config.signup.invite_only;
+    let invite_only = state.db.call(move |connection| Ok(invite_only(connection, default)?)).await?;
+    Ok(Json(ServerInfo { tether: env!("CARGO_PKG_VERSION").into(), invite_only }))
+}
+
+/// Whether signing up needs an invite code: what the settings say, unless
+/// `admin signups` said something else since.
+fn invite_only(connection: &Connection, default: bool) -> rusqlite::Result<bool> {
+    Ok(setting(connection, "invite_only")?.map_or(default, |value| value == "true"))
+}
+
 /// The newest release of the apps, if the server knows one. Anyone may ask.
 async fn updates(State(state): State<AppState>) -> Json<Option<tether_proto::Release>> {
     Json(state.releases.latest())
@@ -648,16 +663,18 @@ async fn register(
         .db
         .call(move |connection| {
             let transaction = connection.transaction()?;
-            let invite_only =
-                setting(&transaction, "invite_only")?.map(|value| value == "true").unwrap_or(invite_only_default);
-            if invite_only {
+            if invite_only(&transaction, invite_only_default)? {
                 let code = request.invite_code.as_deref().unwrap_or_default();
                 let used = transaction.execute(
-                    "UPDATE invites SET used_by = ?2 WHERE code = ?1 AND used_by IS NULL",
-                    params![code, request.user_id],
+                    "UPDATE invites SET used_by = ?3 WHERE code IN (?1, ?2) AND used_by IS NULL",
+                    params![code, admin::as_written(code), request.user_id],
                 )?;
                 if used == 0 {
-                    return Err(AppError::forbidden("invite_needed", "Signing up needs an invite code right now."));
+                    let why = match code {
+                        "" => "Signing up needs an invite code.",
+                        _ => "That invite code isn't right, or it was used already.",
+                    };
+                    return Err(AppError::forbidden("invite_needed", why));
                 }
             }
             let inserted = transaction.execute(
@@ -2282,7 +2299,7 @@ async fn delete_account(
             if request.username != username {
                 return Err(AppError::bad_request("wrong_username", "That isn't your username."));
             }
-            crate::admin::delete_account(connection, &username)
+            admin::delete_account(connection, &username)
         })
         .await?;
     if let Some(deleted) = deleted {
