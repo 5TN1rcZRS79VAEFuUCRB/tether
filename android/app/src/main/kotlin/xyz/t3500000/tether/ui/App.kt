@@ -448,7 +448,7 @@ private fun Signedin(
                 page == EMOJIS -> EmojisPage(tether, client, ::back)
                 page == BLOCKED -> BlockedPage(tether, client, ::back)
                 page == CREDITS -> CreditsPage(::back)
-                page == LINK -> LinkDevicePage(client, ::back)
+                page == LINK -> LinkDevicePage(tether, client, ::back)
                 page == SHARE -> {
                     SharePage(tether, client, ::back) { chat ->
                         tether.sharing.value = tether.shareRequest.value?.let { chat to it }

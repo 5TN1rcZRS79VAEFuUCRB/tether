@@ -463,11 +463,12 @@ class Tether(private val app: Application) {
         }
     }
 
-    private fun config(): ClientConfig {
+    /** An account that's here already stays on the server it's on. */
+    private fun config(server: String = serverUrl): ClientConfig {
         val account = File(app.filesDir, "account")
         // Copied here from another phone, where the key stayed.
         if (account.exists() && !DbKey.exists(app)) account.deleteRecursively()
-        return ClientConfig(serverUrl, account.path, DbKey.get(app))
+        return ClientConfig(server, account.path, DbKey.get(app))
     }
 
     private val deviceName: String
@@ -475,21 +476,22 @@ class Tether(private val app: Application) {
             .distinct()
             .joinToString(" ")
 
-    suspend fun signUp(username: String) {
-        val config = withContext(Dispatchers.IO) { config() }
-        signedIn(registerAccount(config, username.trim(), deviceName, "android", null))
+    /** Some servers want an invite code for it. */
+    suspend fun signUp(server: String, username: String, inviteCode: String?) {
+        val config = withContext(Dispatchers.IO) { config(server) }
+        signedIn(registerAccount(config, username.trim(), deviceName, "android", inviteCode))
     }
 
-    suspend fun startLinking(): PendingLink {
-        val config = withContext(Dispatchers.IO) { config() }
+    suspend fun startLinking(server: String): PendingLink {
+        val config = withContext(Dispatchers.IO) { config(server) }
         return beginLinking(config, deviceName, "android")
     }
 
     suspend fun finishLinking(pending: PendingLink) = signedIn(pending.wait())
 
     /** Restore an account with its recovery key; its other devices are signed out. */
-    suspend fun restore(username: String, recoveryKey: String) {
-        val config = withContext(Dispatchers.IO) { config() }
+    suspend fun restore(server: String, username: String, recoveryKey: String) {
+        val config = withContext(Dispatchers.IO) { config(server) }
         signedIn(recoverAccount(config, username.trim(), recoveryKey, deviceName, "android"))
     }
 

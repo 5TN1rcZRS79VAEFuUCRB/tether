@@ -79,6 +79,7 @@ import xyz.t3500000.tether.core.Event
 import xyz.t3500000.tether.core.NotificationContent
 import xyz.t3500000.tether.core.NotificationSettings
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.core.serverName
 import xyz.t3500000.tether.look.Above
 import xyz.t3500000.tether.look.Ask
 import xyz.t3500000.tether.look.Bunch
@@ -201,7 +202,7 @@ private fun AboutYou(tether: Tether, client: TetherClient, onEmojis: () -> Unit,
         RowButton("Privacy Policy", leaves = true) { runCatching { uris.openUri(PRIVACY) } }
         RowButton("Terms of Use", leaves = true) { runCatching { uris.openUri(TERMS) } }
         RowButton("Credits", goes = true, onClick = onCredits)
-        Fact("Server", me.serverUrl.substringAfter("://"))
+        Fact("Server", serverName(me.serverUrl))
         version?.let { Fact("Version", it + VERSION_FROM) }
     }
     Bunch { RowButton("Delete Account", Sign.Trash2, colour = Shade.bad) { deleting = true } }
@@ -257,10 +258,16 @@ private fun YourPicture(tether: Tether, client: TetherClient, me: Account) {
                 else Icon(Sign.Camera, if (picture == null) "Choose Picture" else "Change Picture", tint = mine.on, across = 19.dp)
             }
         }
-        Text(
-            "@${me.username}", Modifier.semantics { heading() }, style = title(22.0), maxLines = 1, softWrap = false,
-            autoSize = fits(13.0, 22.0),
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "@${me.username}", Modifier.semantics { heading() }, style = title(22.0), maxLines = 1, softWrap = false,
+                autoSize = fits(13.0, 22.0),
+            )
+            // Most people are on Tether's own.
+            client.otherServer(tether.serverUrl)?.let {
+                Text("on $it", Modifier.padding(top = 2.dp), Shade.dim, textAlign = TextAlign.Center, style = look(15.0))
+            }
+        }
         Text(
             "Only the people you talk to can see your picture: it's end-to-end encrypted.",
             Modifier.widthIn(max = 420.dp), Shade.dim, textAlign = TextAlign.Center, style = look(13.5),
@@ -497,7 +504,7 @@ private fun SignOut(tether: Tether, client: TetherClient, alone: Boolean, onKey:
 
 /** Another device of yours: the code it shows, typed here. */
 @Composable
-fun LinkDevicePage(client: TetherClient, onBack: () -> Unit) {
+fun LinkDevicePage(tether: Tether, client: TetherClient, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var code by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -523,7 +530,7 @@ fun LinkDevicePage(client: TetherClient, onBack: () -> Unit) {
     ) { padding ->
         if (linked) return@Page Middle(padding) { Nothing("Linked", Sign.Check, "Your chats appear on it in a moment.") }
         Rows(padding) {
-            Text("On the new device, choose “I Already Have One”, then type the 12-digit code it shows.", style = look(15.0))
+            Text(remember { client.howToLink(tether.serverUrl) }, style = look(15.0))
             Field(
                 code, { typed -> code = typed.filter { it in '0'..'9' }.take(12); error = null }, "1234-5678-9012", Modifier.focusedAtOnce(), !busy,
                 says = "Link code", problem = error, style = look(20.0).copy(fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center),
