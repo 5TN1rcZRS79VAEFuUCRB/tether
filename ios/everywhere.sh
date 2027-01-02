@@ -18,7 +18,14 @@ if [ "${1:-}" = --one ]; then
     xcrun simctl list devices | grep -qF " $name (" || xcrun simctl create "$name" "$type" "$runtime" > /dev/null
     case $part in chat) export ONLY=$long;; rest) export SKIP=$long;; esac
     began=$(date +%s) said=passed
-    PORT=$port NAME=$label IOS=$ios DEVICE=$name bash ios/test.sh "$kind" > "$out/$label.log" 2>&1 || said=FAILED
+    for last in "" yes; do
+        status=0
+        PORT=$port NAME=$label IOS=$ios DEVICE=$name bash ios/test.sh "$kind" > "$out/$label.log" 2>&1 || status=$?
+        # Held up by iOS, not by the app: once more, as new.
+        if [ $status != 75 ] || [ -n "$last" ]; then break; fi
+        echo "$label: iOS lost the end of an animation, so it starts again"
+    done
+    [ $status = 0 ] || said=FAILED
     xcrun xcresulttool export attachments --path "ios/build/$label.xcresult" --output-path "$out/$label" > /dev/null 2>&1 || true
     echo "$label: $said, $((($(date +%s) - began + 30) / 60)) minutes"
     grep '^failed:' "$out/$label.log" || true

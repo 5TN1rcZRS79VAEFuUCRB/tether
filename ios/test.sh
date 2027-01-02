@@ -275,6 +275,17 @@ failed() {
         sleep 1
     done
 }
+
+# Now and then iOS 27 never says that one of its own animations is over when the display turns. The app goes on as if
+# nothing was, but the tests wait a minute for that before everything they press, and fail. Exit code 75 says so.
+held() {
+    until [ "$(grep -c "App animations complete notification not received" "$work/tests.log" 2> /dev/null)" -ge 3 ]; do sleep 5; done
+    touch "$work/held"
+    pkill -f "xcodebuild test-without-building .*/$label.xcresult"
+}
+held > /dev/null 2>&1 &
+pids+=($!)
+
 # Everything, unless told which (then as many as named).
 which=(-skip-testing:TetherUITests/StoreScreenshots -skip-testing:TetherUITests/ChatTests/testQuickly)
 for name in ${SKIP:-}; do which+=("-skip-testing:$name"); done
@@ -283,6 +294,7 @@ if [ -n "${ONLY:-}" ]; then which=(); for name in $ONLY; do which+=("-only-testi
 NSUnbufferedIO=YES xcodebuild test-without-building "${test[@]}" -resultBundlePath "ios/build/$label.xcresult" \
     "${which[@]}" -parallel-testing-enabled NO 2>&1 | tee "$work/tests.log" | failed || {
     status=$?
+    [ ! -e "$work/held" ] || { echo "iOS lost the end of an animation"; exit 75; }
     tail -n 30 "$work/tests.log"
     xcrun xcresulttool get test-results summary --path "ios/build/$label.xcresult" | python3 -c '
 import json, sys
