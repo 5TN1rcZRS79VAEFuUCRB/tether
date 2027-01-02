@@ -27,7 +27,7 @@ final class CallTests: XCTestCase {
     private var reconnected: [ReconnectMode] = []
 
     func testAVideoIsNoBiggerThanItsShown() async throws {
-        let video = try await callFrom(friendsKey: Self.key)
+        var video = try await callFrom(friendsKey: Self.key)
         show(video, across: 300)
         try await waitFor("the smallest pictures", video) { $0.frameHeight == 180 }
         // Even stretched as far as it may be, the middle one isn't enough for that.
@@ -43,14 +43,23 @@ final class CallTests: XCTestCase {
             try await Task.sleep(for: .seconds(10))
             var (before, now) = (UInt64.max, pictures(video))
             for _ in 0..<6 where now != before {
-                try await Task.sleep(for: .seconds(3))
+                // Five seconds after that the server tells the friend to stop. Not right then: LiveKit may take what
+                // it says next for what it said before.
+                try await Task.sleep(for: .seconds(4))
                 (before, now) = (now, pictures(video))
             }
             XCTAssertEqual(now, before)
             // It's back faster than anybody looks.
             show(video, across: 300)
             let start = Date.now
-            try await waitFor("pictures again", video) { UInt64($0.framesDecoded ?? 0) > before }
+            try await waitFor("pictures again") {
+                // One that has stopped comes anew, as another one, and that's what a call shows then.
+                if let another = friendsVideo, another !== video {
+                    (video, before) = (another, 0)
+                    show(video, across: 300)
+                }
+                return pictures(video) > before
+            }
             back = Date.now.timeIntervalSince(start)
             if back < 3 { break }
         }
@@ -276,12 +285,8 @@ final class CallTests: XCTestCase {
                 said.append(incoming.look(undecryptable: []))
             }
         }
-        var video: RemoteVideoTrack?
-        try await waitFor("the friend's camera") {
-            video = self.room.remoteParticipants.values.first?.trackPublications.values.first?.track as? RemoteVideoTrack
-            return video != nil
-        }
-        return try XCTUnwrap(video)
+        try await waitFor("the friend's camera") { friendsVideo != nil }
+        return try XCTUnwrap(friendsVideo)
     }
 
     private var server: String { ProcessInfo.processInfo.environment["TETHER_TEST_LIVEKIT"] ?? "" }
@@ -352,6 +357,10 @@ final class CallTests: XCTestCase {
         }
     }
 
+    private var friendsVideo: RemoteVideoTrack? {
+        room.remoteParticipants.values.first?.trackPublications.values.first?.track as? RemoteVideoTrack
+    }
+
     private func pictures(_ video: RemoteVideoTrack) -> UInt64 {
         UInt64(video.statistics?.inboundRtpStream.first?.framesDecoded ?? 0)
     }
@@ -367,7 +376,7 @@ final class CallTests: XCTestCase {
         while !here() {
             if Date.now > until {
                 let notes = said.flatMap(\.notes).joined(separator: "\n")
-                let video = room.remoteParticipants.values.first?.trackPublications.values.first?.track?.statistics?.inboundRtpStream.first
+                let video = friendsVideo?.statistics?.inboundRtpStream.first
                 XCTFail("\(what) didn't come; \(video?.frameWidth ?? 0)x\(video?.frameHeight ?? 0), \(video?.framesDecoded ?? 0) pictures; \(notes)")
                 throw CancellationError()
             }
