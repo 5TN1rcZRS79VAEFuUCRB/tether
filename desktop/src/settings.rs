@@ -16,8 +16,8 @@ use tether_core::{Client, Device, Event, server_name};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
-    autostart, call, clock, default_server, dialogs, emojis, look, microphone, notify, people, pictures, rt, ui::Ui,
-    zoom::px,
+    autostart, call, clock, default_server, devices, dialogs, emojis, look, microphone, notify, people, pictures, rt,
+    ui::Ui, zoom::px,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -76,25 +76,23 @@ pub fn show(ui: &Rc<Ui>, open: Page) {
     let right = gtk::Box::new(gtk::Orientation::Vertical, 0);
     right.append(&top);
     right.append(&pages);
+    // One page goes as the next one comes, with what it's called.
+    let right = look::Melts::new(&right);
 
     let list = gtk::Box::new(gtk::Orientation::Vertical, px(2));
     list.add_css_class("settings-list");
-    let calls = ui.calls.clone();
     let mut tabs: Vec<gtk::ToggleButton> = Vec::new();
     for (page, name, icon, content) in [
-        (Page::Account, "You", "avatar-default-symbolic", account(ui, &dialog)),
-        (Page::Look, "Look", "applications-graphics-symbolic", look::settings_page()),
+        (Page::Account, "You", "avatar-default-symbolic", account(ui, &dialog).upcast::<gtk::Widget>()),
+        (Page::Look, "Look", "applications-graphics-symbolic", look::settings_page().upcast()),
+        (Page::Calls, "Calls", "audio-headphones-symbolic", calls(ui).upcast()),
         (
-            Page::Calls,
-            "Calls",
-            "audio-headphones-symbolic",
-            microphone::page(move |change| calls.sound_changed(change)),
+            Page::Notifications,
+            "Notifications",
+            "preferences-system-notifications-symbolic",
+            notify::settings_page(ui).upcast(),
         ),
-        (Page::Notifications, "Notifications", "preferences-system-notifications-symbolic", notify::settings_page(ui)),
     ] {
-        if page == Page::Calls {
-            content.add(&call::keys::group(ui));
-        }
         pages.add_named(&content, Some(page.name()));
         let inside = gtk::Box::new(gtk::Orientation::Horizontal, px(10));
         inside.append(&gtk::Image::from_icon_name(icon));
@@ -103,11 +101,14 @@ pub fn show(ui: &Rc<Ui>, open: Page) {
         tab.set_group(tabs.first());
         tab.connect_active_notify(clone!(
             #[weak]
+            right,
+            #[weak]
             pages,
             #[weak]
             title,
             move |tab| {
                 if tab.is_active() {
+                    right.turn();
                     pages.set_visible_child_name(page.name());
                     title.set_label(name);
                 }
@@ -167,6 +168,26 @@ pub fn show(ui: &Rc<Ui>, open: Page) {
     toasts.set_child(Some(&all));
     dialog.set_child(Some(&toasts));
     dialog.present(Some(&ui.window));
+}
+
+/// What belongs to calls. It comes once it's known which microphones and
+/// speakers there are.
+fn calls(ui: &Rc<Ui>) -> look::Melts {
+    let place = look::Melts::new(&gtk::Box::new(gtk::Orientation::Vertical, 0));
+    glib::spawn_future_local(clone!(
+        #[strong]
+        ui,
+        #[weak]
+        place,
+        async move {
+            let there = gio::spawn_blocking(devices::Devices::now).await.unwrap_or_default();
+            let calls = ui.calls.clone();
+            let page = microphone::page(there, move |change| calls.sound_changed(change));
+            page.add(&call::keys::group(&ui));
+            place.show(&page);
+        }
+    ));
+    place
 }
 
 /// Another page over the ones of the settings, with a way back.

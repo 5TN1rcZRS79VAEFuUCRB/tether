@@ -288,7 +288,9 @@ mod imp {
             if (self.moves() || self.again.get()) && self.ticking.borrow().is_none() {
                 self.set_out();
             }
-            let shown = height > 0;
+            // While it comes out it's there from the beginning, or what has the
+            // keyboard in it would lose it again.
+            let shown = height > 0 || !self.hidden.get();
             child.set_child_visible(shown);
             if shown {
                 // All of it, also what isn't in view yet. Where a small window

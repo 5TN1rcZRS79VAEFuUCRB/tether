@@ -19,6 +19,8 @@ use crate::zoom::px;
 /// what doesn't fly is gone, in seconds.
 const CHANGES: f32 = 0.14;
 const FADES: f32 = 0.12;
+/// How long what's only there now and then takes to come up.
+const COMES: f32 = 0.1;
 /// How long it takes until what's in its way is, and over how much of its way
 /// that comes back.
 const ASIDE: f32 = 0.08;
@@ -243,6 +245,39 @@ impl Air {
         self.goes();
     }
 
+    /// There, or not any more, and neither from one frame to the next. It may
+    /// be somewhere else the next time: it doesn't get in the way of itself.
+    pub fn show(&self, widget: &impl IsA<gtk::Widget>, shown: bool) {
+        let (imp, widget) = (self.imp(), widget.as_ref());
+        if widget.get_visible() == shown {
+            return;
+        }
+        let moves = self.is_mapped() && self.settings().is_gtk_enable_animations();
+        if !shown && moves {
+            self.leave(widget);
+        }
+        imp.coming.borrow_mut().retain(|(one, _)| one.upgrade().is_some_and(|one| one != *widget));
+        widget.set_opacity(if shown && moves { 0.0 } else { 1.0 });
+        widget.set_visible(shown);
+        if shown && moves {
+            imp.coming.borrow_mut().push((widget.downgrade(), 0.0));
+            self.goes();
+        }
+    }
+
+    /// This is about to be gone from where it is. What it looks like stays there
+    /// and fades.
+    pub fn leave(&self, widget: &impl IsA<gtk::Widget>) {
+        if !self.is_mapped() || !self.settings().is_gtk_enable_animations() {
+            return;
+        }
+        let (looks, at) = (looks_of(widget), widget.compute_point(self, &Point::zero()));
+        if let (Some(looks), Some(at)) = (looks, at) {
+            self.imp().leaving.borrow_mut().push(Leaving { looks, at, gone: 0.0 });
+            self.goes();
+        }
+    }
+
     /// Something else is written now where words were still waiting: they'll be
     /// in the chat without having flown there.
     pub fn overwritten(&self) {
@@ -266,6 +301,13 @@ impl Air {
         let ticking = self.add_tick_callback(|air, clock| air.imp().tick(clock.frame_time()));
         imp.ticking.replace(Some(ticking));
     }
+}
+
+/// Something that isn't there any more, as it was where it was.
+struct Leaving {
+    looks: gsk::RenderNode,
+    at: Point,
+    gone: f32,
 }
 
 glib::wrapper! {
@@ -704,6 +746,9 @@ mod imp {
         pub takes: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
         pub(super) hops: RefCell<Vec<Hop>>,
         pub(super) fading: RefCell<Vec<Fading>>,
+        pub(super) leaving: RefCell<Vec<Leaving>>,
+        /// What comes up, and how much of it has by now.
+        pub(super) coming: RefCell<Vec<(glib::WeakRef<gtk::Widget>, f32)>>,
         pub ticking: RefCell<Option<gtk::TickCallbackId>>,
         /// When the last frame was.
         pub last: Cell<Option<i64>>,
@@ -735,6 +780,8 @@ mod imp {
         fn unmap(&self) {
             // Nobody sees it any more: it's all there.
             self.fading.take();
+            self.leaving.take();
+            self.come(f32::INFINITY);
             self.hops.take().into_iter().for_each(Hop::land);
             self.make_way();
             self.parent_unmap();
@@ -750,11 +797,18 @@ mod imp {
             // That's when what belongs in the chat says how it looks.
             self.parent_snapshot(snapshot);
             let (air, hops, fading) = (self.obj(), self.hops.borrow(), self.fading.borrow());
-            if hops.is_empty() && fading.is_empty() {
+            let leaving = self.leaving.borrow();
+            if hops.is_empty() && fading.is_empty() && leaving.is_empty() {
                 return;
             }
             let top = self.list.upgrade().and_then(|list| list.compute_bounds(&*air)).map_or(0.0, |list| list.y());
             snapshot.push_clip(&Rect::new(0.0, top, air.width() as f32, air.height() as f32 - top));
+            for one in &*leaving {
+                snapshot.save();
+                snapshot.translate(&one.at);
+                show(snapshot, &one.looks, 1.0 - one.gone);
+                snapshot.restore();
+            }
             for one in &*fading {
                 one.piece.draw_before(snapshot, 1.0 - one.gone);
             }
@@ -777,13 +831,31 @@ mod imp {
                 one.gone += seconds as f32 / FADES;
                 one.gone < 1.0
             });
+            self.leaving.borrow_mut().retain_mut(|one| {
+                one.gone += seconds as f32 / FADES;
+                one.gone < 1.0
+            });
+            self.come(seconds as f32 / COMES);
             self.make_way();
             self.obj().queue_draw();
-            if self.hops.borrow().is_empty() && self.fading.borrow().is_empty() {
+            let still = self.hops.borrow().len() + self.fading.borrow().len() + self.leaving.borrow().len();
+            if still == 0 && self.coming.borrow().is_empty() {
                 self.ticking.take();
                 return glib::ControlFlow::Break;
             }
             glib::ControlFlow::Continue
+        }
+
+        /// That much more there is to see of what comes up.
+        fn come(&self, more: f32) {
+            let mut coming = self.coming.take();
+            coming.retain_mut(|(widget, shows)| {
+                let Some(widget) = widget.upgrade() else { return false };
+                *shows = (*shows + more).min(1.0);
+                widget.set_opacity((*shows).into());
+                *shows < 1.0
+            });
+            self.coming.borrow_mut().append(&mut coming);
         }
 
         /// There's as much to see of the hint as the words leave of it. What's

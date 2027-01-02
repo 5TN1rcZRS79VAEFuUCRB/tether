@@ -222,7 +222,7 @@ impl ConversationView {
     fn tiles(&self) -> Vec<Tile> {
         let room = self.picked_row.ancestor(gtk::ScrolledWindow::static_type());
         let room = room.and_then(|room| room.compute_bounds(&self.air));
-        let tile = |(pending, tile): (&Pending, gtk::Widget)| {
+        let tile = |pending: &Pending, tile: gtk::Widget| {
             let all = tile.compute_bounds(&self.air)?;
             let looks = gtk::Snapshot::new();
             looks.append_color(&Shade::Higher.rgba(), &Rect::new(0.0, 0.0, all.width(), all.height()));
@@ -239,8 +239,8 @@ impl ConversationView {
                 picture: pending.picture.as_ref().map(size),
             })
         };
-        let tiles = std::iter::successors(self.picked_row.first_child(), gtk::Widget::next_sibling);
-        self.picked.borrow().iter().zip(tiles).filter_map(tile).collect()
+        let shown = |pending: &Pending| pending.tile.borrow().as_ref()?.child();
+        self.picked.borrow().iter().filter_map(|pending| tile(pending, shown(pending)?)).collect()
     }
 
     /// The words as they stand in the box, and whether they can fly.

@@ -338,32 +338,33 @@ toolbarview > .bottom-bar:backdrop > windowhandle {
     background: none;
     outline: none;
 }
-.chats .chat-row > box {
+.chats .chat-row .lies {
     min-height: 58px;
     padding: 0 10px;
     border-radius: 12px;
+    transition: background-color 120ms ease-out;
 }
-.chats .chat-row:focus:focus-visible > box {
+.chats .chat-row:focus:focus-visible .lies {
     outline: 2px solid color-mix(in srgb, var(--accent-color) 50%, transparent);
     outline-offset: -2px;
 }
-.chats .chat-row:hover > box,
-.chats .chat-row.has-open-popup > box {
+.chats .chat-row:hover .lies,
+.chats .chat-row.has-open-popup .lies {
     background-color: var(--up);
 }
-.chats .chat-row:selected > box,
-.chats .chat-row:selected:hover > box {
+.chats .chat-row:selected .lies,
+.chats .chat-row:selected:hover .lies {
     background-color: var(--t2);
 }
 /* Legible over the others. */
-.chats .chat-row.dragged > box {
+.chats .chat-row.dragged .lies {
     background: var(--up2);
 }
 /* Where a chat goes that's being dragged. */
-.chat-row.drop-above > box {
+.chat-row.drop-above .lies {
     box-shadow: inset 0 2px var(--me);
 }
-.chat-row.drop-below > box {
+.chat-row.drop-below .lies {
     box-shadow: inset 0 -2px var(--me);
 }
 .chat-title {
@@ -432,11 +433,11 @@ toolbarview > .bottom-bar:backdrop > windowhandle {
     color: var(--dim);
 }
 /* A call that goes on somewhere. */
-.chats .chat-row.live > box {
+.chats .chat-row.live .lies {
     --under: var(--t2);
     background-color: var(--t2);
 }
-.chats .chat-row.live:hover > box {
+.chats .chat-row.live:hover .lies {
     --under: var(--t3);
     background-color: var(--t3);
 }
@@ -649,6 +650,12 @@ button.title-button:hover .name {
 .message > .content {
     padding: 2px 12px;
     border-radius: 10px;
+}
+/* The pointer goes over them without anything flashing. */
+.message > .content,
+.card-line,
+.link-card {
+    transition: background-color 120ms ease-out;
 }
 .message:hover > .content {
     background-color: alpha(var(--up), 0.6);

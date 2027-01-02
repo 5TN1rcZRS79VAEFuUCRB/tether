@@ -307,6 +307,8 @@ pub struct Ui {
     /// Has its rows glide when their order changes.
     places: look::Places,
     list_stack: gtk::Stack,
+    /// Around it: what's found comes as what isn't goes.
+    list_melts: look::Melts,
     search: gtk::SearchEntry,
     /// "Nothing found", and starting a chat with whoever was typed.
     not_found: adw::StatusPage,
@@ -538,7 +540,8 @@ impl Ui {
         list_stack.add_named(&list_scroller, Some("list"));
         list_stack.add_named(&no_conversations, Some("empty"));
         list_stack.add_named(&not_found, Some("not-found"));
-        list_stack.set_vexpand(true);
+        let list_melts = look::Melts::new(&list_stack);
+        list_melts.set_vexpand(true);
         let search = gtk::SearchEntry::builder().placeholder_text("Search").search_delay(0).build();
 
         // The dialog has a button for a group, too.
@@ -610,7 +613,7 @@ impl Ui {
         sidebar_toolbar.add_bottom_bar(&myself);
         let sidebar_content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sidebar_content.append(&search);
-        sidebar_content.append(&list_stack);
+        sidebar_content.append(&list_melts);
         sidebar_toolbar.set_content(Some(&sidebar_content));
         let sidebar = adw::NavigationPage::builder().title("Tether").child(&sidebar_toolbar).build();
 
@@ -649,6 +652,7 @@ impl Ui {
             list,
             places,
             list_stack,
+            list_melts,
             search,
             not_found,
             others,
@@ -1446,6 +1450,7 @@ impl Ui {
             #[weak(rename_to = ui)]
             self,
             move |_| {
+                ui.list_melts.turn();
                 ui.filter_list();
                 ui.search_messages();
             }
@@ -1618,6 +1623,9 @@ impl Ui {
     }
 
     fn show_hits(&self, hits: &[Hit]) {
+        if !hits.is_empty() || self.hits.is_visible() {
+            self.list_melts.turn();
+        }
         self.hit_list.remove_all();
         for hit in hits {
             if let Ok(conversation) = self.client.conversation(&hit.message.conversation_id) {
@@ -1892,9 +1900,7 @@ impl Ui {
         let from = self.leaving.take().or_else(|| self.place_in_call_with(id));
         let turn = match from.and_then(|from| view.flight(from)) {
             Some(flight) => Turn::Flies(flight),
-            None if self.at_home.get() || self.showing_call.get() => Turn::Fades,
-            // From chat to chat there's nothing to wait for.
-            None => Turn::AtOnce,
+            None => Turn::Fades,
         };
         self.at_home.set(false);
         self.show_page(view.page(), view.root(), &view.title(), turn);
@@ -2372,7 +2378,7 @@ fn other_row(person: &Person, picture: Option<&gdk::Texture>) -> gtk::ListBoxRow
     let name = one_line();
     name.set_label(&person.username);
     name.add_css_class("chat-title");
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, px(12));
+    let line = gtk::Box::builder().spacing(px(12)).css_classes(["lies"]).build();
     line.append(&pictures::avatar(32, &person.username, picture));
     line.append(&name);
     gtk::ListBoxRow::builder()
@@ -2414,7 +2420,7 @@ fn hit_row(hit: &Hit, conversation: &Conversation, picture: Option<&gdk::Texture
     let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(px(3)).hexpand(true).build();
     text.append(&top);
     text.append(&words);
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, px(12));
+    let line = gtk::Box::builder().spacing(px(12)).css_classes(["lies"]).build();
     let face = pictures::avatar(32, &conversation.title, picture);
     face.set_valign(gtk::Align::Start);
     line.append(&face);
@@ -2701,7 +2707,7 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
     text.append(&top);
     text.append(&bottom);
     // Some texts are far higher than a line, with accents over accents.
-    let row_box = gtk::Box::builder().spacing(px(11)).overflow(gtk::Overflow::Hidden).build();
+    let row_box = gtk::Box::builder().spacing(px(11)).overflow(gtk::Overflow::Hidden).css_classes(["lies"]).build();
     // Whoever is in a call is on the line.
     let face: gtk::Widget = if call.is_some() {
         pictures::tied(28, &conversation.title, picture.as_ref()).upcast()
@@ -2726,7 +2732,10 @@ fn fill_row(ui: &Rc<Ui>, row: &gtk::ListBoxRow, shown: &Listed) {
         ));
         row_box.append(&join);
     }
-    row.set_child(Some(&row_box));
+    match row.child().and_downcast::<look::Melts>() {
+        Some(melts) => melts.show(&row_box),
+        None => row.set_child(Some(&look::Melts::new(&row_box))),
+    }
     for (class, is) in [("unread", unread > 0 || conversation.marked_unread), ("live", call.is_some())] {
         if is {
             row.add_css_class(class);

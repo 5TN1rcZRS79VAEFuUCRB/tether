@@ -21,7 +21,12 @@ pub struct Devices {
 }
 
 impl Devices {
+    /// Finding them takes a fifth of a second: not while the window waits.
     pub fn now() -> Self {
+        if let Err(error) = gst::init() {
+            tracing::warn!("GStreamer: {error}");
+            return Self::default();
+        }
         let monitor = crate::media::device_monitor(&["Audio/Source", "Audio/Sink"]);
         if monitor.start().is_err() {
             return Self::default();

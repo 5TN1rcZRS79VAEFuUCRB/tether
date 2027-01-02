@@ -636,12 +636,8 @@ fn open_system_settings() {
 
 /// The page about it in Settings. The microphone is only listened to while
 /// that's on screen.
-pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
+pub fn page(there: Devices, changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
     let current = settings();
-    if let Err(error) = gst::init() {
-        tracing::warn!("GStreamer: {error}");
-    }
-    let there = Devices::now();
     let (default, default_speakers) = (there.default_microphone, there.default_speakers);
     let (device, microphones) = chooser("Microphone", there.microphones, current.device.as_ref());
     device.set_use_markup(false);
@@ -770,24 +766,39 @@ pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
     ));
     let changed = Rc::new(changed);
     let meter: Rc<RefCell<Option<Meter>>> = Rc::default();
+    // How often one was asked for, or none: only the last one counts.
+    let wanted = Rc::new(Cell::new(0u32));
     let listen = Rc::new(clone!(
         #[strong]
         meter,
+        #[strong]
+        wanted,
         #[weak]
         test,
         move || {
             // The old one lets go of the microphone first.
             meter.take();
-            match Meter::start() {
-                Ok(started) => {
-                    test.set_subtitle("Say something");
-                    *meter.borrow_mut() = Some(started);
+            let this = wanted.get().wrapping_add(1);
+            wanted.set(this);
+            let (meter, wanted) = (meter.clone(), wanted.clone());
+            glib::spawn_future_local(async move {
+                let started = gtk::gio::spawn_blocking(Meter::start).await;
+                if wanted.get() != this {
+                    return;
                 }
-                Err(error) => {
-                    tracing::warn!("testing the microphone: {error:#}");
-                    test.set_subtitle("Couldn't open this microphone");
+                match started.unwrap_or_else(|_| Err(anyhow::anyhow!("it panicked"))) {
+                    Ok(started) => {
+                        test.set_subtitle("Say something");
+                        // It may have been changed meanwhile.
+                        started.set_volume(settings().volume);
+                        *meter.borrow_mut() = Some(started);
+                    }
+                    Err(error) => {
+                        tracing::warn!("testing the microphone: {error:#}");
+                        test.set_subtitle("Couldn't open this microphone");
+                    }
                 }
-            }
+            });
         }
     ));
     let tries = Rc::new(Cell::new(0));
@@ -843,16 +854,23 @@ pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
         listening,
         move |_| {
             chime.take();
-            match Chime::start() {
-                Ok(started) => {
-                    listening.set_subtitle("Plays a short sound");
-                    *chime.borrow_mut() = Some(started);
+            let chime = chime.clone();
+            glib::spawn_future_local(async move {
+                let started = gtk::gio::spawn_blocking(Chime::start).await;
+                if !listening.is_mapped() {
+                    return;
                 }
-                Err(error) => {
-                    tracing::warn!("testing the speakers: {error:#}");
-                    listening.set_subtitle("Couldn't play on these speakers");
+                match started.unwrap_or_else(|_| Err(anyhow::anyhow!("it panicked"))) {
+                    Ok(started) => {
+                        listening.set_subtitle("Plays a short sound");
+                        *chime.borrow_mut() = Some(started);
+                    }
+                    Err(error) => {
+                        tracing::warn!("testing the speakers: {error:#}");
+                        listening.set_subtitle("Couldn't play on these speakers");
+                    }
                 }
-            }
+            });
         }
     ));
     let waiting = Rc::new(Cell::new(false));
@@ -973,6 +991,7 @@ pub fn page(changed: impl Fn(Change) + 'static) -> adw::PreferencesPage {
         if let Some(watch) = watching.take() {
             watch.remove();
         }
+        wanted.set(wanted.get().wrapping_add(1));
         meter.take();
         chime.take();
     });

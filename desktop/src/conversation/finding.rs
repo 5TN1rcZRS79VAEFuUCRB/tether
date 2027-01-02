@@ -9,9 +9,11 @@ const MOST: usize = 500;
 const PAUSE: Duration = Duration::from_millis(150);
 
 pub(super) struct Finding {
-    pub bar: adw::Clamp,
+    pub bar: look::Eased,
     entry: gtk::SearchEntry,
     count: gtk::Label,
+    /// It comes in beside the entry, which makes room for it.
+    counts: gtk::Revealer,
     older: gtk::Button,
     newer: gtk::Button,
     /// What was found, the newest first, and which of them is shown.
@@ -19,13 +21,18 @@ pub(super) struct Finding {
     at: Cell<usize>,
     /// Counts the searches: an answer to an old one is thrown away.
     asked: Cell<u64>,
+    open: Cell<bool>,
 }
 
 impl Finding {
     pub fn new() -> Self {
         let entry = gtk::SearchEntry::builder().placeholder_text("Search in This Chat").search_delay(0).build();
         entry.set_hexpand(true);
-        let count = gtk::Label::builder().css_classes(["dim-label", "numeric"]).visible(false).build();
+        // As wide as what it may say, so that the entry holds still meanwhile.
+        let count =
+            gtk::Label::builder().css_classes(["dim-label", "numeric"]).width_chars(12).margin_start(px(6)).build();
+        let counts =
+            gtk::Revealer::builder().child(&count).transition_type(gtk::RevealerTransitionType::SlideLeft).build();
         let button = |icon: &str, tip: &str| {
             let button = gtk::Button::builder().icon_name(icon).tooltip_text(tip).css_classes(["flat"]).build();
             button.update_property(&[gtk::accessible::Property::Label(tip)]);
@@ -34,23 +41,28 @@ impl Finding {
         let older = button("go-up-symbolic", "Older");
         let newer = button("go-down-symbolic", "Newer");
         let line = gtk::Box::builder().spacing(px(6)).css_classes(["finding"]).build();
-        for widget in [entry.upcast_ref::<gtk::Widget>(), count.upcast_ref(), older.upcast_ref(), newer.upcast_ref()] {
+        for widget in [entry.upcast_ref::<gtk::Widget>(), counts.upcast_ref(), older.upcast_ref(), newer.upcast_ref()] {
             line.append(widget);
         }
-        // Shown at once rather than slid in: typing right after Ctrl+F must arrive.
-        let bar = adw::Clamp::builder().maximum_size(600).child(&line).visible(false).build();
-        Self { bar, entry, count, older, newer, hits: RefCell::default(), at: Cell::new(0), asked: Cell::new(0) }
+        // What's typed right after Ctrl+F arrives, as it has the keyboard from
+        // the beginning.
+        let bar = look::Eased::new(&adw::Clamp::builder().maximum_size(600).child(&line).build());
+        bar.reveal(false);
+        let (hits, at, asked, open) = (RefCell::default(), Cell::new(0), Cell::new(0), Cell::new(false));
+        Self { bar, entry, count, counts, older, newer, hits, at, asked, open }
     }
 
     fn show_count(&self) {
         let found = self.hits.borrow().len();
         let looking = !self.entry.text().trim().is_empty();
-        self.count.set_visible(looking);
-        self.count.set_label(&match found {
-            0 => "Nothing found".to_owned(),
-            MOST => format!("{} of {MOST}+", self.at.get() + 1),
-            _ => format!("{} of {found}", self.at.get() + 1),
-        });
+        self.counts.set_reveal_child(looking);
+        if looking {
+            self.count.set_label(&match found {
+                0 => "Nothing found".to_owned(),
+                MOST => format!("{} of {MOST}+", self.at.get() + 1),
+                _ => format!("{} of {found}", self.at.get() + 1),
+            });
+        }
         self.older.set_sensitive(self.at.get() + 1 < found);
         self.newer.set_sensitive(self.at.get() > 0);
     }
@@ -69,6 +81,16 @@ impl ConversationView {
             #[weak(rename_to = view)]
             self,
             move |_| view.close_find()
+        ));
+        // What was looked for goes with the bar, and is only forgotten then.
+        finding.entry.connect_unmap(clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |entry| {
+                if !view.finding.open.get() {
+                    entry.set_text("");
+                }
+            }
         ));
         for (button, by) in [(&finding.older, 1), (&finding.newer, -1)] {
             button.connect_clicked(clone!(
@@ -99,14 +121,16 @@ impl ConversationView {
     }
 
     pub fn open_find(&self) {
-        self.finding.bar.set_visible(true);
+        self.finding.open.set(true);
+        self.finding.bar.reveal(true);
         self.finding.entry.grab_focus();
         self.finding.entry.select_region(0, -1);
     }
 
     pub fn close_find(&self) {
-        self.finding.bar.set_visible(false);
-        self.finding.entry.set_text("");
+        self.finding.open.set(false);
+        self.finding.asked.set(self.finding.asked.get() + 1);
+        self.finding.bar.reveal(false);
         self.focus_composer();
     }
 

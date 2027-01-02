@@ -7,6 +7,10 @@ use gtk::{gdk, glib, prelude::*, subclass::prelude::*};
 
 use super::eased::strong;
 
+/// How long it takes until something is there instead of something else, in
+/// milliseconds.
+const SWAPS: u32 = 120;
+
 /// It's here now. `there`: so is all of it to see, or something else shows.
 pub fn arrive(picture: &gtk::Picture, texture: &gdk::Texture, there: impl Fn(&gtk::Picture) + 'static) {
     if !picture.is_mapped() || !picture.settings().is_gtk_enable_animations() {
@@ -48,6 +52,16 @@ pub fn fade(widget: &impl IsA<gtk::Widget>, shown: bool) {
     widget.set_can_target(shown);
     widget.set_can_focus(shown);
     widget.as_ref().update_state(&[gtk::accessible::State::Hidden(!shown)]);
+}
+
+/// One of several things in the same place: one goes as the next one comes.
+pub fn swaps(these: &[&gtk::Widget]) -> gtk::Stack {
+    let swaps =
+        gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(SWAPS).build();
+    for one in these {
+        swaps.add_child(*one);
+    }
+    swaps
 }
 
 glib::wrapper! {
