@@ -253,6 +253,11 @@ At its start, Android's own picture with Tether's sign stays until there's a
 first page to see (`HoldsBack` in `ui/App.kt`). Started by a notification,
 that's its chat.
 
+The keyboard belongs to one window at a time. So that a page doesn't move when a
+menu or a question over it takes the keyboard, `look/Keyboard.kt` says how much
+room it leaves for that, and windows with nothing to write in lie over it
+(`OverKeyboard` in `look/Sheets.kt`).
+
 Android compiles an app's code by and by, most of it only in a night on the
 charger, and until then everything moves in jerks. What's compiled from the
 start is in `app/src/main/baseline-prof.txt`. Tether hands Android that list

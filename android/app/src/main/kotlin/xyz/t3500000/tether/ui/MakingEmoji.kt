@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -96,6 +97,7 @@ import xyz.t3500000.tether.look.focusedAtOnce
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.of
+import xyz.t3500000.tether.look.rememberMakesWay
 import xyz.t3500000.tether.look.title
 import xyz.t3500000.tether.within
 
@@ -176,7 +178,11 @@ internal fun MakingEmoji(tether: Tether, client: TetherClient, about: Making, on
             reading = null
         }
     }
-    Sheet({ onDone(kept[0]) }) { close ->
+    // There may be a keyboard behind the sheet.
+    val under = rememberMakesWay()
+    // A new one needs a picture first.
+    var writes by remember { mutableStateOf(about is Making.Theirs) }
+    Sheet({ onDone(kept[0]) }, types = writes) { close ->
         val new = about is Making.New
         val says = remember(called, own, reading == null, picture == null) {
             when {
@@ -211,7 +217,17 @@ internal fun MakingEmoji(tether: Tether, client: TetherClient, about: Making, on
             Modifier.padding(horizontal = 2.dp).semantics { heading() }, style = title(19.0),
         )
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy((18 - HANGS).dp), Alignment.CenterVertically) {
-            Tile(look, if (!new) null else ({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }), !busy)
+            val here = rememberMakesWay()
+            val choose: () -> Unit = {
+                here.go()
+                under.go()
+                scope.launch {
+                    here.gone()
+                    under.gone()
+                    pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+            }
+            Tile(look, choose.takeIf { new }, !busy)
             Preview(tether, look, Modifier.weight(1f).padding(bottom = if (new) HANGS.dp else 0.dp))
         }
         // What went wrong comes first. The picture from before is still there, and can be added.
@@ -228,7 +244,8 @@ internal fun MakingEmoji(tether: Tether, client: TetherClient, about: Making, on
                 else TextFieldValue(fine, TextRange(emojiName(now.text.take(now.selection.start)).length))
             },
             // Somebody else's is only here for another name.
-            prompt = "", Modifier.focusRequester(focus).then(if (about is Making.Theirs) Modifier.focusedAtOnce() else Modifier),
+            prompt = "", Modifier.focusRequester(focus).onFocusChanged { if (it.isFocused) writes = true }
+                .then(if (about is Making.Theirs) Modifier.focusedAtOnce() else Modifier),
             says = "Name", problem = problem, note = says.says, style = look(17.0),
             options = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
             actions = KeyboardActions(onDone = { finish() }), seen = BetweenColons,

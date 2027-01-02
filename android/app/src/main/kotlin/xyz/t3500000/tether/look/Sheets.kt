@@ -1,5 +1,8 @@
 package xyz.t3500000.tether.look
 
+import android.view.WindowManager
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,26 +23,58 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.launch
 
 /** There's a call over everything: nothing opens over that. */
 val LocalCovered = compositionLocalOf { false }
+
+/**
+ * For a window with nothing to write in, or nothing yet: if there's the keyboard, it stays where it is, and the window goes
+ * [over] it. Without this, all that's under the window would be elsewhere at once, and back once it's closed.
+ */
+@Composable
+internal fun OverKeyboard(over: Boolean = true) {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+    val keyboard = LocalSoftwareKeyboardController.current
+    DisposableEffect(window, over) {
+        if (over) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+        } else if (window != null && window.attributes.flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM != 0) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+            // From now on it's for this one.
+            keyboard?.show()
+        }
+        onDispose {}
+    }
+}
 
 /**
  * Something from the bottom of the screen, in reach of a thumb. What's chosen
@@ -51,16 +86,34 @@ fun Sheet(
     onDone: () -> Unit,
     /** Off for something that scrolls by itself. */
     scrolls: Boolean = true,
+    /** Somebody writes on it. */
+    types: Boolean = false,
     content: @Composable ColumnScope.(close: (then: () -> Unit) -> Unit) -> Unit,
 ) {
     if (LocalCovered.current) return
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    val goes = state.targetValue == SheetValue.Hidden && (state.isAnimationRunning || state.currentValue == SheetValue.Hidden)
+    // Slid down behind the keyboard, it would be there again for a moment while that goes as well.
+    val seen by animateFloatAsState(if (goes && types) 0f else 1f, tween(200), label = "seen")
+    // Of the sheet's own window.
+    var keyboard by remember { mutableStateOf<Keyboard?>(null) }
     ModalBottomSheet(
-        onDone, sheetState = state, shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        onDone,
+        Modifier.graphicsLayer {
+            alpha = seen
+            translationY = -(keyboard?.more(this) ?: 0f)
+        },
+        state, shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         containerColor = Shade.up, contentColor = Shade.ink, scrimColor = Behind,
         dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 14.dp).size(36.dp, 4.dp).background(Shade.highest, CircleShape)) },
     ) {
+        OverKeyboard(!types)
+        // By itself it would stay until all of the sheet is gone, and then be gone at once.
+        val puts = LocalSoftwareKeyboardController.current
+        LaunchedEffect(goes) { if (goes && types) puts?.hide() }
+        val room = rememberKeyboard()
+        SideEffect { keyboard = room }
         CompositionLocalProvider(LocalGround provides Ground.Window) {
             Column(
                 Modifier.fillMaxWidth().then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier)
@@ -93,10 +146,13 @@ fun Panel(
     title: String,
     onDone: () -> Unit,
     buttons: @Composable RowScope.() -> Unit,
+    /** There's something to write in. */
+    types: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     if (LocalCovered.current) return
     Dialog(onDone) {
+        if (!types) OverKeyboard()
         CompositionLocalProvider(
             LocalGround provides Ground.Window,
             LocalContentColor provides Shade.ink,
@@ -129,6 +185,7 @@ fun Ask(
     danger: Boolean = false,
     busy: Boolean = false,
     cancel: String = "Cancel",
+    types: Boolean = false,
     content: @Composable () -> Unit = {},
 ) = Panel(
     title, onCancel,
@@ -138,4 +195,5 @@ fun Ask(
         if (danger) RedButton(action, half, enabled = ready, busy = busy, onClick = onAction)
         else MainButton(action, half, enabled = ready, busy = busy, onClick = onAction)
     },
+    types,
 ) { CompositionLocalProvider(LocalContentColor provides Shade.dim) { content() } }

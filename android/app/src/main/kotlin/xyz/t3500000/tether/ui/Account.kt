@@ -302,7 +302,7 @@ private fun RenameYou(tether: Tether, current: String, onDone: () -> Unit) {
             busy = false
         }
     }
-    Ask("Change Username", "Change", may && wanted != current, { if (!busy) onDone() }, ::change, busy = busy) {
+    Ask("Change Username", "Change", may && wanted != current, { if (!busy) onDone() }, ::change, busy = busy, types = true) {
         Field(
             wanted, { if (!busy) { wanted = it.trim().lowercase(); error = null } }, "New username", Modifier.focusedAtOnce(),
             problem = error, note = USERNAMES.takeIf { !may && wanted.length >= 3 },
@@ -329,7 +329,7 @@ private fun DeleteAccount(tether: Tether, username: String, onDone: () -> Unit) 
         }
     }
     val may = typed.trim().lowercase() == username
-    Ask("Delete your account?", "Delete", may, { if (!busy) onDone() }, ::delete, danger = true, busy = busy) {
+    Ask("Delete your account?", "Delete", may, { if (!busy) onDone() }, ::delete, danger = true, busy = busy, types = true) {
         Text(
             "This can't be undone. Your account, its backup and the files you sent are deleted from the server, all your devices are " +
                 "signed out, and everything in Tether on this phone is erased. People keep the messages you already sent them.",

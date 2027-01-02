@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -74,11 +76,14 @@ import xyz.t3500000.tether.look.eased
 import xyz.t3500000.tether.look.heading
 import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.melts
+import xyz.t3500000.tether.look.rememberKeyboard
 
 /** For what sits at the bottom of a page: over the keyboard and the system's buttons, and beside the camera. */
 @Composable
-internal fun Modifier.besideTheEdges(): Modifier =
-    windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+internal fun Modifier.besideTheEdges(): Modifier = windowInsetsPadding(
+    WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+        .union(rememberKeyboard()),
+)
 
 /** Start a chat: with someone you know, by username, or with several. */
 @Composable

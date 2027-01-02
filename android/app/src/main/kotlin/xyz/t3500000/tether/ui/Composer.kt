@@ -103,6 +103,7 @@ import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.MainButton
+import xyz.t3500000.tether.look.MakesWay
 import xyz.t3500000.tether.look.OutFromBehind
 import xyz.t3500000.tether.look.Prompt
 import xyz.t3500000.tether.look.QuietButton
@@ -120,6 +121,7 @@ import xyz.t3500000.tether.look.look
 import xyz.t3500000.tether.look.melts
 import xyz.t3500000.tether.look.of
 import xyz.t3500000.tether.look.ready
+import xyz.t3500000.tether.look.rememberMakesWay
 import xyz.t3500000.tether.look.saysButton
 import xyz.t3500000.tether.look.signOf
 import xyz.t3500000.tether.look.strandEnd
@@ -198,6 +200,7 @@ internal fun Composer(
     var held by remember { mutableStateOf(false) }
     var slid by remember { mutableFloatStateOf(0f) }
     val keyboard = LocalSoftwareKeyboardController.current
+    val way = rememberMakesWay()
     LaunchedEffect(replies) {
         if (replies > 0) runCatching {
             focus.requestFocus()
@@ -233,7 +236,7 @@ internal fun Composer(
                 Modifier.weight(1f).background(Shade.up, RoundedCornerShape(round)).edged(Shade.highest, round) { lit.value }.padding(5.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
-                Attach(enabled, recorder != null, held, onCamera, onMedia, onFile, onCancelRecording)
+                Attach(enabled, recorder != null, held, way, onCamera, onMedia, onFile, onCancelRecording)
                 Box(Modifier.weight(1f)) {
                     // Under the recording it's still there: the keyboard would go with it, and the button from under the finger.
                     Row(
@@ -269,7 +272,10 @@ internal fun Composer(
                             scrollState = written.scroll,
                         )
                         Fades(draft.isEmpty()) {
-                            SignButton("Take Photo", Sign.Camera, room = 38.dp, tint = Shade.dim, enabled = enabled, onClick = onCamera)
+                            SignButton("Take Photo", Sign.Camera, room = 38.dp, tint = Shade.dim, enabled = enabled) {
+                                way.go()
+                                onCamera()
+                            }
                         }
                     }
                     Fading(recorder?.let { Recorded(it, held, slid) }, Modifier.matchParentSize()) { RecordingBar(it, Modifier.fillMaxSize()) }
@@ -406,6 +412,7 @@ private fun RowScope.Attach(
     enabled: Boolean,
     recording: Boolean,
     held: Boolean,
+    way: MakesWay,
     onCamera: () -> Unit,
     onMedia: () -> Unit,
     onFile: () -> Unit,
@@ -429,9 +436,13 @@ private fun RowScope.Attach(
     if (open) {
         Sheet({ open = false }) { close ->
             Bunch {
-                RowButton("Take Photo", Sign.Camera) { close(onCamera) }
-                RowButton("Photos and Videos", Sign.Image) { close(onMedia) }
-                RowButton("File", Sign.Folder) { close(onFile) }
+                fun opens(what: () -> Unit) {
+                    way.go()
+                    close(what)
+                }
+                RowButton("Take Photo", Sign.Camera) { opens(onCamera) }
+                RowButton("Photos and Videos", Sign.Image) { opens(onMedia) }
+                RowButton("File", Sign.Folder) { opens(onFile) }
             }
         }
     }

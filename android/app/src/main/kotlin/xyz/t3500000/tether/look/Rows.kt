@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.onConsumedWindowInsetsChanged
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -57,6 +56,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -109,9 +109,11 @@ fun Page(
     val sides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom).exclude(WindowInsets.ime)
     // Beside something else, only what's on its own side.
     var edges by remember { mutableStateOf(sides) }
+    val keyboard = rememberKeyboard(ours = false)
     Column(
         Modifier.fillMaxSize().background(LocalGround.current.under).semantics { paneTitle = title }
-            .onConsumedWindowInsetsChanged { edges = sides.exclude(it) }.imePadding(),
+            .onConsumedWindowInsetsChanged { edges = sides.exclude(it) }.onFocusChanged { if (it.hasFocus) keyboard.ours = true }
+            .windowInsetsPadding(keyboard),
     ) {
         Row(
             Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))

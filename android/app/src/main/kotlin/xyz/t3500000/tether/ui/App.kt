@@ -112,6 +112,7 @@ import xyz.t3500000.tether.look.Rising
 import xyz.t3500000.tether.look.Shade
 import xyz.t3500000.tether.look.Sign
 import xyz.t3500000.tether.look.SignButton
+import xyz.t3500000.tether.look.StaysPutAway
 import xyz.t3500000.tether.look.TetherTheme
 import xyz.t3500000.tether.look.drawn
 import xyz.t3500000.tether.look.look
@@ -131,6 +132,7 @@ fun App(tether: Tether, overLock: Boolean) {
     val askForCall = rememberCallPermissions()
     val context = LocalContext.current
     val density = LocalDensity.current
+    StaysPutAway()
     val openings = remember(client, density) { client?.let { Openings(tether, it, density) } }
     // Opened by a notification, or to send something to a chat, it's there at once with that one and everything on it, which is read first.
     fun asked() = tether.openRequest.value ?: tether.shareRequest.value?.chat

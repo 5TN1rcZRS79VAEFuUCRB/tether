@@ -288,7 +288,7 @@ fun DetailsPage(
             var name by rememberSaveable { mutableStateOf(conversation.title) }
             val other = name.trim().let { it.isNotEmpty() && it != conversation.title }
             fun rename() { if (other && !busy) act { client.renameGroup(conversation.id, name.trim()) } }
-            Ask("Rename Group", "Rename", other, cancel, ::rename, busy = busy) {
+            Ask("Rename Group", "Rename", other, cancel, ::rename, busy = busy, types = true) {
                 Field(
                     name, { if (!busy) name = it }, "Group name", Modifier.focusedAtOnce(), problem = error,
                     options = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),

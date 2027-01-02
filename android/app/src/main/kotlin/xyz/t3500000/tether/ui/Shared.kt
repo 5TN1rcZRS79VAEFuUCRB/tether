@@ -102,6 +102,7 @@ import xyz.t3500000.tether.look.MainButton
 import xyz.t3500000.tether.look.Middle
 import xyz.t3500000.tether.look.Note
 import xyz.t3500000.tether.look.Nothing
+import xyz.t3500000.tether.look.OverKeyboard
 import xyz.t3500000.tether.look.Page
 import xyz.t3500000.tether.look.RowButton
 import xyz.t3500000.tether.look.SearchField
@@ -125,7 +126,10 @@ import xyz.t3500000.tether.writeTo
 @Composable
 fun WholeScreen(onClose: () -> Unit, content: @Composable () -> Unit) {
     if (LocalCovered.current) return
-    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false), content)
+    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        OverKeyboard()
+        content()
+    }
 }
 
 /**
