@@ -140,32 +140,41 @@ struct RecordingDot: View {
     }
 }
 
-/// How loud the last few seconds were: the line swings with it, the newest at the right.
+/// How loud the last few seconds were: the line swings with it, the newest at the right. Where something is up it stays up,
+/// however many come after it: the line swings in its place, and only how far goes along it.
 struct Levels: View {
+    /// So many of them show.
+    static let most = 40
     let recorder: VoiceRecorder
     @Environment(\.mine) private var mine
 
     var body: some View {
-        let levels = recorder.levels
-        Canvas { context, size in
-            // Up and down from one to the next, seven apart.
-            let (apart, middle) = (7.0, size.height / 2)
-            var line = Path()
-            line.move(to: CGPoint(x: size.width, y: middle))
-            var before = CGPoint(x: size.width, y: middle)
-            for (at, level) in levels.reversed().enumerated() {
-                let x = size.width - Double(at + 1) * apart
-                guard x > -apart else { break }
-                let to = CGPoint(x: x, y: middle + (at % 2 == 0 ? -1 : 1) * level * (middle - 2))
-                let half = (before.x + to.x) / 2
-                line.addCurve(to: to, control1: CGPoint(x: half, y: before.y), control2: CGPoint(x: half, y: to.y))
-                before = to
+        TimelineView(.animation(minimumInterval: 1 / 60)) { time in
+            // How far they've all gone on to the next one's place.
+            let gone = min(max(time.date.timeIntervalSince(recorder.heard) / VoiceRecorder.moment, 0), 1)
+            let levels = Array(recorder.levels.reversed())
+            Canvas { context, size in
+                // Up and down from one to the next, seven apart.
+                let (apart, middle) = (7.0, size.height / 2)
+                var line = Path()
+                line.move(to: CGPoint(x: size.width, y: middle))
+                var before = CGPoint(x: size.width, y: middle)
+                for at in 0...min(levels.count, Self.most) {
+                    let x = size.width - Double(at + 1) * apart
+                    guard x > -apart else { break }
+                    let (now, was) = (at < levels.count ? levels[at] : 0, at + 1 < levels.count ? levels[at + 1] : 0)
+                    let level = at == Self.most ? 0 : was + (now - was) * gone
+                    let to = CGPoint(x: x, y: middle + (at % 2 == 0 ? -1 : 1) * level * (middle - 2))
+                    let half = (before.x + to.x) / 2
+                    line.addCurve(to: to, control1: CGPoint(x: half, y: before.y), control2: CGPoint(x: half, y: to.y))
+                    before = to
+                }
+                line.addLine(to: CGPoint(x: 0, y: middle))
+                context.stroke(
+                    line, with: .linearGradient(mine.both, startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)),
+                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                )
             }
-            line.addLine(to: CGPoint(x: 0, y: middle))
-            context.stroke(
-                line, with: .linearGradient(mine.both, startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)),
-                style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
-            )
         }
         .frame(maxWidth: .infinity)
         .frame(height: 28)

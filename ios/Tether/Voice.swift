@@ -19,8 +19,11 @@ final class VoiceRecorder {
     private let file = FileManager.default.temporaryDirectory.appending(path: "voice-\(UUID().uuidString).caf")
     private let recorder: AVAudioRecorder
     let startedAt = Date.now
-    /// How loud it was lately, of 1, ten times a second: to see that it hears you.
-    private(set) var levels: [Double] = []
+    /// How loud it was lately, of 1, every `moment`: to see that it hears you.
+    @ObservationIgnored private(set) var levels: [Double] = []
+    /// When the newest of them came.
+    @ObservationIgnored private(set) var heard = Date.now
+    static let moment = 0.1
     /// All of that, as amplitudes of 1.
     @ObservationIgnored private var moments: [Float] = []
     @ObservationIgnored private var listening: Task<Void, Never>?
@@ -39,7 +42,7 @@ final class VoiceRecorder {
             throw Failure(errorDescription: "Couldn't start recording.")
         }
         listening = Task { [weak self] in
-            while (try? await Task.sleep(for: .milliseconds(100))) != nil, let self { self.listen() }
+            while (try? await Task.sleep(for: .seconds(Self.moment))) != nil, let self { self.listen() }
         }
     }
 
@@ -48,7 +51,8 @@ final class VoiceRecorder {
         let power = recorder.averagePower(forChannel: 0)
         moments.append(pow(10, power / 20))
         // Quiet rooms are around -50 dB, talking at -30 to -10.
-        levels = levels.suffix(39) + [min(max((Double(power) + 50) / 45, 0), 1)]
+        levels = levels.suffix(Levels.most) + [min(max((Double(power) + 50) / 45, 0), 1)]
+        heard = .now
     }
 
     /// Stop and hand back the recording as Ogg Opus, how long it lasts and how
@@ -162,8 +166,8 @@ struct RecordButton: View {
         slid = Double(min(max(-by.width / Self.away, 0), 1))
         up = max(-by.height, 0)
         if slid == 1 {
-            done()
             onThrowAway()
+            done()
         } else if up > Self.lock {
             done()
         }
@@ -171,18 +175,16 @@ struct RecordButton: View {
 
     private func letGo() {
         let was = press
+        // Before it isn't held any more: for a moment it'd look like one that goes on without the finger.
+        if was == .holding { onSend() }
         done()
         press = .none
-        switch was {
-        case .holding: onSend()
-        case .waiting: Task { _ = await onStart() }
-        case .none, .over: break
-        }
+        if was == .waiting { Task { _ = await onStart() } }
     }
 
     private func done() {
         press = .over
-        holding = false
+        withAnimation(.turns) { holding = false }
         slid = 0
         up = 0
     }
@@ -487,29 +489,40 @@ struct VoiceMessageView: View {
             .buttonStyle(.dims)
             .disabled(voice.loading == attachment.fileId)
             .accessibilityLabel(playing ? "Pause" : "Play")
-            TimelineView(.periodic(from: .now, by: playing ? 0.1 : 60)) { _ in
-                let _ = voice.moved
-                let length = max((mine ? voice.length : nil) ?? attachment.durationMs.map { Double($0) / 1000 } ?? 1, 0.1)
-                let at = min(dragging ?? (mine ? voice.position ?? 0 : 0), length)
-                HStack(spacing: 12) {
-                    Wave(at: at / length, hue: hue, loudness: attachment.loudness) { dragging = $0 * length } onEnd: {
-                        voice.seek(client, attachment, to: $0 * length)
-                        dragging = nil
-                    }
-                    // The longer it takes, the longer the line, as far as there's room.
-                    .frame(maxWidth: min(110 + 3 * Double(attachment.durationMs ?? 0) / 1000, 190))
-                    Text(failed ? "Couldn't play it" : mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : clock(length))
-                        .font(.look(13, like: .footnote))
-                        .monospacedDigit()
-                        .foregroundStyle(failed ? .bad : .dim)
-                        .fixedSize()
-                        .accessibilityLabel(failed ? "Couldn't play the voice message" : "Voice message, \(clock(length))")
-                    if mine { SpeedButton(hue: hue) }
+            TimelineView(.animation(minimumInterval: 1 / 60, paused: !playing)) { _ in
+                let (at, length) = place
+                Wave(at: at / length, hue: hue, loudness: attachment.loudness) { dragging = $0 * length } onEnd: {
+                    voice.seek(client, attachment, to: $0 * length)
+                    dragging = nil
                 }
             }
+            // The longer it takes, the longer the line, as far as there's room.
+            .frame(maxWidth: min(110 + 3 * Double(attachment.durationMs ?? 0) / 1000, 190))
+            TimelineView(.periodic(from: .now, by: playing ? 0.1 : 60)) { _ in
+                let (at, length) = place
+                // How long a file takes may not be known until it plays.
+                let whole = mine || attachment.durationMs != nil ? clock(length) : ""
+                Text(failed ? "Couldn't play it" : mine || dragging != nil ? "\(clock(at)) / \(clock(length))" : whole)
+                    .font(.look(13, like: .footnote))
+                    .monospacedDigit()
+                    .foregroundStyle(failed ? .bad : .dim)
+                    .fixedSize()
+                    .accessibilityLabel(failed ? "Couldn't play the voice message" : whole.isEmpty ? "Voice message" : "Voice message, \(whole)")
+            }
+            if mine { SpeedButton(hue: hue) }
         }
         .frame(minHeight: 40)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .melts(with: [mine, playing, failed])
         .padding(.vertical, 2)
+    }
+
+    /// Where it's at, and how long it is, in seconds.
+    private var place: (at: TimeInterval, length: TimeInterval) {
+        _ = voice.moved
+        let mine = voice.fileId == attachment.fileId
+        let length = max((mine ? voice.length : nil) ?? attachment.durationMs.map { Double($0) / 1000 } ?? 1, 0.1)
+        return (min(dragging ?? (mine ? voice.position ?? 0 : 0), length), length)
     }
 }
 
