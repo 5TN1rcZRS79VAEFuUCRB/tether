@@ -1,15 +1,34 @@
 //! First run: create an account, link this device to one, or restore one
 //! with its recovery key.
 
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use adw::prelude::*;
 use gtk::glib::{self, clone};
-use tether_core::{Client, ClientConfig};
+use tether_core::{Client, ClientConfig, FoundServer};
 
 use crate::{default_server, people, platform, rt, zoom::px};
 
 type Done = Rc<dyn Fn(Client)>;
+
+/// The server the account is on, or is going to be on: Tether's own, unless
+/// another one was chosen.
+#[derive(Clone, Default)]
+struct Server(Rc<RefCell<Option<FoundServer>>>);
+
+impl Server {
+    fn url(&self) -> String {
+        self.0.borrow().as_ref().map_or_else(default_server, |server| server.url.clone())
+    }
+
+    fn invite_only(&self) -> bool {
+        self.0.borrow().as_ref().is_some_and(|server| server.invite_only)
+    }
+}
 
 fn entry_row(title: &str, text: &str) -> adw::EntryRow {
     let row = adw::EntryRow::builder().title(title).build();
@@ -25,11 +44,10 @@ fn group(title: &str, rows: &[&adw::EntryRow]) -> adw::PreferencesGroup {
     group
 }
 
-/// Things most people leave as they are, folded away.
-fn options(device: &adw::EntryRow, server: &adw::EntryRow) -> adw::PreferencesGroup {
-    let more = adw::ExpanderRow::builder().title("More Options").subtitle("Device name and server").build();
+/// What most people leave as it is, folded away.
+fn options(device: &adw::EntryRow) -> adw::PreferencesGroup {
+    let more = adw::ExpanderRow::builder().title("More Options").subtitle("Device name").build();
     more.add_row(device);
-    more.add_row(server);
     let group = adw::PreferencesGroup::new();
     group.add(&more);
     group
@@ -65,8 +83,13 @@ fn pill(label: &str, suggested: bool) -> gtk::Button {
     button
 }
 
-/// The button can be pressed once what's typed could be right.
-fn only_with(button: &gtk::Button, rows: &[&adw::EntryRow], fits: impl Fn(&[glib::GString]) -> bool + 'static) {
+/// The button can be pressed once what's typed could be right. What comes back
+/// looks at it again.
+fn only_with(
+    button: &gtk::Button,
+    rows: &[&adw::EntryRow],
+    fits: impl Fn(&[glib::GString]) -> bool + 'static,
+) -> Rc<dyn Fn()> {
     let all: Vec<_> = rows.iter().map(|row| (*row).downgrade()).collect();
     let check = Rc::new(clone!(
         #[weak]
@@ -81,6 +104,7 @@ fn only_with(button: &gtk::Button, rows: &[&adw::EntryRow], fits: impl Fn(&[glib
         row.connect_changed(move |_| check());
     }
     check();
+    check
 }
 
 fn error_label() -> gtk::Label {
@@ -103,18 +127,29 @@ pub fn show(window: &adw::ApplicationWindow, config: ClientConfig, done: impl Fn
     let link = pill("I Already Have One", false);
     let restore = gtk::Button::builder().label("Restore with Recovery Key").halign(gtk::Align::Center).build();
     restore.add_css_class("flat");
+    let server = Server::default();
+    let (another, show_server) = server_button(&server);
     buttons.append(&create);
     buttons.append(&link);
-    buttons.append(&restore);
+    // Few people are here for these.
+    let others = gtk::Box::new(gtk::Orientation::Vertical, px(2));
+    others.append(&restore);
+    others.append(&another);
+    buttons.append(&others);
     welcome.set_child(Some(&buttons));
     let welcome_toolbar = adw::ToolbarView::new();
     welcome_toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
     welcome_toolbar.set_content(Some(&welcome));
     navigation.add(&adw::NavigationPage::builder().title("Tether").child(&welcome_toolbar).build());
 
-    let create_page = create_page(config.clone(), done.clone());
-    let restore_page = restore_page(config.clone(), done.clone());
-    let link_page = link_page(config, done);
+    let create_page = create_page(config.clone(), server.clone(), done.clone());
+    let restore_page = restore_page(config.clone(), server.clone(), done.clone());
+    let link_page = link_page(config, server.clone(), done);
+    another.connect_clicked(clone!(
+        #[weak]
+        navigation,
+        move |_| navigation.push(&server_page(&navigation, &server, show_server.clone()))
+    ));
     restore.connect_clicked(clone!(
         #[weak]
         navigation,
@@ -133,15 +168,209 @@ pub fn show(window: &adw::ApplicationWindow, config: ClientConfig, done: impl Fn
     window.set_content(Some(&navigation));
 }
 
-fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
+/// Leads to the page below, and says which server it is once one was chosen.
+fn server_button(server: &Server) -> (gtk::Button, Rc<dyn Fn()>) {
+    let usual = gtk::Label::new(Some("Use Another Server"));
+    let other = gtk::Box::new(gtk::Orientation::Horizontal, px(6));
+    let name = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::Middle).css_classes(["heading"]).build();
+    other.append(&gtk::Label::new(Some("Server:")));
+    other.append(&name);
+    other.append(&gtk::Image::from_icon_name("document-edit-symbolic"));
+    let button = gtk::Button::builder().child(&usual).halign(gtk::Align::Center).css_classes(["flat"]).build();
+    let show = clone!(
+        #[strong(rename_to = server)]
+        server.0,
+        #[weak]
+        button,
+        move || match &*server.borrow() {
+            Some(server) => {
+                name.set_label(&server.name);
+                button.set_child(Some(&other));
+            }
+            None => button.set_child(Some(&usual)),
+        }
+    );
+    (button, Rc::new(show))
+}
+
+/// Who may sign up on a server: a sign, what it's called, and what that means.
+fn kind_of(server: &FoundServer) -> (&'static str, &'static str, &'static str) {
+    if server.invite_only {
+        let means = "To make an account there, you need an invite code from whoever runs it.";
+        ("channel-secure-symbolic", "This is a private server", means)
+    } else {
+        ("globe-symbolic", "This is a public server", "Anyone can make an account there.")
+    }
+}
+
+/// Not everybody is on Tether's own server: here they type the address of
+/// theirs.
+fn server_page(navigation: &adw::NavigationView, server: &Server, chosen: Rc<dyn Fn()>) -> adw::NavigationPage {
+    let before = server.0.borrow().clone();
+    let address = entry_row("The Server's Address", before.as_ref().map_or("", |server| &server.name));
+    address.set_input_purpose(gtk::InputPurpose::Url);
+    let looking = adw::Spinner::builder().valign(gtk::Align::Center).visible(false).build();
+    address.add_suffix(&looking);
+    let content = column();
+    let typed = group("", &[&address]);
+    typed.set_description(Some(
+        "Most people are on Tether's own server. If you or somebody you know runs another one, type its address. \
+         You can only talk to people who are on the same server.",
+    ));
+    content.append(&typed);
+    let kind = gtk::Image::new();
+    let says = gtk::Label::builder().wrap(true).xalign(0.0).build();
+    let first = gtk::Box::builder().spacing(px(8)).build();
+    first.append(&kind);
+    first.append(&says);
+    let who = gtk::Label::builder().wrap(true).xalign(0.0).css_classes(["dim-label"]).build();
+    let about = gtk::Box::new(gtk::Orientation::Vertical, px(6));
+    about.append(&first);
+    about.append(&who);
+    let shown = gtk::Revealer::builder().child(&about).build();
+    content.append(&shown);
+    let buttons = gtk::Box::new(gtk::Orientation::Vertical, px(12));
+    let this = pill("Use This Server", true);
+    let usual = pill("Use Tether's Own Server", false);
+    usual.set_visible(before.is_some());
+    buttons.append(&this);
+    buttons.append(&usual);
+    content.append(&buttons);
+
+    let choose = Rc::new(clone!(
+        #[strong(rename_to = server)]
+        server.0,
+        #[weak]
+        navigation,
+        move |found: Option<FoundServer>| {
+            server.replace(found.filter(|found| found.url != default_server()));
+            chosen();
+            navigation.pop();
+        }
+    ));
+    let found: Rc<RefCell<Option<FoundServer>>> = Rc::default();
+    // Whoever typed it is done, and waits.
+    let going = Rc::new(Cell::new(false));
+    let turn = Rc::new(Cell::new(0));
+    let look = clone!(
+        #[strong]
+        found,
+        #[strong]
+        going,
+        #[strong]
+        choose,
+        #[weak]
+        looking,
+        #[weak]
+        kind,
+        #[weak]
+        says,
+        #[weak]
+        who,
+        #[weak]
+        first,
+        #[weak]
+        shown,
+        #[weak]
+        this,
+        move |typed: String| {
+            let now = turn.get() + 1;
+            turn.set(now);
+            found.take();
+            going.set(false);
+            this.set_sensitive(false);
+            shown.set_reveal_child(false);
+            let complete = tether_core::server_url(&typed).is_some();
+            looking.set_visible(complete);
+            if !complete {
+                return;
+            }
+            glib::spawn_future_local(clone!(
+                #[strong]
+                turn,
+                #[strong]
+                found,
+                #[strong]
+                going,
+                #[strong]
+                choose,
+                async move {
+                    // They may still be typing.
+                    glib::timeout_future(Duration::from_millis(500)).await;
+                    if turn.get() != now {
+                        return;
+                    }
+                    let result = rt::run(async move { tether_core::find_server(&typed).await }).await;
+                    if turn.get() != now {
+                        return;
+                    }
+                    looking.set_visible(false);
+                    let good = result.is_ok();
+                    first.set_css_classes(&[if good { "accent" } else { "error" }]);
+                    kind.set_visible(good);
+                    who.set_visible(good);
+                    shown.set_reveal_child(true);
+                    this.set_sensitive(good);
+                    match result {
+                        Ok(server) => {
+                            let (sign, name, means) = kind_of(&server);
+                            kind.set_icon_name(Some(sign));
+                            says.set_label(name);
+                            who.set_label(means);
+                            found.replace(Some(server.clone()));
+                            if going.get() {
+                                choose(Some(server));
+                            }
+                        }
+                        Err(problem) => says.set_label(&problem.to_string()),
+                    }
+                }
+            ));
+        }
+    );
+    look(address.text().to_string());
+    address.connect_changed(move |address| look(address.text().to_string()));
+    address.connect_map(|address| {
+        address.grab_focus();
+    });
+    address.connect_entry_activated(clone!(
+        #[strong]
+        found,
+        #[strong]
+        choose,
+        move |_| {
+            let found = found.borrow().clone();
+            going.set(found.is_none());
+            if found.is_some() {
+                choose(found);
+            }
+        }
+    ));
+    this.connect_clicked(clone!(
+        #[strong]
+        choose,
+        move |_| choose(found.borrow().clone())
+    ));
+    usual.connect_clicked(move |_| choose(None));
+    page("Server", &content)
+}
+
+fn create_page(config: ClientConfig, server: Server, done: Done) -> adw::NavigationPage {
     let username = entry_row("Username", "");
+    let code = entry_row("Invite Code", "");
     let device = entry_row("Device Name", &glib::host_name());
-    let server = entry_row("Server", &default_server());
     let content = column();
     let account = group("", &[&username]);
     account.set_description(Some(&format!("People find you by it. {}", people::USERNAMES)));
-    content.append(&account);
-    content.append(&options(&device, &server));
+    let invited = group("", &[&code]);
+    invited.set_margin_top(px(24));
+    // Only for servers that want one.
+    let asked = gtk::Revealer::builder().child(&invited).build();
+    let who = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    who.append(&account);
+    who.append(&asked);
+    content.append(&who);
+    content.append(&options(&device));
     let error = error_label();
     content.append(&error);
     let terms = gtk::Label::builder()
@@ -157,34 +386,97 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     content.append(&terms);
     let button = pill("Agree and Create Account", true);
     content.append(&button);
-    only_with(&button, &[&username], |texts| people::username(&texts[0]).is_some());
+    let check = only_with(
+        &button,
+        &[&username, &code],
+        clone!(
+            #[weak]
+            asked,
+            #[upgrade_or]
+            false,
+            move |texts| people::username(&texts[0]).is_some()
+                && !(asked.reveals_child() && texts[1].trim().is_empty())
+        ),
+    );
+    let ask = Rc::new(clone!(
+        #[strong]
+        server,
+        #[strong]
+        check,
+        #[weak]
+        asked,
+        #[weak]
+        invited,
+        move |wanted: bool| {
+            if wanted {
+                let (url, note) = (server.url(), "It works once.");
+                let name = tether_core::server_name(&url);
+                invited
+                    .set_description(Some(&glib::markup_escape_text(&format!("Your invite code for {name}. {note}"))));
+            }
+            asked.set_reveal_child(wanted);
+            check();
+        }
+    ));
     // Enter does it too, and the box is ready to type in.
-    username.connect_entry_activated(clone!(
+    let enter = clone!(
         #[weak]
         button,
-        move |_| {
+        move || {
             if button.is_sensitive() {
                 button.emit_clicked();
             }
         }
+    );
+    username.connect_entry_activated(clone!(
+        #[strong]
+        enter,
+        #[weak]
+        asked,
+        #[weak]
+        code,
+        move |_| {
+            if asked.reveals_child() && code.text().trim().is_empty() {
+                code.grab_focus();
+            } else {
+                enter();
+            }
+        }
     ));
+    code.connect_entry_activated(move |_| enter());
     username.connect_map(|username| {
         username.grab_focus();
     });
+    let page = page("Create an Account", &content);
+    page.connect_showing(clone!(
+        #[strong]
+        server,
+        #[strong]
+        ask,
+        #[weak]
+        error,
+        move |_| {
+            error.set_visible(false);
+            ask(server.invite_only());
+        }
+    ));
     button.connect_clicked(clone!(
         #[weak]
         username,
         #[weak]
-        device,
+        code,
         #[weak]
-        server,
+        asked,
+        #[weak]
+        device,
         #[weak]
         error,
         move |button| {
             let mut config = config.clone();
-            config.server_url = server.text().trim().to_owned();
+            config.server_url = server.url();
             let (name, device_name) = (username.text().to_string(), device.text().to_string());
-            let done = done.clone();
+            let invite = asked.reveals_child().then(|| code.text().to_string());
+            let (done, ask, check) = (done.clone(), ask.clone(), check.clone());
             button.set_sensitive(false);
             button.set_label("Creating…");
             error.set_visible(false);
@@ -192,32 +484,38 @@ fn create_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
                 #[weak]
                 button,
                 #[weak]
+                code,
+                #[weak]
                 error,
                 async move {
-                    let result =
-                        rt::run(async move { Client::register(config, &name, &device_name, platform(), None).await })
-                            .await;
+                    let result = rt::run(async move {
+                        Client::register(config, &name, &device_name, platform(), invite.as_deref()).await
+                    })
+                    .await;
                     match result {
                         Ok(client) => done(client),
                         Err(problem) => {
                             error.set_label(&problem.to_string());
                             error.set_visible(true);
-                            button.set_sensitive(true);
                             button.set_label("Agree and Create Account");
+                            if problem.code() == Some("invite_needed") {
+                                ask(true);
+                                code.grab_focus();
+                            }
+                            check();
                         }
                     }
                 }
             ));
         }
     ));
-    page("Create an Account", &content)
+    page
 }
 
-fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
+fn restore_page(config: ClientConfig, server: Server, done: Done) -> adw::NavigationPage {
     let username = entry_row("Username", "");
     let key = adw::PasswordEntryRow::builder().title("Recovery Key").build();
     let device = entry_row("Device Name", &glib::host_name());
-    let server = entry_row("Server", &default_server());
     let content = column();
     let explain = gtk::Label::builder()
         .label(
@@ -231,7 +529,7 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     account.add(&username);
     account.add(&key);
     content.append(&account);
-    content.append(&options(&device, &server));
+    content.append(&options(&device));
     let error = error_label();
     content.append(&error);
     let button = pill("Restore Account", true);
@@ -266,12 +564,10 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
         #[weak]
         device,
         #[weak]
-        server,
-        #[weak]
         error,
         move |button| {
             let mut config = config.clone();
-            config.server_url = server.text().trim().to_owned();
+            config.server_url = server.url();
             let (name, recovery_key, device_name) =
                 (username.text().to_string(), key.text().to_string(), device.text().to_string());
             let done = done.clone();
@@ -304,9 +600,8 @@ fn restore_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     page("Restore Your Account", &content)
 }
 
-fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
+fn link_page(config: ClientConfig, server: Server, done: Done) -> adw::NavigationPage {
     let device = entry_row("Device Name", &glib::host_name());
-    let server = entry_row("Server", &default_server());
     let content = column();
     let explain = gtk::Label::builder()
         .label("Use the account you have on another device. You get a code here, to type in there.")
@@ -315,7 +610,7 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
     // The form hides while the code shows, so the code is never below the fold.
     let form = gtk::Box::new(gtk::Orientation::Vertical, px(24));
     form.append(&explain);
-    form.append(&options(&device, &server));
+    form.append(&options(&device));
     let button = pill("Get a Code", true);
     // Not the options above it.
     button.connect_map(|button| {
@@ -359,8 +654,6 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
         #[weak]
         device,
         #[weak]
-        server,
-        #[weak]
         error,
         #[weak]
         code,
@@ -372,7 +665,7 @@ fn link_page(config: ClientConfig, done: Done) -> adw::NavigationPage {
         copy,
         move |button| {
             let mut config = config.clone();
-            config.server_url = server.text().trim().to_owned();
+            config.server_url = server.url();
             let device_name = device.text().to_string();
             let done = done.clone();
             button.set_sensitive(false);

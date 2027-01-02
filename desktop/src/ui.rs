@@ -2246,7 +2246,7 @@ impl Ui {
     }
 
     async fn link_device(self: Rc<Self>) {
-        let Some(code) = dialogs::ask_link_code(&self.window).await else { return };
+        let Some(code) = dialogs::ask_link_code(&self.window, &self.client).await else { return };
         let client = self.client.clone();
         match rt::run(async move { client.approve_link(&code).await }).await {
             Ok(()) => self.toast("Linked. The new device finishes setting up on its own."),

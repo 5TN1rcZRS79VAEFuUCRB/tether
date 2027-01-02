@@ -12,11 +12,12 @@ use gtk::{
     glib::{self, clone},
 };
 
-use tether_core::{Device, Event};
+use tether_core::{Client, Device, Event, server_name};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
-    autostart, call, clock, dialogs, emojis, look, microphone, notify, people, pictures, rt, ui::Ui, zoom::px,
+    autostart, call, clock, default_server, dialogs, emojis, look, microphone, notify, people, pictures, rt, ui::Ui,
+    zoom::px,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -194,6 +195,14 @@ fn say(dialog: &adw::Dialog, text: &str) {
     }
 }
 
+/// What you're called, and on which server, if it isn't Tether's own.
+fn called(client: &Client) -> String {
+    match client.other_server(&default_server()) {
+        Some(server) => format!("{} on {}", client.username(), glib::markup_escape_text(server)),
+        None => client.username(),
+    }
+}
+
 fn account(ui: &Rc<Ui>, dialog: &adw::Dialog) -> adw::PreferencesPage {
     let account = ui.client.account();
     let page = adw::PreferencesPage::new();
@@ -205,7 +214,7 @@ fn account(ui: &Rc<Ui>, dialog: &adw::Dialog) -> adw::PreferencesPage {
 
     let you = adw::PreferencesGroup::new();
     let username = row("Username", "avatar-default-symbolic");
-    username.set_subtitle(&ui.client.username());
+    username.set_subtitle(&called(&ui.client));
     username.add_suffix(&gtk::Image::from_icon_name("document-edit-symbolic"));
     username.set_tooltip_text(Some("Change Username"));
     username.connect_activated(clone!(
@@ -314,7 +323,7 @@ fn account(ui: &Rc<Ui>, dialog: &adw::Dialog) -> adw::PreferencesPage {
         }
     ));
     end.add(&delete);
-    let server = account.server_url.split_once("://").map_or(account.server_url.as_str(), |(_, rest)| rest);
+    let server = server_name(&account.server_url);
     let about = gtk::Label::builder()
         .label(format!("Tether {} · {server}\nThis device: {}", env!("CARGO_PKG_VERSION"), account.device_id))
         .selectable(true)
@@ -601,7 +610,7 @@ async fn change_username(ui: Rc<Ui>, dialog: adw::Dialog, row: adw::ActionRow) {
     let client = ui.client.clone();
     match rt::run(async move { client.change_username(&wanted).await }).await {
         Ok(()) => {
-            row.set_subtitle(&ui.client.username());
+            row.set_subtitle(&called(&ui.client));
             say(&dialog, "Username changed.");
         }
         Err(error) => say(&dialog, &error.to_string()),

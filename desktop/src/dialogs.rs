@@ -8,7 +8,9 @@ use gtk::{
     glib::{self, clone},
 };
 
-use crate::{people, zoom::px};
+use tether_core::Client;
+
+use crate::{default_server, people, zoom::px};
 
 /// Open a popover on a widget. It goes when the widget does: GTK would leave
 /// it with a parent that's gone, and crash once it's closed.
@@ -196,7 +198,7 @@ pub async fn ask_username(
 }
 
 /// The code a new device shows, which lets it into this account.
-pub async fn ask_link_code(parent: &impl IsA<gtk::Widget>) -> Option<String> {
+pub async fn ask_link_code(parent: &impl IsA<gtk::Widget>, client: &Client) -> Option<String> {
     let entry = gtk::Entry::builder()
         .placeholder_text("0000-0000-0000")
         .max_length(14)
@@ -210,10 +212,10 @@ pub async fn ask_link_code(parent: &impl IsA<gtk::Widget>) -> Option<String> {
     entry.update_property(&[gtk::accessible::Property::Label("Code")]);
     let dialog = adw::AlertDialog::new(
         Some("Link a Device"),
-        Some(
-            "On the new device, choose “I Already Have One”, then type the 12-digit code it shows.\n\nOnly do this for \
-             your own devices: they can read your messages.",
-        ),
+        Some(&format!(
+            "{}\n\nOnly do this for your own devices: they can read your messages.",
+            client.how_to_link(&default_server())
+        )),
     );
     dialog.add_responses(&[("cancel", "Cancel"), ("ok", "Link")]);
     dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);

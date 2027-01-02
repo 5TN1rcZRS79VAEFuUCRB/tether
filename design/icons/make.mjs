@@ -32,7 +32,7 @@ const icons = {
   "dialog-warning": "triangle-alert", "dialog-error": "circle-alert", "dialog-information": "info", "dialog-question": "circle-question-mark",
   "value-increase": "plus", "value-decrease": "minus", "document-open": "folder-open", "folder": "folder",
   "applications-graphics": "palette",
-  "system-search": "search", "channel-secure": "lock-keyhole", "adw-avatar-default": "user-round", "caps-lock": "arrow-big-up",
+  "system-search": "search", "channel-secure": "lock-keyhole", "globe": "globe", "adw-avatar-default": "user-round", "caps-lock": "arrow-big-up",
   "info-outline": "info", "edit-delete": "trash-2", "edit-undo": "undo-2", "edit-redo": "redo-2",
   "emoji-recent": "clock", "emoji-people": "smile", "emoji-body": "hand", "emoji-nature": "leaf", "emoji-food": "utensils",
   "emoji-activities": "volleyball", "emoji-travel": "car", "emoji-objects": "lightbulb", "emoji-symbols": "hash", "emoji-flags": "flag",

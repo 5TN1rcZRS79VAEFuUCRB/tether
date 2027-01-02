@@ -17,7 +17,7 @@ const signs = [
   "link", "pencil", "copy", "trash-2", "download", "share", "ban", "clock", "check", "check-check", "text-select", "audio-lines", "search",
   // People and settings
   "users-round", "user-round-plus", "user-round-minus", "user-round", "log-out", "shield-check", "shield-alert", "lock-keyhole", "key-round",
-  "settings-2", "palette", "sticker", "laptop", "tablet", "qr-code", "camera", "eye", "eye-off", "life-buoy", "external-link",
+  "settings-2", "palette", "sticker", "laptop", "tablet", "qr-code", "camera", "eye", "eye-off", "life-buoy", "external-link", "globe",
   // Files
   "file-text", "image", "images", "film", "music", "folder", ["play", "fill"], ["pause", "fill"],
   // Everywhere
