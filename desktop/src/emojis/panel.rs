@@ -250,6 +250,7 @@ impl Panel {
             }
         ));
         panel.set_parent(button);
+        crate::look::pops(&panel);
         no_tooltip_over(panel.upcast_ref(), button.upcast_ref());
         button.connect_destroy(clone!(
             #[weak]

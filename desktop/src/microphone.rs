@@ -34,7 +34,7 @@ use crate::{
         ring::{self, Sound},
     },
     devices::{self, Devices},
-    look::{scrolls_past, shows},
+    look::{pops_in, scrolls_past, shows},
     zoom::px,
 };
 
@@ -583,6 +583,7 @@ fn chooser(title: &str, devices: Vec<(String, gst::Device)>, chosen: Option<&Str
     names.iter().for_each(|name| list.append(name));
     let row = adw::ComboRow::builder().title(title).model(&list).list_factory(&whole_names()).build();
     row.set_selected(place.map_or(0, |place| place as u32 + 1));
+    pops_in(&row);
     (row, names)
 }
 

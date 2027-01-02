@@ -159,7 +159,7 @@ pub fn looks_of(widget: &impl IsA<gtk::Widget>) -> Option<gsk::RenderNode> {
 
 /// What it looked like when it was drawn last. One that's made in time still
 /// knows that after something has changed in the widget; GTK itself doesn't.
-fn looked(widget: &gtk::WidgetPaintable) -> Option<gsk::RenderNode> {
+pub(super) fn looked(widget: &gtk::WidgetPaintable) -> Option<gsk::RenderNode> {
     let (image, widget) = (widget.current_image(), widget.widget()?);
     let snapshot = gtk::Snapshot::new();
     // The picture goes as far as its border does.

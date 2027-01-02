@@ -81,6 +81,7 @@ pub fn page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     let chosen = CONTENTS.iter().position(|(content, ..)| *content == now.content).unwrap_or(0);
     content.set_selected(chosen as u32);
     content.set_subtitle(CONTENTS[chosen].2);
+    crate::look::pops_in(&content);
     let switch = |title: &str, subtitle: &str, on: bool| {
         adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build()
     };

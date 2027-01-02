@@ -10,11 +10,12 @@ use gtk::{
 
 use tether_core::Client;
 
-use crate::{default_server, people, zoom::px};
+use crate::{default_server, look, people, zoom::px};
 
 /// Open a popover on a widget. It goes when the widget does: GTK would leave
 /// it with a parent that's gone, and crash once it's closed.
 pub fn open_on(popover: &gtk::Popover, parent: &gtk::Widget) {
+    look::pops(popover);
     popover.set_parent(parent);
     let gone = Rc::new(Cell::new(Some(parent.connect_destroy(clone!(
         #[weak]
@@ -42,6 +43,9 @@ pub fn open_on(popover: &gtk::Popover, parent: &gtk::Widget) {
 /// While its menu is open a button doesn't say what it is: that would lie
 /// over the menu's first entries.
 pub fn hush_while_open(button: &gtk::MenuButton) {
+    let pops = |button: &gtk::MenuButton| button.popover().iter().for_each(look::pops);
+    pops(button);
+    button.connect_popover_notify(pops);
     button.connect_active_notify(|button| button.set_has_tooltip(!button.is_active()));
 }
 

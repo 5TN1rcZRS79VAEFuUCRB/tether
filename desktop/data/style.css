@@ -175,6 +175,14 @@ popover > contents {
 popover.menu > contents {
     padding: 6px;
 }
+/* Where the desktop doesn't fade it itself (`look/pops.rs`). */
+@keyframes popping {
+    from { opacity: 0; }
+}
+popover.coming > contents,
+popover.coming > arrow {
+    animation: popping 120ms ease-out;
+}
 popover.menu modelbutton {
     min-height: 34px;
     border-radius: 9px;

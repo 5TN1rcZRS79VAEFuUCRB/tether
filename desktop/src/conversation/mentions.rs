@@ -105,6 +105,7 @@ impl Mentions {
         #[cfg(windows)]
         crate::frame::leave_keyboard(&popover);
         popover.set_parent(frame);
+        crate::look::pops(&popover);
         let mentions = Rc::new(Self {
             view: Rc::downgrade(view),
             input: input.clone(),

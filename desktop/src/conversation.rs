@@ -574,7 +574,7 @@ impl Playing {
         let shown = format!("{}×", self.speed.get());
         speed.update_property(&[gtk::accessible::Property::Label(&format!("Speed {shown}"))]);
         speed.set_label(&shown);
-        speed.set_visible(true);
+        look::shows(speed, true);
     }
 }
 
@@ -1659,7 +1659,7 @@ impl ConversationView {
             show_playing(&controls.button, false);
             controls.label.set_label(&playing.total);
             controls.slider.set_value(0.0);
-            controls.speed.set_visible(false);
+            look::shows(&controls.speed, false);
             // It may be the player saying it's done: don't drop it from inside that.
             glib::idle_add_local_once(move || drop(playing));
         }
