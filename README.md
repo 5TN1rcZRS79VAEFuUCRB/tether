@@ -11,7 +11,7 @@ Pick a username, and that's an account: no phone number, no email address.
 ## Get Tether
 
 - **Windows** (10 or 11): [download the `setup.exe`](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases/latest) and run it. If Windows says it doesn't know the app, choose More info, then Run anyway.
-- **Android** (8 or newer): [download the `.apk`](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases/latest) and open it on the phone. Allow your browser to install apps when it asks.
+- **Android** (8 or newer): [download the `.apk`](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases/latest) and open it on the phone. Allow your browser to install apps when it asks. Tether isn't in the Play Store yet, but [you can help with that](https://3500000.xyz/test).
 - **iPhone and iPad**: on the [App Store](https://apps.apple.com/app/id6843773341).
 - **Linux** (Debian 13, Fedora 42, Ubuntu 26.04, Arch or newer): [download the `linux-x86_64.tar.gz`](https://github.com/5TN1rcZRS79VAEFuUCRB/tether/releases/latest), unpack it and run the `install.sh` in it.
 
