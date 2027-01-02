@@ -9,6 +9,7 @@ use std::{collections::BTreeSet, time::Duration};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
+    backup::Unsaved,
     client::Client,
     error::{Error, Result},
     payload::{Attachment, Body, Envelope},
@@ -168,8 +169,11 @@ impl Client {
     }
 
     /// Whether something said here (or done to a message) still has to reach
-    /// the others, and can now.
+    /// the others, and can now, or something that came isn't backed up yet.
     pub fn anything_to_send(&self) -> Result<bool> {
+        if self.anything_to_save()? {
+            return Ok(true);
+        }
         let connection = self.db();
         for message in waiting(&connection)? {
             if !crate::behind::is_behind(&connection, &message.conversation_id)? {
@@ -184,6 +188,7 @@ impl Client {
     pub async fn finish_sending(&self) -> Result<bool> {
         self.sync_messages().await?;
         self.send_waiting().await?;
+        self.save_what_came().await?;
         Ok(!self.anything_to_send()?)
     }
 
@@ -281,6 +286,7 @@ impl Client {
             transaction.commit()?;
         }
         self.changed(conversation_id, message_id);
+        self.not_saved(Unsaved::Said);
         // Reactions and the like can go after it.
         if result.is_ok() && todo::anything_about(&self.db(), conversation_id, message_id)? {
             self.inner.news.notify_one();

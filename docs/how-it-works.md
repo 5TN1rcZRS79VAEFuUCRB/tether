@@ -18,6 +18,10 @@
   leaves it. So link the new one before you give the old one away. Android's
   own move to a new phone leaves Tether out, and where messages turn up
   without their key all the same, Tether says so and offers to start over.
+- **A recovery key** brings your account and chats back when every device is
+  gone. What opens the account is on the server, encrypted with that key, and
+  so is a backup of your chats: all of them every few hours, and what's new
+  since then whenever you've written something or leave Tether.
 - **Group changes** are signed but not encrypted, so the server can check them
   and keep one order: the first change for each epoch wins, and the other
   device catches up and tries again. A device that missed a change can't read

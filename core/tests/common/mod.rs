@@ -325,7 +325,7 @@ impl BadConnection {
     }
 
     /// Up to 0.2.51, servers didn't know `once`: a message sent again goes to
-    /// everyone again.
+    /// everyone again. And up to 0.3.9 they kept no small backup.
     pub fn set_older_server(&self) {
         self.older.store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -458,6 +458,11 @@ impl BadConnection {
             server.read_to_end(&mut answer).await.ok()?;
             if time == 0 || fate == Some(Lost::Again) {
                 reply = answer;
+            }
+        }
+        if self.older.load(std::sync::atomic::Ordering::SeqCst) && path == "/v1/account/backup" {
+            while let Some(at) = reply.windows(7).position(|bytes| bytes == b"\"since\"") {
+                reply[at..at + 7].copy_from_slice(b"\"whats\"");
             }
         }
         let behind = self.behind.load(std::sync::atomic::Ordering::SeqCst);

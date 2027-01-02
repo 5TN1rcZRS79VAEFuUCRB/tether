@@ -7,6 +7,9 @@
 //! history fills in what came before. Unpacking is safe to repeat and never
 //! overwrites anything newer, nor brings back what was taken away here.
 //!
+//! It can also be only what came since some time, to go with a whole one from
+//! then: a small backup that's brought up to date often (see backup.rs).
+//!
 //! Both go a piece at a time, so that the app isn't kept waiting for the
 //! database.
 
@@ -32,6 +35,10 @@ use crate::{
 const VERSION: u32 = 1;
 /// Messages read or stored at once.
 const CHUNK: usize = 500;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// What came since some time also has changes to messages that are so much
+/// older: it isn't written down when one was deleted.
+const CHANGES_MS: i64 = 7 * DAY_MS;
 /// How a compressed history starts. One that isn't never does.
 const GZIP: [u8; 2] = [0x1f, 0x8b];
 /// The preference that holds which of the account's devices read compressed
@@ -160,9 +167,10 @@ pub(crate) struct HistoryRef {
 fn rows<T>(
     connection: &Connection,
     sql: &str,
+    params: impl rusqlite::Params,
     map: impl FnMut(&rusqlite::Row) -> rusqlite::Result<T>,
 ) -> Result<Vec<T>> {
-    Ok(connection.prepare(sql)?.query_map([], map)?.collect::<rusqlite::Result<_>>()?)
+    Ok(connection.prepare(sql)?.query_map(params, map)?.collect::<rusqlite::Result<_>>()?)
 }
 
 impl History {
@@ -242,8 +250,8 @@ fn readers(connection: &Connection) -> Result<Vec<String>> {
     Ok(known.and_then(|known| serde_json::from_str(&known).ok()).unwrap_or_default())
 }
 
-fn store_people(transaction: &Transaction, history: &History) -> Result<()> {
-    for user in &history.users {
+fn store_people(transaction: &Transaction, users: &[UserRow]) -> Result<()> {
+    for user in users {
         transaction.execute(
             "INSERT OR IGNORE INTO users
                  (user_id, username, identity_key, verified, key_changed, contact, blocked, fetched_at, blocked_at,
@@ -284,8 +292,12 @@ fn store_people(transaction: &Transaction, history: &History) -> Result<()> {
             ],
         )?;
     }
-    for picture in &history.pictures {
-        transaction.execute(
+    Ok(())
+}
+
+fn store_pictures(transaction: &Transaction, pictures: &[PictureRow]) -> Result<()> {
+    for picture in pictures {
+        let new = transaction.execute(
             "INSERT INTO pictures (user_id, changed_at, blob_id, key, sha256, mime, image)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (user_id) DO UPDATE SET
@@ -302,12 +314,16 @@ fn store_people(transaction: &Transaction, history: &History) -> Result<()> {
                 picture.image.as_ref().map(|image| &image.0)
             ],
         )?;
-        if picture.blob_id.is_some() && picture.image.is_none() {
+        if new > 0 && picture.blob_id.is_some() && picture.image.is_none() {
             todo::add(transaction, Task::Picture, "", &picture.user_id, "")?;
         }
     }
+    Ok(())
+}
+
+fn store_readers(transaction: &Transaction, more: &[String]) -> Result<()> {
     let mut known = readers(transaction)?;
-    known.extend(history.readers.iter().cloned());
+    known.extend(more.iter().cloned());
     known.sort();
     known.dedup();
     transaction.execute(
@@ -317,8 +333,9 @@ fn store_people(transaction: &Transaction, history: &History) -> Result<()> {
     Ok(())
 }
 
-fn store_conversations(transaction: &Transaction, history: &History) -> Result<()> {
-    for conversation in &history.conversations {
+/// `newest`: nothing says better who's in them.
+fn store_conversations(transaction: &Transaction, conversations: &[ConversationRow], newest: bool) -> Result<()> {
+    for conversation in conversations {
         transaction.execute(
             "INSERT INTO conversations
                  (group_id, kind, name, state, created_at, last_activity, unread, warning, read_sent, members_hint)
@@ -330,7 +347,7 @@ fn store_conversations(transaction: &Transaction, history: &History) -> Result<(
                  created_at = MIN(created_at, excluded.created_at),
                  last_activity = MAX(last_activity, excluded.last_activity),
                  read_sent = MAX(read_sent, excluded.read_sent),
-                 members_hint = excluded.members_hint",
+                 members_hint = CASE WHEN ?11 OR members_hint IS NULL THEN excluded.members_hint ELSE members_hint END",
             params![
                 conversation.group_id,
                 conversation.kind,
@@ -341,7 +358,8 @@ fn store_conversations(transaction: &Transaction, history: &History) -> Result<(
                 conversation.unread,
                 conversation.warning,
                 conversation.read_sent,
-                serde_json::to_string(&conversation.members).unwrap_or_default()
+                serde_json::to_string(&conversation.members).unwrap_or_default(),
+                newest
             ],
         )?;
     }
@@ -504,12 +522,6 @@ fn store_read_marks(transaction: &Transaction, history: &History, me: &str) -> R
             params![places.find(transaction, &mark.group_id)?.group_id, mark.user_id, mark.until],
         )?;
     }
-    // Messages found to be deleted only now.
-    transaction.execute(
-        "DELETE FROM reactions WHERE EXISTS (SELECT 1 FROM messages
-         WHERE messages.group_id = reactions.group_id AND messages.id = reactions.message_id AND deleted = 1)",
-        [],
-    )?;
     Ok(())
 }
 
@@ -518,7 +530,7 @@ impl Client {
     /// it: the server holds only ciphertext.
     pub(crate) async fn upload_history(&self) -> Result<HistoryRef> {
         // The new device may be one that doesn't read compressed ones.
-        let plaintext = self.in_background(|client| client.export_history()?.pack(false)).await?;
+        let plaintext = self.in_background(|client| client.export_history(None)?.pack(false)).await?;
         let (ciphertext, key, sha256) = seal::encrypt_attachment(&plaintext)?;
         let uploaded: tether_proto::BlobUploaded =
             self.api().upload("/v1/blobs", ciphertext, |_| {}).await?.json().await?;
@@ -529,7 +541,7 @@ impl Client {
     pub(crate) async fn import_history(&self, history: &HistoryRef) -> Result<()> {
         let ciphertext = self.api().download(&format!("/v1/blobs/{}", history.blob_id)).await?;
         let plaintext = seal::decrypt_attachment(&ciphertext, &history.key, &history.sha256)?;
-        self.in_background(move |client| client.take_in(&History::unpack(&plaintext)?)).await
+        self.in_background(move |client| client.take_in(&[History::unpack(&plaintext)?])).await
     }
 
     /// Something that takes a while, away from what answers the server.
@@ -550,12 +562,14 @@ impl Client {
         me.is_ok_and(|me| me.devices.iter().all(|device| history.readers.contains(&device.device_id)))
     }
 
-    /// This device's history.
-    pub(crate) fn export_history(&self) -> Result<History> {
+    /// This device's history: all of it, or (with everybody it's about) only
+    /// what came or changed after `since`.
+    pub(crate) fn export_history(&self, since: Option<i64>) -> Result<History> {
         let users = rows(
             &self.db(),
             "SELECT user_id, username, identity_key, verified, key_changed, contact, blocked, fetched_at, blocked_at,
                     verified_at FROM users",
+            [],
             |row| {
                 Ok(UserRow {
                     user_id: row.get(0)?,
@@ -574,7 +588,9 @@ impl Client {
         let mut conversations = rows(
             &self.db(),
             "SELECT group_id, kind, name, state, created_at, last_activity, unread, warning, read_sent
-             FROM conversations WHERE merged_into IS NULL AND dm_peer IS NULL",
+             FROM conversations WHERE merged_into IS NULL AND dm_peer IS NULL
+                 AND (?1 IS NULL OR MAX(created_at, last_activity, read_sent) > ?1)",
+            [since],
             |row| {
                 Ok(ConversationRow {
                     group_id: row.get(0)?,
@@ -596,17 +612,24 @@ impl Client {
             conversation.members = crate::groups::member_ids(&provider, &connection, &conversation.group_id);
         }
         let mut messages = Vec::new();
-        let mut last = Some(0);
-        while let Some(after) = last.take() {
+        let (which, order) = match since {
+            None => ("rowid > ?2 AND ?4 IS NULL", "rowid"),
+            Some(_) => (
+                "(received_at, rowid) > (?1, ?2) AND (received_at > ?4 OR edited_at > ?4 OR deleted = 1)",
+                "received_at, rowid",
+            ),
+        };
+        let mut last = Some((since.unwrap_or(0) - CHANGES_MS, 0));
+        while let Some((time, number)) = last.take() {
             let connection = self.db();
-            let mut statement = connection.prepare_cached(
+            let mut statement = connection.prepare_cached(&format!(
                 "SELECT id, group_id, sender_user_id, sender_device_id, sent_at, received_at, body, status, edited_at,
                         deleted, rowid
-                 FROM messages WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
-            )?;
-            let mut found = statement.query(params![after, CHUNK as i64])?;
+                 FROM messages WHERE {which} ORDER BY {order} LIMIT ?3"
+            ))?;
+            let mut found = statement.query(params![time, number, CHUNK as i64, since])?;
             while let Some(row) = found.next()? {
-                last = Some(row.get::<_, i64>(10)?);
+                last = Some((row.get::<_, i64>(5)?, row.get::<_, i64>(10)?));
                 let status: String = row.get(7)?;
                 if ["sending", "failed"].contains(&status.as_str()) {
                     continue;
@@ -625,8 +648,11 @@ impl Client {
                 });
             }
         }
-        let (reactions, taken_back) =
-            rows(&self.db(), "SELECT group_id, message_id, user_id, emoji, at, custom FROM reactions", |row| {
+        let (reactions, taken_back) = rows(
+            &self.db(),
+            "SELECT group_id, message_id, user_id, emoji, at, custom FROM reactions WHERE ?1 IS NULL OR at > ?1",
+            [since],
+            |row| {
                 Ok(ReactionRow {
                     group_id: row.get(0)?,
                     message_id: row.get(1)?,
@@ -635,19 +661,26 @@ impl Client {
                     at: row.get(4)?,
                     custom: row.get(5)?,
                 })
-            })?
-            .into_iter()
-            .partition(|reaction| !reaction.emoji.is_empty());
-        let read_marks = rows(&self.db(), "SELECT group_id, user_id, until FROM read_marks", |row| {
-            Ok(ReadMarkRow { group_id: row.get(0)?, user_id: row.get(1)?, until: row.get(2)? })
-        })?;
+            },
+        )?
+        .into_iter()
+        .partition(|reaction| !reaction.emoji.is_empty());
+        let read_marks = rows(
+            &self.db(),
+            "SELECT group_id, user_id, until FROM read_marks WHERE ?1 IS NULL OR until > ?1",
+            [since],
+            |row| Ok(ReadMarkRow { group_id: row.get(0)?, user_id: row.get(1)?, until: row.get(2)? }),
+        )?;
         // Someone's last picture, while their new one is on its way, isn't it.
+        // And what came since leaves it to the server.
         let pictures = rows(
             &self.db(),
             "SELECT user_id, changed_at, blob_id, key, sha256, mime,
-                    CASE WHEN EXISTS (SELECT 1 FROM todo WHERE task = 'picture' AND about = pictures.user_id)
+                    CASE WHEN ?1 IS NOT NULL
+                              OR EXISTS (SELECT 1 FROM todo WHERE task = 'picture' AND about = pictures.user_id)
                          THEN NULL ELSE image END
-             FROM pictures",
+             FROM pictures WHERE ?1 IS NULL OR changed_at > ?1",
+            [since.map(|since| since - DAY_MS)],
             |row| {
                 Ok(PictureRow {
                     user_id: row.get(0)?,
@@ -664,7 +697,7 @@ impl Client {
         readers.push(self.account().device_id.clone());
         readers.sort();
         readers.dedup();
-        let (emojis, own_emojis) = own::pack(&self.db())?;
+        let (emojis, own_emojis) = own::pack(&self.db(), since)?;
         Ok(History {
             version: VERSION,
             exported_at: crate::now_ms(),
@@ -682,8 +715,9 @@ impl Client {
         })
     }
 
-    /// Add a history to this device's, keeping whatever is newer here.
-    pub(crate) fn take_in(&self, history: &History) -> Result<()> {
+    /// Add histories to this device's, keeping whatever is newer here: the
+    /// newest first, as one may be about what only another one has.
+    pub(crate) fn take_in(&self, histories: &[History]) -> Result<()> {
         let store = |work: &dyn Fn(&Transaction) -> Result<()>| -> Result<()> {
             let mut connection = self.db();
             // Not one that starts by reading: on iPhones the notification
@@ -693,24 +727,46 @@ impl Client {
             transaction.commit()?;
             Ok(())
         };
-        store(&|transaction| store_people(transaction, history))?;
-        store(&|transaction| store_conversations(transaction, history))?;
-        for messages in history.messages.chunks(CHUNK) {
+        store(&|transaction| {
+            for (at, history) in histories.iter().enumerate() {
+                store_people(transaction, &history.users)?;
+                store_readers(transaction, &history.readers)?;
+                store_conversations(transaction, &history.conversations, at == 0)?;
+            }
+            Ok(())
+        })?;
+        for messages in histories.iter().flat_map(|history| history.messages.chunks(CHUNK)) {
             store(&|transaction| store_messages(transaction, messages))?;
         }
-        for reactions in history.reactions.chunks(CHUNK).chain(history.taken_back.chunks(CHUNK)) {
-            store(&|transaction| store_reactions(transaction, reactions))?;
+        for history in histories {
+            for reactions in history.reactions.chunks(CHUNK).chain(history.taken_back.chunks(CHUNK)) {
+                store(&|transaction| store_reactions(transaction, reactions))?;
+            }
         }
-        store(&|transaction| store_read_marks(transaction, history, &self.account().user_id))?;
         let own_changed = std::cell::Cell::new(false);
         store(&|transaction| {
-            own_changed.set(own::unpack(transaction, &history.emojis, &history.own_emojis)?);
+            for history in histories {
+                store_read_marks(transaction, history, &self.account().user_id)?;
+            }
+            // Messages found to be deleted only now.
+            transaction.execute(
+                "DELETE FROM reactions WHERE EXISTS (SELECT 1 FROM messages
+                 WHERE messages.group_id = reactions.group_id AND messages.id = reactions.message_id AND deleted = 1)",
+                [],
+            )?;
+            // The oldest first: it's the one that has what they look like.
+            for history in histories.iter().rev() {
+                store_pictures(transaction, &history.pictures)?;
+                own_changed.set(own::unpack(transaction, &history.emojis, &history.own_emojis)? || own_changed.get());
+            }
             Ok(())
         })?;
         if own_changed.get() {
             self.emit(Event::OwnEmojisChanged);
         }
-        self.take_colours(&history.colours)?;
+        for history in histories {
+            self.take_colours(&history.colours)?;
+        }
         self.emit(Event::ConversationsChanged);
         Ok(())
     }

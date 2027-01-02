@@ -530,8 +530,10 @@ pub(crate) struct OwnRow {
     pub removed: bool,
 }
 
-/// For a history: all that are known, and which are the account's own.
-pub(crate) fn pack(connection: &Connection) -> Result<(Vec<KnownRow>, Vec<OwnRow>)> {
+/// For a history: all that are known, and which are the account's own. For one
+/// with what came after `since`, without what they look like: whoever takes
+/// it in gets that from the server.
+pub(crate) fn pack(connection: &Connection, since: Option<i64>) -> Result<(Vec<KnownRow>, Vec<OwnRow>)> {
     let own = connection
         .prepare("SELECT id, name, added_at, changed_at, removed FROM own_emojis")?
         .query_map([], |row| {
@@ -544,15 +546,16 @@ pub(crate) fn pack(connection: &Connection) -> Result<(Vec<KnownRow>, Vec<OwnRow
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let mut room = [OTHERS_IN_HISTORY, OWN_IN_HISTORY];
+    let mut room = if since.is_some() { [0, 0] } else { [OTHERS_IN_HISTORY, OWN_IN_HISTORY] };
     let mut sealed = connection.prepare("SELECT sealed FROM emojis WHERE id = ?1")?;
     let known = connection
         .prepare(
             "SELECT '', e.id, e.blob_id, e.key, e.mime, e.seen_at, COALESCE(LENGTH(e.sealed), 0), o.id IS NOT NULL
              FROM emojis e LEFT JOIN own_emojis o ON o.id = e.id AND o.removed = 0
+             WHERE ?1 IS NULL OR e.seen_at > ?1 OR e.id IN (SELECT id FROM own_emojis)
              ORDER BY e.seen_at DESC",
         )?
-        .query_map([], |row| {
+        .query_map([since], |row| {
             let (id, long): (String, usize) = (row.get(1)?, row.get(6)?);
             let room = &mut room[row.get::<_, usize>(7)?];
             // Only those there's room for are read.
@@ -1242,7 +1245,7 @@ mod tests {
         keep(&phone, &toast.id(), "toast").unwrap();
         keep(&phone, &crab.id(), "crab").unwrap();
         let move_over = |from: &Connection, to: &Connection| {
-            let (known, own) = pack(from).unwrap();
+            let (known, own) = pack(from, None).unwrap();
             // As it's sent.
             let mut bytes = Vec::new();
             ciborium::into_writer(&(known, own), &mut bytes).unwrap();
@@ -1285,7 +1288,7 @@ mod tests {
         }
         // The account's own don't take that room away.
         keep(&phone, &emoji("a0", 0).id(), "a0").unwrap();
-        let (known, own) = pack(&phone).unwrap();
+        let (known, own) = pack(&phone, None).unwrap();
         let with: Vec<i64> = known.iter().filter(|row| !row.sealed.is_empty()).map(|row| row.seen_at).collect();
         assert_eq!(with, [5, 4, 3, 0]);
         // Those without are fetched if they're the account's own.

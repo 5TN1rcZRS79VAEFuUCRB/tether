@@ -1,7 +1,7 @@
 mod common;
 
 use common::{server, sync_all, texts};
-use tether_core::{Client, ConversationState, Error};
+use tether_core::{Client, ConversationState, Error, MessageBody};
 
 /// Every device lost: the recovery key restores the account on a new one,
 /// with its history, and the people in its conversations add it back.
@@ -102,4 +102,62 @@ async fn letting_someone_back_in_isnt_accepting_them() {
         assert_eq!(texts(client, &group), ["carol: back"]);
         assert!(!known(client), "Alice never accepted Carol");
     }
+}
+
+/// What was said and done since the whole backup is saved when the app is
+/// left: even if it's deleted right then, all of it comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_said_last_comes_back_too() {
+    let server = server("").await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    let plan = alice.send_text(&dm, "friday?").await.unwrap();
+    let typo = alice.send_text(&dm, "see yuo").await.unwrap();
+    sync_all(&[&alice, &bob]).await;
+    bob.accept_request(&dm).unwrap();
+    let key = alice.set_up_recovery().await.unwrap();
+    assert!(!alice.anything_to_send().unwrap(), "all of it is backed up");
+
+    let reply = bob.send_text(&dm, "sure, when?").await.unwrap();
+    alice.sync_messages().await.unwrap();
+    assert!(alice.anything_to_send().unwrap(), "that isn't backed up yet");
+    assert!(alice.finish_sending().await.unwrap());
+    assert!(!alice.anything_to_send().unwrap());
+    alice.edit_message(&dm, &typo.id, "see you").await.unwrap();
+    alice.react(&dm, &reply.id, Some("🎉")).await.unwrap();
+    alice.delete_message(&dm, &plan.id).await.unwrap();
+    let group = alice.create_group("Friday", &["bob".into()]).await.unwrap();
+    alice.send_text(&group, "who else?").await.unwrap();
+    alice.send_text(&dm, "at eight").await.unwrap();
+    assert!(alice.finish_sending().await.unwrap());
+    assert!(!alice.anything_to_send().unwrap());
+
+    let again = Client::recover(server.client_config("alice-new"), "alice", &key, "new", "cli").await.unwrap();
+    assert_eq!(texts(&again, &dm), ["alice: see you", "bob: sure, when?", "alice: at eight"]);
+    assert_eq!(texts(&again, &group), ["alice: who else?"]);
+    assert_eq!(again.conversation(&group).unwrap().title, "Friday");
+    assert_eq!(again.message(&dm, &reply.id).unwrap().unwrap().reactions[0].emoji, "🎉");
+    let deleted = again.message(&dm, &plan.id).unwrap().unwrap();
+    assert!(matches!(deleted.body, MessageBody::Deleted), "{:?}", deleted.body);
+}
+
+/// What was deleted since isn't brought back by a small backup from before
+/// the whole one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_small_backup_brings_nothing_back() {
+    let server = server("").await;
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register("bob", "phone").await;
+    let key = alice.set_up_recovery().await.unwrap();
+    let group = alice.create_group("Surprise", &["bob".into()]).await.unwrap();
+    alice.send_text(&group, "he mustn't know").await.unwrap();
+    alice.finish_sending().await.unwrap();
+    alice.leave(&group).await.unwrap();
+    sync_all(&[&bob, &alice]).await;
+    alice.forget(&group).unwrap();
+    alice.share_history_now(true).await.unwrap();
+
+    let again = Client::recover(server.client_config("alice-new"), "alice", &key, "new", "cli").await.unwrap();
+    assert!(texts(&again, &group).is_empty());
 }

@@ -137,3 +137,31 @@ async fn a_silently_dead_connection_is_replaced() {
     bob.send_text(&dm, "after").await.unwrap();
     assert!(wait_for("after").await, "a new connection picked up what came after");
 }
+
+/// In an app that stays open, what's said is backed up within a minute (a
+/// second here), with a recovery key. The first time at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_said_is_backed_up_soon() {
+    unsafe { std::env::set_var("TETHER_TEST_FAST_STREAM", "1") };
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let _bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    alice.set_up_recovery().await.unwrap();
+    let small = || {
+        let query = "SELECT backup_since_blob_id FROM users WHERE username = 'alice'";
+        server.database().query_row(query, [], |row| row.get::<_, Option<String>>(0)).unwrap()
+    };
+    let stream = alice.spawn_stream();
+    let mut last = None;
+    for text in ["one", "two", "three"] {
+        alice.send_text(&dm, text).await.unwrap();
+        let start = std::time::Instant::now();
+        while small() == last {
+            assert!(start.elapsed() < Duration::from_secs(5), "{text} isn't backed up");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        last = small();
+    }
+    stream.abort();
+}

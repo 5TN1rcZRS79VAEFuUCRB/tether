@@ -21,6 +21,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     api::{Api, Login},
+    backup::Unsaved,
     error::{Error, Result},
     provider::Provider,
     seal::{self, LinkKey},
@@ -113,6 +114,8 @@ pub(crate) struct Inner {
     pub looking: tokio::sync::Mutex<()>,
     /// Messages were fetched, and the history may be due (see backup.rs).
     pub history: tokio::sync::Notify,
+    /// What isn't backed up yet: an `Unsaved`.
+    pub unsaved: std::sync::atomic::AtomicU8,
     /// Held while uploading a waiting message's file.
     pub uploading: tokio::sync::Mutex<()>,
     /// The message whose file is being uploaded, and how many percent of it
@@ -451,6 +454,7 @@ impl Client {
                 looks: tokio::sync::Notify::new(),
                 looking: tokio::sync::Mutex::default(),
                 history: tokio::sync::Notify::new(),
+                unsaved: (Unsaved::Came as u8).into(),
                 outbox: tokio::sync::Notify::new(),
                 uploading: tokio::sync::Mutex::default(),
                 uploaded: Mutex::default(),
@@ -489,6 +493,9 @@ impl Client {
     }
 
     pub(crate) fn emit(&self, event: Event) {
+        if matches!(event, Event::Message { .. } | Event::MessageChanged { .. }) {
+            self.not_saved(Unsaved::Came);
+        }
         let _ = self.inner.events.send(event);
     }
 

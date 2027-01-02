@@ -290,6 +290,14 @@ CREATE TABLE emoji_used (
 -- name between colons then.
 ALTER TABLE reactions ADD COLUMN custom TEXT;
 "#,
+    r#"
+-- The small backup with what came since the whole one (see backup.rs): which
+-- this device last took in or uploaded, what's in it, and whether there's
+-- one: with a recovery key, on a server that keeps it.
+ALTER TABLE account ADD COLUMN since_seen TEXT;
+ALTER TABLE account ADD COLUMN since_contents BLOB;
+ALTER TABLE account ADD COLUMN backup_often INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Open (or create) the database at `path`, unlocked with `key`.

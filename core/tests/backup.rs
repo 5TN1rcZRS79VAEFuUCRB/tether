@@ -1,6 +1,6 @@
 mod common;
 
-use common::{fake_livekit, server, sync_all, texts};
+use common::{BadConnection, TestServer, fake_livekit, server, sync_all, texts};
 use tether_core::{Client, MessageBody};
 
 /// A device that joined a conversation late (so MLS never gave it the
@@ -212,4 +212,95 @@ async fn it_tells_what_became_of_calls_and_what_was_read() {
     alice.share_history_now(true).await.unwrap();
     laptop.share_history_now(false).await.unwrap();
     assert_eq!(on(&laptop).1, 1);
+}
+
+/// Which small backup there is, and how long it is.
+fn small(server: &TestServer, username: &str) -> Option<(String, i64)> {
+    let connection = server.database();
+    let blob = "SELECT blob_id, size FROM blobs JOIN users ON blob_id = backup_since_blob_id WHERE username = ?1";
+    connection.query_row(blob, [username], |row| Ok((row.get(0)?, row.get(1)?))).ok()
+}
+
+/// With a recovery key, there's a small backup beside the whole one, with
+/// only what came since: for a new device, and for the account's others.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_came_since_is_small() {
+    let server = server("").await;
+    let alice = server.register("alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    for number in 0..300 {
+        alice.send_text(&dm, &format!("number {number}: {}", uuid::Uuid::new_v4())).await.unwrap();
+    }
+    let desk = server.link(&alice, "desk").await;
+    sync_all(&[&alice, &bob, &desk]).await;
+    bob.accept_request(&dm).unwrap();
+
+    // Without a key, nobody could get at it once the last device is gone.
+    bob.send_text(&dm, "still there?").await.unwrap();
+    alice.sync().await.unwrap();
+    assert!(!alice.anything_to_send().unwrap());
+    alice.finish_sending().await.unwrap();
+    assert_eq!(small(&server, "alice"), None);
+
+    // As if all that was hours ago.
+    for device in ["alice-laptop", "alice-desk"] {
+        let hours_ago = "UPDATE messages SET received_at = received_at - 7200000";
+        database(&server, device).execute(hours_ago, []).unwrap();
+    }
+    alice.set_up_recovery().await.unwrap();
+    desk.share_history_now(false).await.unwrap();
+    bob.send_text(&dm, "hello?").await.unwrap();
+    sync_all(&[&alice, &desk]).await;
+    for client in [&alice, &desk] {
+        assert!(client.finish_sending().await.unwrap());
+    }
+    let (first, size) = small(&server, "alice").unwrap();
+    assert!(size < 3000, "{size}");
+    // The other one had nothing to add to it, nor has this one now.
+    alice.finish_sending().await.unwrap();
+    alice.share_history_now(false).await.unwrap();
+    assert_eq!(small(&server, "alice").unwrap().0, first);
+
+    // One that missed it gets it from there.
+    desk.forget_messages(&dm).unwrap();
+    alice.send_text(&dm, "here I am").await.unwrap();
+    alice.finish_sending().await.unwrap();
+    assert_ne!(small(&server, "alice").unwrap().0, first);
+    desk.share_history_now(false).await.unwrap();
+    assert_eq!(texts(&desk, &dm), ["bob: hello?", "alice: here I am"]);
+    // And the one before it is gone.
+    assert!(!server.data_dir().join("blobs").join(&first).exists());
+    let kept: i64 = server
+        .database()
+        .query_row("SELECT COUNT(*) FROM blobs WHERE blob_id = ?1", [&first], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+/// What a device keeps.
+fn database(server: &TestServer, device: &str) -> rusqlite::Connection {
+    let config = server.client_config(device);
+    let connection = rusqlite::Connection::open(config.data_dir.join("tether.db")).unwrap();
+    connection.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(config.db_key))).unwrap();
+    connection
+}
+
+/// A server from before that keeps only the whole one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_server_keeps_no_small_one() {
+    let server = server("").await;
+    let line = BadConnection::to(&server).await;
+    line.set_older_server();
+    let alice = server.register_over(&line, "alice", "laptop").await;
+    let bob = server.register("bob", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    alice.set_up_recovery().await.unwrap();
+    alice.send_text(&dm, "hi").await.unwrap();
+    assert!(!alice.anything_to_send().unwrap());
+    assert!(alice.finish_sending().await.unwrap());
+    alice.share_history_now(false).await.unwrap();
+    assert!(!line.take_asked().iter().any(|path| path.ends_with("/since")));
+    bob.sync().await.unwrap();
+    assert_eq!(texts(&bob, &dm), ["alice: hi"]);
 }

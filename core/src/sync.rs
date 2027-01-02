@@ -9,6 +9,7 @@ use tether_proto::{self as proto, AckInbox, DeviceEvent, InboxItem, InboxKind, I
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
 use crate::{
+    backup::Unsaved,
     client::Client,
     error::{Error, Result},
     groups::{group_devices, join_config, load_group, member_ids, store_message},
@@ -310,7 +311,7 @@ impl Client {
     pub async fn sync(&self) -> Result<()> {
         let result = self.fetch_messages().await?;
         let looked = self.fetch_looks().await;
-        self.share_history(false).await;
+        self.share_history().await;
         result.and(looked)
     }
 
@@ -405,6 +406,7 @@ impl Client {
         // What another process applied, this one's app hasn't been told.
         if self.inbox_seq()? > self.inner.applied.load(Ordering::SeqCst) {
             self.emit(Event::ConversationsChanged);
+            self.not_saved(Unsaved::Came);
         }
         let result = self.drain_pages(waiting).await;
         self.inner.applied.store(self.inbox_seq()?, Ordering::SeqCst);
@@ -1307,6 +1309,7 @@ impl Client {
                     serde_json::from_str(&todo.detail).map_err(|error| Error::Invalid(error.to_string()))?;
                 let quiet = matches!(envelope.body, Body::Preview { .. });
                 let time = self.send_envelope_with(id, &envelope, false, quiet).await?;
+                self.not_saved(Unsaved::Said);
                 self.note_said(id, &envelope.body, time)
             }
             Task::Read => self.send_read(id, todo.detail.parse().unwrap_or_default()).await,
@@ -1629,7 +1632,9 @@ impl Client {
     async fn keep_sharing(&self) {
         loop {
             self.inner.history.notified().await;
-            self.share_history(false).await;
+            while let Some(wait) = self.share_history().await {
+                tokio::time::sleep(wait).await;
+            }
         }
     }
 

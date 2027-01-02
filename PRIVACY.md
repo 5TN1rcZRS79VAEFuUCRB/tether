@@ -18,7 +18,7 @@ no analytics and no tracking, and nothing about you is sold.
 | Messages on their way, encrypted, with who sent them and when | Until each of your devices has fetched them |
 | Files you send, and what your own emojis look like, encrypted | 30 days, for an emoji counted from the last time it was used |
 | Your profile picture and groups' pictures, encrypted | Until they're replaced or removed, or the account that uploaded them is deleted |
-| A backup of your conversation history and your own emojis, encrypted with a key only your devices and your recovery key can unlock | Until a newer one replaces it or you delete your account |
+| A backup of your conversation history and your own emojis, and a second one of what's new since, encrypted with a key only your devices and your recovery key can unlock | Until a newer one replaces it or you delete your account |
 | Whom you've written to for the first time, so that one account can't reach any number of strangers in a day | 30 days |
 | Whom you've blocked | Until you unblock them, or either account is deleted |
 | Reports you send about someone: both usernames, your reason and any message you include, all readable by whoever runs the server | Until the report has been dealt with or you delete your account |
