@@ -806,6 +806,7 @@ struct LinkDeviceView: View {
                         .submitLabel(.go)
                         .onSubmit(submit)
                         .focused($focused)
+                        .accessibilityLabel("Link code")
                         .modifier(Field(focused: focused))
                         .font(.title3.monospaced())
                     ErrorText(error).font(.look(14, like: .footnote))
