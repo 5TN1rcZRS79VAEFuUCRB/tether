@@ -41,7 +41,7 @@ Files picked with the paperclip, or pictures and files pasted with Ctrl+V,
 wait above the message box until you send; what you type goes with them as
 their caption. So does a pasted text that's too long for one message: it turns
 into a text file. The phone apps work the same way, also with GIFs and pictures
-that come from the keyboard. GIFs move in the chat and on the whole screen,
+that come from the keyboard. GIFs move in the chat and when they're opened,
 unless animations are turned off on the device.
 
 Calls use the microphone and speakers through PulseAudio or PipeWire: the

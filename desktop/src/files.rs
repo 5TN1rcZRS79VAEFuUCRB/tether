@@ -44,12 +44,14 @@ pub fn shows(mime: &str, size: u64) -> bool {
     (mime.starts_with("image/") && size <= INLINE_LIMIT) || mime.starts_with("video/")
 }
 
-/// Says how many percent of a file are here while it's being fetched, and
-/// `None` once that's over.
-struct Following(Option<glib::SourceId>, Rc<dyn Fn(Option<u8>)>);
+/// Hears how many percent of a file are here, and `None` once that's over.
+pub type Say = Rc<dyn Fn(Option<u8>)>;
+
+/// Says it while a file is being fetched.
+struct Following(Option<glib::SourceId>, Say);
 
 impl Following {
-    fn new(ui: &Ui, attachment: &Attachment, say: Rc<dyn Fn(Option<u8>)>) -> Self {
+    fn new(ui: &Ui, attachment: &Attachment, say: Say) -> Self {
         let (client, attachment, tell) = (ui.client.clone(), attachment.clone(), say.clone());
         let source = glib::timeout_add_local(Duration::from_millis(250), move || {
             if let Some(percent) = client.downloaded(&attachment) {
@@ -77,7 +79,7 @@ pub async fn fetch(ui: &Rc<Ui>, attachment: &Attachment) -> Option<glib::Bytes> 
 
 /// Like `fetch`; `say` hears how many percent are here, and `None` at the
 /// end.
-pub async fn fetch_telling(ui: &Rc<Ui>, attachment: &Attachment, say: Rc<dyn Fn(Option<u8>)>) -> Option<glib::Bytes> {
+pub async fn fetch_telling(ui: &Rc<Ui>, attachment: &Attachment, say: Say) -> Option<glib::Bytes> {
     let _following = Following::new(ui, attachment, say);
     match try_fetch(ui, attachment).await {
         Ok(bytes) => Some(bytes),
@@ -261,7 +263,7 @@ pub async fn open(ui: Rc<Ui>, attachment: Attachment) {
     open_telling(ui, attachment, Rc::new(|_| ())).await;
 }
 
-async fn open_telling(ui: Rc<Ui>, attachment: Attachment, say: Rc<dyn Fn(Option<u8>)>) {
+async fn open_telling(ui: Rc<Ui>, attachment: Attachment, say: Say) {
     let window: gtk::Window = ui.window.clone().upcast();
     if !can_open(&attachment) {
         return save_telling(ui, window, attachment, say).await;
@@ -297,7 +299,7 @@ pub async fn save(ui: Rc<Ui>, parent: gtk::Window, attachment: Attachment) {
     save_telling(ui, parent, attachment, Rc::new(|_| ())).await;
 }
 
-async fn save_telling(ui: Rc<Ui>, parent: gtk::Window, attachment: Attachment, say: Rc<dyn Fn(Option<u8>)>) {
+async fn save_telling(ui: Rc<Ui>, parent: gtk::Window, attachment: Attachment, say: Say) {
     let name = plain_name(&attachment.name);
     let Some(file) = choosing::place(&parent, "Save File", name).await else { return };
     let path = match choosing::path(&file) {
@@ -401,7 +403,7 @@ pub fn card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
     let size = gtk::Label::builder().label(glib::format_size(attachment.size)).xalign(0.0).build();
     size.add_css_class("meta");
     // How much of it is here, while it's being fetched.
-    let say: Rc<dyn Fn(Option<u8>)> = {
+    let say: Say = {
         let (size, whole) = (size.downgrade(), glib::format_size(attachment.size));
         Rc::new(move |percent| {
             let Some(size) = size.upgrade() else { return };
@@ -459,7 +461,7 @@ pub fn card(ui: &Rc<Ui>, attachment: &Attachment) -> gtk::Widget {
 }
 
 /// A round button that saves a file.
-fn save_button(ui: &Rc<Ui>, attachment: &Attachment, say: Rc<dyn Fn(Option<u8>)>) -> gtk::Button {
+fn save_button(ui: &Rc<Ui>, attachment: &Attachment, say: Say) -> gtk::Button {
     let button = gtk::Button::builder()
         .icon_name("document-save-symbolic")
         .tooltip_text("Save")

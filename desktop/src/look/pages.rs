@@ -88,6 +88,10 @@ impl Default for Pages {
 }
 
 impl Pages {
+    pub fn shows(&self, page: &impl IsA<gtk::Widget>) -> bool {
+        self.imp().page.borrow().as_ref() == Some(page.as_ref())
+    }
+
     pub fn show_page(&self, page: &impl IsA<gtk::Widget>, how: Turn) {
         let imp = self.imp();
         let page = page.as_ref();

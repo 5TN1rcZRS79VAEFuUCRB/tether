@@ -1,7 +1,10 @@
 //! Profile pictures: the app's copy of them, avatars that show them, and
 //! turning a chosen image into the small square that's shared.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 
 use gtk::{gdk, gio, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
 use tether_core::Client;
@@ -451,23 +454,42 @@ fn square(texture: &gdk::Texture, format: gdk::MemoryFormat) -> Vec<u8> {
 /// What conversations show of pictures and videos, by blob id, so one that's
 /// drawn again is there at once.
 #[derive(Default)]
-pub struct Thumbnails(RefCell<HashMap<String, gdk::Texture>>);
+pub struct Thumbnails {
+    /// Each with when it was last asked for.
+    all: RefCell<HashMap<String, (gdk::Texture, u64)>>,
+    asked: Cell<u64>,
+}
 
 impl Thumbnails {
-    /// Memory for them; past it, they start over.
+    /// Memory for them; past it, the ones go that nobody asked for the longest.
     const LIMIT: usize = 300_000_000;
 
     pub fn get(&self, blob_id: &str) -> Option<gdk::Texture> {
-        self.0.borrow().get(blob_id).cloned()
+        let mut all = self.all.borrow_mut();
+        let (texture, asked) = all.get_mut(blob_id)?;
+        *asked = self.next();
+        Some(texture.clone())
     }
 
     pub fn put(&self, blob_id: &str, texture: &gdk::Texture) {
+        self.put_within(Self::LIMIT, blob_id, texture);
+    }
+
+    fn put_within(&self, limit: usize, blob_id: &str, texture: &gdk::Texture) {
+        let mut all = self.all.borrow_mut();
+        all.insert(blob_id.to_owned(), (texture.clone(), self.next()));
         let size = |texture: &gdk::Texture| texture.width() as usize * texture.height() as usize * 4;
-        let mut all = self.0.borrow_mut();
-        if all.values().map(size).sum::<usize>() + size(texture) > Self::LIMIT {
-            all.clear();
+        let mut needs: usize = all.values().map(|(texture, _)| size(texture)).sum();
+        while needs > limit && all.len() > 1 {
+            let oldest = all.iter().min_by_key(|(_, (_, asked))| *asked).map(|(id, _)| id.clone());
+            let gone = oldest.and_then(|oldest| all.remove(&oldest));
+            needs -= gone.map_or(0, |(texture, _)| size(&texture));
         }
-        all.insert(blob_id.to_owned(), texture.clone());
+    }
+
+    fn next(&self) -> u64 {
+        self.asked.update(|asked| asked + 1);
+        self.asked.get()
     }
 }
 
@@ -603,6 +625,24 @@ mod tests {
             }
         }
         assert!(super::decoded(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn the_ones_nobody_asks_for_go_first() {
+        use gtk::{gdk, glib, prelude::*};
+        let pixel = glib::Bytes::from_static(&[0; 4]);
+        let pixel: gdk::Texture = gdk::MemoryTexture::new(1, 1, gdk::MemoryFormat::R8g8b8a8, &pixel, 4).upcast();
+        let all = super::Thumbnails::default();
+        for id in ["a", "b", "c"] {
+            all.put_within(12, id, &pixel);
+        }
+        assert!(all.get("a").is_some());
+        all.put_within(12, "d", &pixel);
+        assert!(all.get("b").is_none());
+        assert!(["a", "c", "d"].iter().all(|id| all.get(id).is_some()));
+        // One that needs more than that is there all the same.
+        all.put_within(2, "e", &pixel);
+        assert!(all.get("e").is_some() && all.get("a").is_none());
     }
 
     #[test]

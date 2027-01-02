@@ -14,7 +14,6 @@ const GOES: Duration = Duration::from_millis(180);
 
 pub struct Card {
     root: gtk::Box,
-    over: gtk::Overlay,
     /// Who it's about.
     face: look::Ring,
     /// With a window open over the chats, the card has to be in one as well:
@@ -54,7 +53,7 @@ impl Card {
         }
         buttons.append(&accept);
 
-        let card = Self::with(ui, (caller, &words), group, picture, &buttons, decline, answer);
+        let card = Self::with((caller, &words), group, picture, &buttons, decline, answer);
         card.show(ui, &format!("{caller} {words}"));
         card
     }
@@ -74,14 +73,13 @@ impl Card {
         let buttons = gtk::Box::builder().spacing(px(6)).valign(gtk::Align::Center).build();
         buttons.append(&join);
         buttons.append(&hide);
-        let card = Self::with(ui, (starter, &words), Some(group), picture, &buttons, hide, vec![(join, false)]);
+        let card = Self::with((starter, &words), Some(group), picture, &buttons, hide, vec![(join, false)]);
         card.root.add_css_class("told");
         card.show(ui, &format!("{starter} {words}"));
         card
     }
 
     fn with(
-        ui: &Ui,
         (name, words): (&str, &str),
         group: Option<&str>,
         picture: Option<&gtk::gdk::Texture>,
@@ -126,7 +124,7 @@ impl Card {
             gtk::Box::builder().accessible_role(gtk::AccessibleRole::AlertDialog).css_classes(["ringing"]).build();
         root.append(&wrap);
         look::wear(&root, look::hue_of(group.unwrap_or(name)));
-        Self { root, over: ui.over.clone(), face, window: RefCell::default(), decline, answer }
+        Self { root, face, window: RefCell::default(), decline, answer }
     }
 
     /// Their picture goes somewhere else from here: where it is so far.
@@ -147,7 +145,10 @@ impl Card {
             self.root.set_halign(gtk::Align::End);
             self.root.set_valign(gtk::Align::Start);
             self.root.add_css_class("corner");
-            self.over.add_overlay(&self.root);
+            // Over everything in the window, photos shown large too.
+            if let Some(layers) = ui.window.child() {
+                self.root.insert_before(&layers, None::<&gtk::Widget>);
+            }
             self.root.announce(title, gtk::AccessibleAnnouncementPriority::High);
             return;
         }
@@ -171,19 +172,15 @@ impl Drop for Card {
             window.force_close();
             return;
         }
-        let (root, over) = (self.root.clone(), self.over.clone());
+        let root = self.root.clone();
         if !root.is_mapped() || !look::moves(&root) {
-            over.remove_overlay(&root);
+            root.unparent();
             return;
         }
         // On its way out there's nothing to click on any more.
         root.set_can_target(false);
         root.set_can_focus(false);
         root.add_css_class("going");
-        glib::timeout_add_local_once(GOES, move || {
-            if root.parent().is_some() {
-                over.remove_overlay(&root);
-            }
-        });
+        glib::timeout_add_local_once(GOES, move || root.unparent());
     }
 }

@@ -31,6 +31,7 @@ use crate::{
     notify::{self, Notifications, Press},
     onboarding, people, pictures, rt, settings, tray,
     update::{self, Updates},
+    viewer::Viewer,
     zoom::px,
 };
 
@@ -338,8 +339,8 @@ pub struct Ui {
     call: RefCell<Option<CallPage>>,
     showing_call: Cell<bool>,
     toasts: adw::ToastOverlay,
-    /// What's over everything else in the window.
-    pub over: gtk::Overlay,
+    /// The photos or videos that are looked at, over all of the window.
+    pub viewer: RefCell<Option<Rc<Viewer>>>,
     /// How many conversations were opened so far.
     pub views_made: Cell<usize>,
     clock_banner: adw::Banner,
@@ -632,8 +633,7 @@ impl Ui {
         let toasts = adw::ToastOverlay::new();
         toasts.add_css_class("over-composer");
         toasts.set_child(Some(&split));
-        let over = gtk::Overlay::builder().child(&toasts).build();
-        window.set_content(Some(&over));
+        window.set_content(Some(&toasts));
         let narrow =
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 660sp").expect("valid condition"));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
@@ -668,7 +668,7 @@ impl Ui {
             call: RefCell::default(),
             showing_call: Cell::new(false),
             toasts,
-            over,
+            viewer: RefCell::default(),
             views_made: Cell::default(),
             clock_banner,
             emojis: Emojis::default(),
@@ -1096,9 +1096,24 @@ impl Ui {
         });
     }
 
-    /// Someone's at the window now.
+    /// Someone's at the window now, and looks at the chats.
     fn present(&self) -> bool {
-        self.window.is_active() && self.touched.get().elapsed() < PRESENT
+        self.window.is_active() && self.viewer.borrow().is_none() && self.touched.get().elapsed() < PRESENT
+    }
+
+    /// The photos over the chats are closed.
+    pub fn looks_again(self: &Rc<Self>) {
+        if self.window.is_active() {
+            self.come_back();
+        }
+    }
+
+    /// Whoever goes somewhere else in the window is done with the photos.
+    fn leave_viewer(&self) {
+        let viewer = self.viewer.borrow().clone();
+        if let Some(viewer) = viewer {
+            viewer.close();
+        }
     }
 
     /// Nobody would notice if Tether were gone for a moment: its window is
@@ -1108,7 +1123,8 @@ impl Ui {
         const LEFT_OPEN: Duration = Duration::from_secs(600);
         let open = self.window.is_visible();
         let left = self.touched.get().elapsed() >= if open { LEFT_OPEN } else { CLOSED };
-        let still = left && !(open && (self.window.visible_dialog().is_some() || somebody_there()));
+        let something = self.window.visible_dialog().is_some() || self.viewer.borrow().is_some();
+        let still = left && !(open && (something || somebody_there()));
         still && !self.busy()
     }
 
@@ -1389,7 +1405,11 @@ impl Ui {
         // In the log too: toasts are often the only sign something went wrong.
         tracing::info!(text, "toast");
         // Not markup: it may have a file's or someone's name in it.
-        self.toasts.add_toast(dialogs::toast(text));
+        let toast = dialogs::toast(text);
+        match self.viewer.borrow().as_ref() {
+            Some(viewer) => viewer.toast(toast),
+            None => self.toasts.add_toast(toast),
+        }
     }
 
     pub fn add_toast(&self, toast: adw::Toast) {
@@ -2039,6 +2059,9 @@ impl Ui {
             before.remove(&self.call_bar);
         }
         bars.add_top_bar(&self.call_bar);
+        if !self.pages.shows(page) {
+            self.leave_viewer();
+        }
         self.pages.show_page(page, turn);
         self.content.set_title(title);
         self.showing_call.set(false);
@@ -2082,6 +2105,7 @@ impl Ui {
             view.whereabouts(&self.pages)
         };
         let flight = flight.or_else(|| window.flight(self.leaving.take().or_else(from_chat)?, None));
+        self.leave_viewer();
         self.pages.show_page(&window.root, flight.map_or(Turn::Fades, Turn::Flies));
         self.content.set_title(&format!("Call · {title}"));
         self.showing_call.set(true);
@@ -2135,12 +2159,18 @@ impl Ui {
 
     fn add_actions(self: &Rc<Self>) {
         let app = &self.application;
-        let action = |name: &str, run: Box<dyn Fn(Rc<Ui>)>| {
+        let action = |name: &'static str, run: Box<dyn Fn(Rc<Ui>)>| {
             let action = gio::SimpleAction::new(name, None);
             action.connect_activate(clone!(
                 #[weak(rename_to = ui)]
                 self,
-                move |_, _| run(ui)
+                move |_, _| {
+                    // The others lead somewhere else, or are for what's under photos.
+                    if !name.starts_with("call-") && !["close-window", "quit"].contains(&name) {
+                        ui.leave_viewer();
+                    }
+                    run(ui)
+                }
             ));
             app.add_action(&action);
         };
@@ -2294,6 +2324,7 @@ impl Ui {
         while let Some(dialog) = self.window.visible_dialog() {
             dialog.force_close();
         }
+        self.leave_viewer();
         for name in self.application.list_actions() {
             let action = self.application.lookup_action(&name).and_downcast::<gio::SimpleAction>();
             if let Some(action) = action.filter(|_| !["quit", "close-window", "about"].contains(&name.as_str())) {

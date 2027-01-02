@@ -19,6 +19,8 @@ use crate::{clock, dialogs, files, forward, ui::Ui, viewer, zoom::px};
 const PAGE: u32 = 60;
 /// How big the squares are.
 const TILE: i32 = 108;
+/// So round are its corners.
+const ROUND: i32 = 10;
 
 /// Shows a message in its conversation.
 pub type Reveal = Rc<dyn Fn(&str)>;
@@ -199,14 +201,29 @@ pub fn tile(ui: &Rc<Ui>, message: &Message, side: i32, reveal: Option<&Reveal>) 
         message,
         #[strong]
         attachment,
-        move |_| {
+        move |button| {
             if files::viewable(&attachment) {
-                viewer::show(&ui, &message);
+                viewer::show(&ui, &message, button);
             } else {
                 glib::spawn_future_local(files::open(ui, attachment.clone()));
             }
         }
     ));
+    let sight = viewer::Sight { attachment: attachment.clone(), message: Some(message.clone()) };
+    viewer::remember(&picture, &sight.what(), px(ROUND));
+    viewer::brought_by(
+        &picture,
+        clone!(
+            #[weak]
+            button,
+            move || {
+                let list = button.ancestor(gtk::Viewport::static_type()).and_downcast::<gtk::Viewport>();
+                if let Some(list) = list {
+                    list.scroll_to(&button, None);
+                }
+            }
+        ),
+    );
     if let Some(reveal) = reveal {
         add_menu(ui, button.upcast_ref(), message, Some(attachment), None, reveal);
     }

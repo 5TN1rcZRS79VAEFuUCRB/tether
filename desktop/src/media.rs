@@ -4,7 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -15,6 +15,7 @@ use gst_video::prelude::*;
 use gtk::{
     gdk, gio,
     glib::{self, clone},
+    graphene,
 };
 
 use crate::{
@@ -326,22 +327,31 @@ fn frame(sample: &gst::Sample, spare: &Spare) -> Option<Frame> {
     Some(Frame { width: info.width(), height: info.height(), rgba })
 }
 
+/// What shows a video larger.
+type Enlarge = Box<dyn Fn(&Rc<Video>)>;
+
 /// A video in a message: its first frame with a play button, then controls.
 pub struct Video {
     pub root: gtk::Box,
     picture: gtk::Picture,
     start: gtk::Button,
     controls: gtk::Box,
+    /// What those are in. Shown large, it's over the video, and whoever shows
+    /// it puts it there.
+    pub below: gtk::Widget,
     toggle: gtk::Button,
     place: gtk::Scale,
     time: gtk::Label,
-    /// The full-screen window and its picture, while there is one.
-    large: RefCell<Option<(gtk::Window, gtk::Picture)>>,
+    /// What the picture and the button are in.
+    pub frame: gtk::Overlay,
+    /// The one that shows what the player plays.
+    shows: RefCell<Rc<RefCell<Weak<Self>>>>,
     player: RefCell<Option<Player>>,
     playing: Cell<bool>,
     /// The app is moving the slider, not the person.
     placing: Cell<bool>,
     on_error: Box<dyn Fn(&str)>,
+    on_enlarge: RefCell<Option<Enlarge>>,
 }
 
 impl Video {
@@ -382,49 +392,53 @@ impl Video {
         let time = gtk::Label::new(None);
         time.add_css_class("numeric");
         time.add_css_class("meta");
-        let enlarge = button("view-fullscreen-symbolic", "Full Screen");
+        let enlarge = button("view-fullscreen-symbolic", "Enlarge");
         enlarge.set_visible(!whole);
-        let controls = gtk::Box::builder().spacing(px(4)).visible(false).build();
+        let controls = gtk::Box::builder().spacing(px(4)).build();
         controls.append(&toggle);
         controls.append(&place);
         controls.append(&time);
         controls.append(&enlarge);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        if whole {
+        let below: gtk::Widget = if whole {
             stack.set_vexpand(true);
             stack.set_hexpand(true);
             controls.add_css_class("osd");
             controls.add_css_class("video-controls");
-            // Over the picture: it doesn't change size when they come.
-            controls.set_valign(gtk::Align::End);
-            controls.set_halign(gtk::Align::Center);
-            stack.add_overlay(&controls);
             column.append(&stack);
             root.append(&column);
+            let crossfade = gtk::RevealerTransitionType::Crossfade;
+            gtk::Revealer::builder().child(&controls).transition_type(crossfade).reveal_child(false).build().upcast()
         } else {
             picture.add_css_class("coming");
             let tall =
                 adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(400).child(&stack).build();
             column.append(&tall);
-            column.append(&look::Eased::new(&controls));
+            let below = look::Eased::new(&controls);
+            column.append(&below);
             root.set_halign(gtk::Align::Start);
             root.append(&adw::Clamp::builder().maximum_size(480).tightening_threshold(480).child(&column).build());
-        }
+            controls.set_visible(false);
+            below.upcast()
+        };
 
         let video = Rc::new(Self {
             root,
             picture,
             start,
             controls,
+            below,
             toggle,
             place,
             time,
-            large: RefCell::default(),
+            frame: stack,
+            shows: RefCell::default(),
             player: RefCell::default(),
             playing: Cell::new(false),
             placing: Cell::new(false),
             on_error: Box::new(on_error),
+            on_enlarge: RefCell::default(),
         });
         video.start.connect_clicked(clone!(
             #[weak]
@@ -453,7 +467,11 @@ impl Video {
         enlarge.connect_clicked(clone!(
             #[weak]
             video,
-            move |_| video.enlarge()
+            move |_| {
+                if let Some(enlarge) = video.on_enlarge.borrow().as_ref() {
+                    enlarge(&video);
+                }
+            }
         ));
         // Not on screen any more (another conversation, a closed window): stop.
         video.root.connect_unmap(clone!(
@@ -462,7 +480,7 @@ impl Video {
             move |_| {
                 // Unless its message is only being drawn again.
                 glib::idle_add_local_once(move || {
-                    if !video.root.is_mapped() && video.large.borrow().is_none() {
+                    if !video.root.is_mapped() {
                         video.set_playing(false);
                     }
                 });
@@ -481,9 +499,6 @@ impl Video {
         self.picture.remove_css_class("coming");
         self.picture.set_size_request(-1, -1);
         self.picture.set_paintable(Some(texture));
-        if let Some((_, picture)) = self.large.borrow().as_ref() {
-            picture.set_paintable(Some(texture));
-        }
     }
 
     /// Its first picture, which was waited for.
@@ -492,18 +507,80 @@ impl Video {
         look::arrive(&self.picture, texture, |picture| picture.remove_css_class("coming"));
     }
 
+    /// What there is to see of it at the moment.
+    pub fn picture(&self) -> Option<gdk::Texture> {
+        self.picture.paintable().and_downcast()
+    }
+
+    /// Where all of that lies on it.
+    pub fn area(&self) -> Option<graphene::Rect> {
+        let room = self.picture.compute_bounds(&self.root)?;
+        let wide = self.picture.paintable()?.intrinsic_aspect_ratio() as f32;
+        let across = room.width().min(room.height() * wide);
+        let (middle, high) = (room.center(), across / wide);
+        Some(graphene::Rect::new(middle.x() - across / 2.0, middle.y() - high / 2.0, across, high))
+    }
+
+    /// How much there is to see of what's over the picture.
+    pub fn fade(&self, shown: f64) {
+        self.start.set_opacity(shown);
+    }
+
+    /// The large button makes room for the small ones, or the other way round.
+    fn set_started(&self, started: bool) {
+        look::fade(&self.start, !started);
+        self.start.set_sensitive(!started);
+        match self.below.downcast_ref::<gtk::Revealer>() {
+            Some(below) => below.set_reveal_child(started),
+            None => self.controls.set_visible(started),
+        }
+    }
+
+    /// It has been started, and somebody stopped it.
+    pub fn is_paused(&self) -> bool {
+        self.player.borrow().is_some() && !self.playing.get()
+    }
+
+    /// Its button to have it larger does that.
+    pub fn connect_enlarge(&self, enlarge: impl Fn(&Rc<Self>) + 'static) {
+        self.on_enlarge.replace(Some(Box::new(enlarge)));
+    }
+
+    /// That one goes on with what this one plays.
+    pub fn hand_over(self: &Rc<Self>, to: &Rc<Self>) {
+        let Some(player) = self.player.take() else { return };
+        let shows = self.shows.take();
+        shows.replace(Rc::downgrade(to));
+        to.shows.replace(shows);
+        to.player.replace(Some(player));
+        if let Some(picture) = self.picture() {
+            to.show(&picture);
+        }
+        to.set_started(true);
+        to.time.set_label(&self.time.label());
+        to.tell(self.playing.replace(false));
+        to.follow();
+    }
+
     pub fn play(self: &Rc<Self>, bytes: glib::Bytes) {
+        let shows = Rc::new(RefCell::new(Rc::downgrade(self)));
+        self.shows.replace(shows.clone());
+        let shown = move || shows.borrow().upgrade();
         let player = Player::video(
             bytes,
             clone!(
-                #[weak(rename_to = video)]
-                self,
-                move |texture| video.show(&texture)
+                #[strong]
+                shown,
+                move |texture| {
+                    if let Some(video) = shown() {
+                        video.show(&texture);
+                        video.say_place();
+                    }
+                }
             ),
-            clone!(
-                #[weak(rename_to = video)]
-                self,
+            {
                 move |error| {
+                    let Some(video) = shown() else { return };
                     if let Some(error) = error {
                         (video.on_error)(&error);
                         glib::idle_add_local_once(move || video.reset());
@@ -514,7 +591,7 @@ impl Video {
                         player.seek(Duration::ZERO);
                     }
                 }
-            ),
+            },
         );
         match player {
             Ok(player) => *self.player.borrow_mut() = Some(player),
@@ -523,32 +600,50 @@ impl Video {
                 return self.reset();
             }
         }
-        self.start.set_visible(false);
-        self.controls.set_visible(true);
+        self.set_started(true);
         self.set_playing(true);
+        self.follow();
+    }
+
+    /// Say how long it takes, for as long as it's the one that plays it.
+    fn follow(self: &Rc<Self>) {
         let video = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(200), move || {
             let Some(video) = video.upgrade() else { return glib::ControlFlow::Break };
+            if !video.say_place() {
+                return glib::ControlFlow::Break;
+            }
             let player = video.player.borrow();
             let Some(player) = player.as_ref() else { return glib::ControlFlow::Break };
             let (at, length) = (player.position(), player.duration().unwrap_or_default());
             let clock = |time: Duration| tether_core::format_duration(time.as_millis() as u64);
             video.time.set_label(&format!("{} / {}", clock(at), clock(length)));
-            video.placing.set(true);
-            video.place.set_range(0.0, length.as_secs_f64().max(0.01));
-            video.place.set_value(at.as_secs_f64());
-            video.placing.set(false);
             glib::ControlFlow::Continue
         });
+    }
+
+    /// And where it is: with each picture, so the slider glides. Whether it
+    /// plays anything.
+    fn say_place(&self) -> bool {
+        let player = self.player.borrow();
+        let Some(player) = player.as_ref() else { return false };
+        // Not out of somebody's hand.
+        if self.place.has_css_class("dragging") {
+            return true;
+        }
+        let (at, length) = (player.position(), player.duration().unwrap_or_default());
+        self.placing.set(true);
+        self.place.set_range(0.0, length.as_secs_f64().max(0.01));
+        self.place.set_value(at.as_secs_f64());
+        self.placing.set(false);
+        true
     }
 
     /// Back to the play button.
     pub fn reset(&self) {
         self.player.take();
         self.playing.set(false);
-        self.controls.set_visible(false);
-        self.start.set_visible(true);
-        self.start.set_sensitive(true);
+        self.set_started(false);
     }
 
     /// How many percent of it are here, while it's being fetched to play.
@@ -575,12 +670,17 @@ impl Video {
     pub fn set_playing(&self, playing: bool) {
         let player = self.player.borrow();
         let Some(player) = player.as_ref() else { return };
-        self.playing.set(playing);
         if playing {
             player.play();
         } else {
             player.pause();
         }
+        self.tell(playing);
+    }
+
+    /// The button says what it does.
+    fn tell(&self, playing: bool) {
+        self.playing.set(playing);
         let (icon, label) = if playing {
             ("media-playback-pause-symbolic", "Pause")
         } else {
@@ -588,77 +688,6 @@ impl Video {
         };
         self.toggle.set_icon_name(icon);
         self.toggle.set_tooltip_text(Some(label));
-    }
-
-    /// On the whole screen, until Escape, a click on the button, or a double click.
-    fn enlarge(self: &Rc<Self>) {
-        if self.large.borrow().is_some() {
-            return;
-        }
-        let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
-        picture.set_paintable(self.picture.paintable().as_ref());
-        let close = gtk::Button::builder()
-            .icon_name("view-restore-symbolic")
-            .tooltip_text("Exit Full Screen")
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::Start)
-            .margin_top(px(16))
-            .margin_end(px(16))
-            .build();
-        close.add_css_class("circular");
-        close.add_css_class("osd");
-        let overlay = gtk::Overlay::builder().child(&picture).build();
-        overlay.add_overlay(&close);
-        let window = gtk::Window::builder().title("Video").child(&overlay).decorated(false).build();
-        window.add_css_class("video-window");
-        window.set_transient_for(self.root.root().and_downcast::<gtk::Window>().as_ref());
-        close.connect_clicked(clone!(
-            #[weak]
-            window,
-            move |_| window.close()
-        ));
-        let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-        keys.connect_key_pressed(clone!(
-            #[weak]
-            window,
-            #[weak(rename_to = video)]
-            self,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |_, key, _, _| {
-                match key {
-                    gdk::Key::Escape => window.close(),
-                    gdk::Key::space => video.set_playing(!video.playing.get()),
-                    _ => return glib::Propagation::Proceed,
-                }
-                glib::Propagation::Stop
-            }
-        ));
-        window.add_controller(keys);
-        let click = gtk::GestureClick::new();
-        click.connect_pressed(clone!(
-            #[weak]
-            window,
-            move |_, presses, _, _| {
-                if presses == 2 {
-                    window.close();
-                }
-            }
-        ));
-        picture.add_controller(click);
-        window.connect_close_request(clone!(
-            #[weak(rename_to = video)]
-            self,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |_| {
-                video.large.take();
-                glib::Propagation::Proceed
-            }
-        ));
-        window.fullscreen();
-        window.present();
-        *self.large.borrow_mut() = Some((window, picture));
     }
 }
 

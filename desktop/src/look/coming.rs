@@ -1,5 +1,5 @@
 //! A picture that was waited for comes up gently out of the room that was kept
-//! for it.
+//! for it, and a button that there's nothing for at the moment goes the same way.
 
 use std::cell::Cell;
 
@@ -35,6 +35,19 @@ pub fn arrive(picture: &gtk::Picture, texture: &gdk::Texture, there: impl Fn(&gt
         there(picture);
         glib::ControlFlow::Break
     });
+}
+
+/// There, or not for now: its place stays empty then, and nobody can press it.
+pub fn fade(widget: &impl IsA<gtk::Widget>, shown: bool) {
+    widget.add_css_class("fades");
+    if shown {
+        widget.remove_css_class("gone");
+    } else {
+        widget.add_css_class("gone");
+    }
+    widget.set_can_target(shown);
+    widget.set_can_focus(shown);
+    widget.as_ref().update_state(&[gtk::accessible::State::Hidden(!shown)]);
 }
 
 glib::wrapper! {

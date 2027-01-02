@@ -28,9 +28,9 @@ const CLEAR: i32 = 8;
 const PATIENCE: u32 = 6;
 /// As round as photos and cards are in the chat, and what's picked over the
 /// box.
-const PHOTO: i32 = 13;
+pub const PHOTO: i32 = 13;
 const CARD: i32 = 12;
-const TILE: i32 = 11;
+pub const PICKED: i32 = 11;
 /// Between the pages of an album.
 const BESIDE: i32 = 8;
 
@@ -425,7 +425,7 @@ impl Piece {
                 for tile in tiles.iter().filter(|tile| tile.shows.width() > 0.0) {
                     snapshot.push_clip(&tile.shows);
                     let whole = Rect::new(0.0, 0.0, tile.all.width(), tile.all.height());
-                    open(snapshot, &tile.looks, &whole, &tile.all, px(TILE) as f32, strong);
+                    open(snapshot, &tile.looks, &whole, &tile.all, px(PICKED) as f32, strong);
                     snapshot.pop();
                 }
             }

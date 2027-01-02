@@ -35,6 +35,12 @@ impl Way {
         Self { left, speed: 0.0 }
     }
 
+    /// So much of it gets less in a second from now on, as when a finger lets
+    /// go of what it moved.
+    pub fn thrown(self, speed: f64) -> Self {
+        Self { speed: -speed, ..self }
+    }
+
     /// That much later, pulled that hard.
     pub fn go_on(&mut self, pull: f64, seconds: f64) {
         // A computer that's too busy to draw doesn't leave part of the way out.
@@ -46,7 +52,12 @@ impl Way {
 
     /// Nobody would see the rest of it.
     pub fn is_done(&self) -> bool {
-        self.left.abs() < 0.5 && self.speed.abs() < 15.0
+        self.is_within(0.5)
+    }
+
+    /// The same where that's so near and not half a pixel.
+    pub fn is_within(&self, near: f64) -> bool {
+        self.left.abs() < near && self.speed.abs() < near * 30.0
     }
 }
 

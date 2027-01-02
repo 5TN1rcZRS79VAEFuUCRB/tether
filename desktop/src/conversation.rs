@@ -3508,13 +3508,16 @@ impl ConversationView {
         if let Some(sent) = sight.message.as_ref().and_then(|message| self.sent_picture(&message.id)) {
             files::remember(ui, &attachment, &sent);
         }
+        viewer::remember(&picture, &sight.what(), px(look::PHOTO));
         let click = gtk::GestureClick::new();
         click.connect_released(clone!(
             #[weak]
             ui,
+            #[weak]
+            picture,
             move |_, _, _, _| match &sight.message {
-                Some(message) => viewer::show(&ui, message),
-                None => viewer::open(&ui, vec![sight.clone()], 0),
+                Some(message) => viewer::show(&ui, message, &picture),
+                None => viewer::show_only(&ui, sight.clone(), &picture),
             }
         ));
         picture.add_controller(click);
@@ -3639,18 +3642,30 @@ impl ConversationView {
             }
         );
         for (message, attachment) in media {
-            let cell: gtk::Widget = if files::is_video(attachment) {
-                let video = self.video_widget(ui, &message.id, attachment);
+            let sight = Sight { attachment: (*attachment).clone(), message: Some((*message).clone()) };
+            let (cell, shown_in): (gtk::Widget, gtk::Widget) = if files::is_video(attachment) {
+                let video = self.video_widget(ui, &message.id, sight);
                 video.set_halign(gtk::Align::Center);
                 video.set_valign(gtk::Align::Center);
-                video
+                let frame = self.videos.borrow().get(&message.id).map(|video| video.frame.clone().upcast());
+                (video.clone(), frame.unwrap_or(video))
             } else {
-                let sight = Sight { attachment: (*attachment).clone(), message: Some((*message).clone()) };
-                self.photo(ui, sight, fit.clone()).upcast()
+                let photo: gtk::Widget = self.photo(ui, sight, fit.clone()).upcast();
+                (photo.clone(), photo)
             };
             let tall = adw::Clamp::builder().orientation(gtk::Orientation::Vertical).child(&cell).build();
             let wide = adw::Clamp::builder().child(&tall).build();
             pages.append(&wide);
+            viewer::brought_by(
+                &shown_in,
+                clone!(
+                    #[weak]
+                    pages,
+                    #[weak]
+                    wide,
+                    move || pages.scroll_to(&wide, false)
+                ),
+            );
             holders.borrow_mut().push((wide, tall));
         }
         fit();
@@ -3735,7 +3750,7 @@ impl ConversationView {
 
     /// A video that plays in the conversation. It's the same one when its
     /// message is drawn again.
-    fn video_widget(&self, ui: &Rc<Ui>, message_id: &str, attachment: &Attachment) -> gtk::Widget {
+    fn video_widget(&self, ui: &Rc<Ui>, message_id: &str, sight: Sight) -> gtk::Widget {
         if let Some(video) = self.videos.borrow().get(message_id) {
             match video.root.parent().and_downcast::<adw::Clamp>() {
                 Some(page) => page.set_child(None::<&gtk::Widget>),
@@ -3744,6 +3759,7 @@ impl ConversationView {
             }
             return video.root.clone().upcast();
         }
+        let attachment = &sight.attachment;
         let (weak, wanted) = (Rc::downgrade(ui), attachment.clone());
         let load = move |video: Rc<Video>| {
             let Some(ui) = weak.upgrade() else { return };
@@ -3792,6 +3808,12 @@ impl ConversationView {
                 }
             ));
         }
+        viewer::remember(&video.frame, &sight.what(), px(look::PHOTO));
+        video.connect_enlarge(clone!(
+            #[weak]
+            ui,
+            move |video| viewer::enlarge(&ui, &sight, video)
+        ));
         let root = video.root.clone();
         self.videos.borrow_mut().insert(message_id.to_owned(), video);
         root.upcast()
@@ -3842,7 +3864,7 @@ impl ConversationView {
         }
         if let Some(media) = link.media.as_ref().filter(|media| media.size <= files::INLINE_LIMIT) {
             card.append(&if media.mime.starts_with("video/") {
-                self.video_widget(ui, message_id, media)
+                self.video_widget(ui, message_id, Sight { attachment: media.clone(), message: None })
             } else {
                 self.picture_widget(ui, Sight { attachment: media.clone(), message: None })
             });
@@ -3854,7 +3876,8 @@ impl ConversationView {
         let column = gtk::Box::new(gtk::Orientation::Vertical, px(6));
         let place = |what: What, shown| column.append(&self.air.place(&message.id, &what, shown, None));
         if files::is_video(attachment) {
-            place(What::Pictures, self.video_widget(ui, &message.id, attachment));
+            let sight = Sight { attachment: attachment.clone(), message: Some(message.clone()) };
+            place(What::Pictures, self.video_widget(ui, &message.id, sight));
         } else if files::viewable(attachment) {
             let sight = Sight { attachment: attachment.clone(), message: Some(message.clone()) };
             place(What::Pictures, self.picture_widget(ui, sight));
@@ -5111,13 +5134,12 @@ impl ConversationView {
                 click.connect_released(clone!(
                     #[weak(rename_to = view)]
                     self,
+                    #[weak]
+                    shown,
                     move |_, _, _, _| {
                         let Some(ui) = view.ui.upgrade() else { return };
-                        if is_video {
-                            viewer::preview_video(&ui, &name, &picture, bytes.clone());
-                        } else {
-                            viewer::preview(&ui, &name, picture.clone(), bytes.clone());
-                        }
+                        let (name, first, bytes) = (name.clone(), picture.clone(), bytes.clone());
+                        viewer::preview(&ui, viewer::Picked { name, first, bytes, is_video }, &shown, px(look::PICKED));
                     }
                 ));
                 shown.add_controller(click);

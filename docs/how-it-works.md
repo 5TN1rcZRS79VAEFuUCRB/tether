@@ -119,10 +119,11 @@
   chat or nobody has touched the computer for two minutes.
   A chat can be muted for an hour, eight hours, a week, or until you turn it
   back on. Messages can be sent on to other chats, and photos and videos open
-  on the whole screen, to swipe through and save. Typing `@` in a group offers
-  the people in it, and a message's menu (on the desktop, pointing at a
-  reaction) says who reacted. People you blocked are listed in the settings, to let back
-  in, and a group you're no longer in can be deleted from the list.
+  out of the chat over the whole screen (on computers over the window, which a
+  button gives the whole screen), to go through and save. Typing `@` in a group
+  offers the people in it, and a message's menu (on the desktop, pointing at a
+  reaction) says who reacted. People you blocked are listed in the settings, to
+  let back in, and a group you're no longer in can be deleted from the list.
   On the phones, hold a chat to pin it, mute it or mark it
   as unread, or drag it to the side to mark it as read or to mute it. Drag a message
   sideways to answer it (to the right on Android, to the left on iPhones and

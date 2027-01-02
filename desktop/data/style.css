@@ -946,6 +946,13 @@ button.speed {
     opacity: 0;
     transition: opacity 120ms linear;
 }
+/* What there's nothing for at the moment. Its place stays. */
+.fades {
+    transition: opacity 150ms linear, background 100ms ease-out, outline-color 200ms, outline-width 200ms, outline-offset 200ms;
+}
+.fades.gone {
+    opacity: 0;
+}
 .link-card {
     margin: 4px 0;
     border-radius: 12px;
@@ -968,9 +975,6 @@ button.speed {
 button.video-start {
     min-width: 48px;
     min-height: 48px;
-}
-.video-window {
-    background-color: black;
 }
 .message-heading {
     padding-bottom: 1px;
@@ -1835,7 +1839,7 @@ row.danger {
     font-size: 1.3em;
     line-height: 1.5;
 }
-/* Photos and videos on the whole screen. */
+/* Photos and videos over all of the window. */
 .viewer {
     color: white;
 }
@@ -1843,8 +1847,10 @@ row.danger {
     padding: 12px 12px 36px 16px;
     background-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.7), rgba(0, 0, 0, 0));
 }
-.viewer-caption {
+.viewer-below {
     margin: 24px;
+}
+.viewer-caption {
     padding: 8px 16px;
     border-radius: 14px;
     background-color: rgba(0, 0, 0, 0.6);
@@ -1855,7 +1861,6 @@ button.viewer-step {
     min-height: 44px;
 }
 .video-controls {
-    margin: 24px;
     padding: 4px 10px;
     min-width: 420px;
     border-radius: 14px;

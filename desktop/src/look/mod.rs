@@ -26,9 +26,9 @@ use std::cell::{Cell, RefCell};
 
 use gtk::{gdk, glib, gsk, pango, prelude::*};
 
-pub use air::{Air, Small, Stands, Start, Tile, What, Words, looks_of};
+pub use air::{Air, PHOTO, PICKED, Small, Stands, Start, Tile, What, Words, looks_of};
 pub use colour::{Hue, Shade, Spot, dye, hue_of, know, way};
-pub use coming::arrive;
+pub use coming::{arrive, fade};
 pub use eased::{Eased, GENTLY, PULL, Since, Way, come_up};
 pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};
