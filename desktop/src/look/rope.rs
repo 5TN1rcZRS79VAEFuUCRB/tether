@@ -41,7 +41,20 @@ struct Shown {
     tag: gtk::Box,
     name: gtk::Label,
     said: gtk::Label,
+    /// What was drawn of them last, without what's under them.
+    looks: RefCell<Option<gsk::RenderNode>>,
 }
+
+/// Somebody who was there until now, or whom there's no room for any more.
+struct Gone {
+    looks: gsk::RenderNode,
+    at: Point,
+    /// How much there is of them, from 1 to 0.
+    left: f64,
+}
+
+/// How long it takes them to go, in seconds.
+const GOES: f64 = 0.18;
 
 /// From somebody's picture to the name under it.
 const NAME_GAP: i32 = 9;
@@ -115,6 +128,10 @@ mod imp {
         pub(super) line: RefCell<Line>,
         pub(super) shown: RefCell<Vec<Shown>>,
         pub(super) hanging: RefCell<Option<Hanging>>,
+        pub(super) gone: RefCell<Vec<Gone>>,
+        /// How wide each of them is, on the way to what they should be.
+        pub(super) wide: std::cell::Cell<Gliding>,
+        pub(super) wider: std::cell::Cell<f64>,
         pub ticking: RefCell<Option<gtk::TickCallbackId>>,
         pub last: std::cell::Cell<i64>,
         /// How long they've been swaying without anybody looking.
@@ -131,6 +148,9 @@ mod imp {
                 line: RefCell::new(Line::new(f64::from(px(5)), 1.1, Shade::Ground.rgba())),
                 shown: RefCell::default(),
                 hanging: RefCell::default(),
+                gone: RefCell::default(),
+                wide: Default::default(),
+                wider: Default::default(),
                 ticking: RefCell::default(),
                 last: Default::default(),
                 alone: Default::default(),
@@ -186,6 +206,7 @@ mod imp {
         fn size_allocate(&self, width: i32, height: i32, _: i32) {
             if self.size.replace((width, height)) != (width, height) {
                 self.obj().seat();
+                self.obj().go_on();
             }
             self.place_children();
         }
@@ -200,16 +221,33 @@ mod imp {
             if let Some(ticking) = self.ticking.take() {
                 ticking.remove();
             }
+            self.settle();
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
             let shown = self.shown.borrow();
             let there = || shown.iter().filter(|shown| shown.button.is_child_visible());
+            for Gone { looks, at: (x, y), left } in self.gone.borrow().iter() {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(*x as f32, *y as f32));
+                snapshot.scale(*left as f32, *left as f32);
+                snapshot.translate(&graphene::Point::new(-*x as f32, -*y as f32));
+                snapshot.push_opacity(*left);
+                snapshot.append_node(looks);
+                snapshot.pop();
+                snapshot.restore();
+            }
             let mut moving = Moving::default();
             for shown in there() {
-                self.draw_ring(snapshot, &mut moving, &shown.mate);
-                obj.snapshot_child(&shown.button, snapshot);
+                let one = gtk::Snapshot::new();
+                self.draw_ring(&one, &mut moving, &shown.mate);
+                obj.snapshot_child(&shown.button, &one);
+                let looks = one.to_node();
+                if let Some(looks) = &looks {
+                    snapshot.append_node(looks);
+                }
+                shown.looks.replace(looks);
             }
             self.line.borrow_mut().draw(&*obj, snapshot, moving);
             for shown in there() {
@@ -265,6 +303,37 @@ mod imp {
             }
         }
 
+        /// Whether they aren't as wide yet as they'll be, or some aren't quite
+        /// gone.
+        pub(super) fn is_changing(&self) -> bool {
+            self.wide.get().at != self.wider.get() || !self.gone.borrow().is_empty()
+        }
+
+        /// The same after that time.
+        pub(super) fn change(&self, passed: f64) -> bool {
+            let (mut wide, to) = (self.wide.get(), self.wider.get());
+            self.wide.set(if wide.go_on(to, 18.0, passed.min(0.03)) { wide } else { Gliding::from(to) });
+            self.gone.borrow_mut().retain_mut(|gone| {
+                gone.left -= passed / GOES;
+                gone.left > 0.0
+            });
+            self.is_changing()
+        }
+
+        pub(super) fn settle(&self) {
+            self.wide.set(Gliding::from(self.wider.get()));
+            self.gone.borrow_mut().clear();
+        }
+
+        /// They aren't there any more: they get smaller where they were.
+        pub(super) fn let_go(&self, shown: &Shown) {
+            let at = self.line.borrow().place(&shown.mate.id).map(|place| place.at);
+            let seen = self.obj().is_mapped() && moves(&*self.obj());
+            if let (true, Some(looks), Some(at)) = (seen, shown.looks.take(), at) {
+                self.gone.borrow_mut().push(Gone { looks, at, left: 1.0 });
+            }
+        }
+
         /// The two the label hangs between: both of them it's about, or else
         /// one of them.
         fn hangs_between(&self) -> Option<(String, String)> {
@@ -284,21 +353,21 @@ mod imp {
         /// How low it hangs where there's no room right under the line.
         fn hangs_low(&self, size: Point) -> Option<f64> {
             let (one, other) = self.hangs_between()?;
-            let line = self.line.borrow();
+            let (line, wide) = (self.line.borrow(), self.wide.get().at);
             let (mut pair, mut others) = (Vec::with_capacity(2), Vec::new());
             // They swing together: so does it.
             let mut moved = 0.0;
             for shown in self.shown.borrow().iter() {
                 let id = &shown.mate.id;
                 let (Some(seat), Some(place)) = (line.seat(id), line.place(id)) else { continue };
-                let (_, wide, ..) = shown.tag.measure(gtk::Orientation::Horizontal, -1);
-                let (_, high, ..) = shown.tag.measure(gtk::Orientation::Vertical, wide);
-                let ((x, y), half) = (seat.at, (seat.width / 2.0).max(f64::from(wide) / 2.0));
+                let (_, name, ..) = shown.tag.measure(gtk::Orientation::Horizontal, -1);
+                let (_, high, ..) = shown.tag.measure(gtk::Orientation::Vertical, name);
+                let ((x, y), half) = (seat.at, (seat.width / 2.0).max(f64::from(name) / 2.0));
                 let taken = Taken {
                     left: x - half,
                     right: x + half,
-                    top: y - place.height / 2.0,
-                    bottom: y + place.height / 2.0 + f64::from(px(NAME_GAP) + high),
+                    top: y - wide / 2.0,
+                    bottom: y + wide / 2.0 + f64::from(px(NAME_GAP) + high),
                 };
                 if *id == one || *id == other {
                     pair.push(taken);
@@ -311,14 +380,19 @@ mod imp {
         }
 
         pub(super) fn place_children(&self) {
+            let across = self.wide.get().at;
+            for shown in self.shown.borrow().iter() {
+                self.line.borrow_mut().set_size(&shown.mate.id, (across, across));
+            }
             let line = self.line.borrow();
             let gap = f64::from(px(NAME_GAP));
             for shown in self.shown.borrow().iter() {
                 let Some(place) = line.place(&shown.mate.id) else { continue };
-                let scale = place.scale.max(0.001);
                 let (x, y) = place.at;
-                let side = place.width - line.thick * 2.0 - f64::from(px(6));
-                let side = side.max(1.0);
+                // They're laid out as they'll be, and drawn as they are.
+                let inside = |across: f64| (across - line.thick * 2.0 - f64::from(px(6))).max(1.0);
+                let side = inside(place.width);
+                let scale = (place.scale * inside(across) / side).max(0.001);
                 let transform = gsk::Transform::new()
                     .translate(&graphene::Point::new(x as f32, y as f32))
                     .scale(scale as f32, scale as f32)
@@ -327,8 +401,7 @@ mod imp {
                 shown.button.allocate(side as i32, side as i32, -1, Some(transform));
                 let (_, wide, ..) = shown.tag.measure(gtk::Orientation::Horizontal, -1);
                 let (_, high, ..) = shown.tag.measure(gtk::Orientation::Vertical, wide);
-                let at =
-                    graphene::Point::new((x - f64::from(wide) / 2.0) as f32, (y + place.height / 2.0 + gap) as f32);
+                let at = graphene::Point::new((x - f64::from(wide) / 2.0) as f32, (y + across / 2.0 + gap) as f32);
                 shown.tag.set_opacity(place.scale.clamp(0.0, 1.0));
                 shown.tag.allocate(wide, high, -1, Some(gsk::Transform::new().translate(&at)));
             }
@@ -346,7 +419,7 @@ mod imp {
                 let line = self.line.borrow();
                 let shown = self.shown.borrow();
                 let rings = shown.iter().filter_map(|shown| line.place(&shown.mate.id));
-                let rings: Vec<_> = rings.map(|place| (place.at, place.width / 2.0 + line.thick)).collect();
+                let rings: Vec<_> = rings.map(|place| (place.at, across / 2.0 + line.thick)).collect();
                 let x = between_rings(x, (y, y + f64::from(high)), f64::from(wide) / 2.0, &rings);
                 let x = x.clamp(room, (f64::from(self.size.get().0) - room).max(room));
                 let turn = (-speed * 0.0011).clamp(-0.3, 0.3).to_degrees();
@@ -362,7 +435,7 @@ mod imp {
         fn draw_ring(&self, snapshot: &gtk::Snapshot, moving: &mut Moving, mate: &Mate) {
             let line = self.line.borrow();
             let Some(place) = line.place(&mate.id) else { return };
-            let across = place.width * place.scale;
+            let across = self.wide.get().at * place.scale;
             if mate.room {
                 let (thick, half) = (f64::from(px(2)), (across / 2.0 - 1.0).max(0.0));
                 let circle = around((place.at.0 - half, place.at.1 - half), (half * 2.0, half * 2.0), half);
@@ -433,6 +506,7 @@ impl Rope {
             now.push(shown);
         }
         for gone in before {
+            imp.let_go(&gone);
             gone.button.unparent();
             gone.tag.unparent();
         }
@@ -483,6 +557,9 @@ impl Rope {
         let mut shown = Vec::with_capacity(others + always);
         for (at, one) in all.iter().enumerate() {
             let there = at < others || at >= all.len() - always;
+            if !there && one.button.is_child_visible() {
+                imp.let_go(one);
+            }
             one.button.set_child_visible(there);
             one.tag.set_child_visible(there);
             if there {
@@ -515,6 +592,10 @@ impl Rope {
         for shown in &shown {
             shown.resize(across - f64::from(px(5)) * 2.0 - f64::from(px(6)));
         }
+        let before = imp.wider.replace(across);
+        if before == 0.0 || !self.is_mapped() || !moves(self) {
+            imp.settle();
+        }
         let from = people.first().map(|(_, seat)| ((f64::from(-px(12)), seat.at.1 - f64::from(px(26))), None));
         imp.line.borrow_mut().set(size, &people, from, None, !moves(self));
     }
@@ -534,6 +615,7 @@ impl Rope {
         if !moves(self) {
             imp.line.borrow_mut().settle();
             imp.settle_label();
+            imp.settle();
             self.queue_allocate();
             return;
         }
@@ -548,13 +630,15 @@ impl Rope {
             // That was switched off just now.
             imp.line.borrow_mut().settle();
             imp.settle_label();
+            imp.settle();
             imp.place_children();
             self.queue_draw();
             imp.ticking.take();
             return glib::ControlFlow::Break;
         }
         let last = imp.last.get();
-        if last != 0 && now - last < STEP && !imp.line.borrow().is_quick() && !imp.label_moves() {
+        let quick = imp.line.borrow().is_quick() || imp.label_moves() || imp.is_changing();
+        if last != 0 && now - last < STEP && !quick {
             return glib::ControlFlow::Continue;
         }
         imp.last.set(now);
@@ -564,7 +648,7 @@ impl Rope {
         // The last seconds of it, less and less.
         let sway = ((SWAY - alone) / 5.0).clamp(0.0, 1.0);
         let moves = imp.line.borrow_mut().step(passed, sway * sway * (3.0 - 2.0 * sway));
-        let busy = imp.move_label(passed) || moves;
+        let busy = imp.move_label(passed) | imp.change(passed) | moves;
         imp.place_children();
         self.queue_draw();
         if busy {
@@ -677,16 +761,16 @@ impl Rope {
         let line = imp.line.borrow();
         let place = line.place(id)?;
         let thick = line.thick * place.scale;
-        let gap = (place.width * place.scale - f64::from(picture.width())) / 2.0 - thick;
+        let gap = (imp.wide.get().at * place.scale - f64::from(picture.width())) / 2.0 - thick;
         Some(Whereabouts { picture, thick, gap: gap.max(0.0) })
     }
 
     /// Who's there.
     fn under(&self, x: f64, y: f64) -> Option<String> {
-        let line = self.imp().line.borrow();
+        let (line, wide) = (self.imp().line.borrow(), self.imp().wide.get().at);
         self.imp().shown.borrow().iter().map(|shown| &shown.mate.id).find_map(|id| {
             let place = line.place(id)?;
-            ((place.at.0 - x).hypot(place.at.1 - y) < place.width / 2.0).then(|| id.clone())
+            ((place.at.0 - x).hypot(place.at.1 - y) < wide / 2.0).then(|| id.clone())
         })
     }
 }
@@ -746,7 +830,7 @@ impl Shown {
                 }
             }
         ));
-        let shown = Self { mate: mate.clone(), button, avatar, tag, name, said };
+        let shown = Self { mate: mate.clone(), button, avatar, tag, name, said, looks: RefCell::default() };
         shown.fill(&mate);
         shown
     }

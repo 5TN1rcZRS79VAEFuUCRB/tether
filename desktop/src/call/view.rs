@@ -653,16 +653,16 @@ impl CallWindow {
         let label = gtk::Label::builder().label(&shown).ellipsize(gtk::pango::EllipsizeMode::End).build();
         label.set_max_width_chars(if screen { 28 } else { 18 });
         look::dye(&label, hue, true);
-        let sign = |icon: &str| gtk::Image::builder().icon_name(icon).visible(false).build();
-        let (muted, sharing) = (sign("microphone-disabled-symbolic"), sign("video-display-symbolic"));
+        let muted = gtk::Image::from_icon_name("microphone-disabled-symbolic");
+        let sharing = gtk::Image::from_icon_name("video-display-symbolic");
         muted.set_tooltip_text(Some("Muted"));
-        let connection = gtk::Label::builder().visible(false).build();
-        connection.add_css_class("call-connection");
-        let words = gtk::Box::builder().spacing(px(6)).css_classes(["call-name"]).build();
+        let connection = gtk::Label::builder().css_classes(["call-connection"]).build();
+        let words = gtk::Box::builder().css_classes(["call-name"]).build();
         words.append(&label);
-        words.append(&sharing);
-        words.append(&muted);
-        words.append(&connection);
+        // They come out from behind the name.
+        for sign in [sharing.upcast_ref::<gtk::Widget>(), muted.upcast_ref(), connection.upcast_ref()] {
+            words.append(&beside(sign, gtk::RevealerTransitionType::SlideRight));
+        }
         // Its room around the words, too.
         let tag = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["call-tag"]).build();
         words.set_halign(gtk::Align::Center);
@@ -671,7 +671,7 @@ impl CallWindow {
         if key == ME {
             said.append(&self.joining_said);
         }
-        // It gets wider and narrower with what it says about them.
+        // And turns into what it says about them next.
         tag.append(&look::Melts::new(&said));
         let warning = gtk::Label::builder()
             .label("Can't decrypt")
@@ -680,15 +680,15 @@ impl CallWindow {
             )
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Start)
-            .visible(false)
             .build();
         warning.add_css_class("call-warning");
+        look::fade(&warning, false);
 
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&stack));
         overlay.add_overlay(&warning);
         // Out of the way until the pointer is on the tile.
-        let tools = gtk::Box::builder().spacing(px(6)).css_classes(["call-tools"]).build();
+        let tools = gtk::Box::builder().css_classes(["call-tools"]).build();
         let volume = (identity != ME).then(|| {
             let button = self.volume_button(key);
             tools.append(&button);
@@ -704,20 +704,18 @@ impl CallWindow {
                 .build();
             button.add_css_class("call-tool");
             button.update_property(&[gtk::accessible::Property::Label(&format!("Full Screen for {name}"))]);
-            tools.append(&button);
             // Only with a picture to fill the screen (or to get back out).
-            button.set_visible(false);
+            tools.append(&beside(&button, gtk::RevealerTransitionType::SlideLeft));
             stack.connect_visible_child_name_notify(clone!(
                 #[weak]
                 button,
-                move |stack| button.set_visible(showing_video(stack) || is_exit(&button))
+                move |stack| offer(&button, showing_video(stack) || is_exit(&button))
             ));
             button
         });
         let less = gtk::Button::builder()
             .icon_name("view-grid-symbolic")
             .tooltip_text("As Large as the Others")
-            .visible(false)
             .css_classes(["call-tool"])
             .build();
         less.update_property(&[gtk::accessible::Property::Label("As Large as the Others")]);
@@ -728,7 +726,7 @@ impl CallWindow {
             key,
             move |_| view.clicked(&key)
         ));
-        tools.append(&less);
+        tools.append(&beside(&less, gtk::RevealerTransitionType::SlideLeft));
         if let Some(volume) = &volume {
             // A small tile is all under its buttons.
             for on in [overlay.upcast_ref::<gtk::Widget>(), tools.upcast_ref()] {
@@ -1044,8 +1042,8 @@ impl CallWindow {
             let shape = if small && !screen { WIDE } else { tile.shape.get() };
             let full = matches!(layout, Layout::Only(_));
             tile.picture.set_content_fit(if full { gtk::ContentFit::Contain } else { gtk::ContentFit::Cover });
-            look::shows(&tile.sharing, !screen && tiles.contains_key(&format!("{key}#screen")));
-            tile.less.set_visible(layout == Layout::Spotlight(index) && shown.len() > 2);
+            offer(&tile.sharing, !screen && tiles.contains_key(&format!("{key}#screen")));
+            offer(&tile.less, layout == Layout::Spotlight(index) && shown.len() > 2);
             Member {
                 key: key.clone(),
                 tile: tile.child.clone().upcast(),
@@ -1191,7 +1189,7 @@ impl CallWindow {
                 button.set_tooltip_text(Some(if this { "Exit Full Screen" } else { "Full Screen" }));
                 let label = if this { "Exit Full Screen".to_owned() } else { format!("Full Screen for {}", tile.name) };
                 button.update_property(&[gtk::accessible::Property::Label(&label)]);
-                button.set_visible(this || showing_video(&tile.stack));
+                offer(button, this || showing_video(&tile.stack));
             }
         }
         self.sounds_changed();
@@ -1253,7 +1251,7 @@ impl CallWindow {
 
     pub fn set_muted(&self, key: &str, muted: bool) {
         if let Some(tile) = self.tiles.borrow().get(key) {
-            look::shows(&tile.muted, muted);
+            offer(&tile.muted, muted);
             set_class(&tile.child, "muted", muted);
         }
     }
@@ -1265,11 +1263,12 @@ impl CallWindow {
                 Connection::Weak => "Weak connection",
                 Connection::Lost => "Connection lost",
             };
-            if tile.connection.label() != text {
+            // While it goes it says what it said.
+            if !text.is_empty() && tile.connection.label() != text {
                 look::turn(&tile.connection);
+                tile.connection.set_label(text);
             }
-            tile.connection.set_label(text);
-            tile.connection.set_visible(!text.is_empty());
+            offer(&tile.connection, !text.is_empty());
             let since = tile.bad.get().or_else(|| Some(Instant::now()));
             tile.bad.set(since.filter(|_| connection != Connection::Fine));
         }
@@ -1372,9 +1371,9 @@ impl CallWindow {
 
     pub fn set_encryption(&self, key: &str, ok: bool) {
         if let Some(tile) = self.tiles.borrow().get(key) {
-            tile.warning.set_visible(!ok);
+            look::fade(&tile.warning, !ok);
         }
-        let all_ok = self.tiles.borrow().values().all(|tile| !tile.warning.is_visible());
+        let all_ok = self.tiles.borrow().values().all(|tile| !tile.warning.can_target());
         self.encrypted.set(all_ok);
         self.update_subtitle();
     }
@@ -1639,6 +1638,23 @@ fn forget_video(stack: &gtk::Stack, picture: &gtk::Picture) {
 
 fn showing_video(stack: &gtk::Stack) -> bool {
     stack.visible_child_name().as_deref() == Some("video")
+}
+
+/// One more sign or button next to others. Those only make room for it while
+/// there's something for it to say or do.
+fn beside(widget: &impl IsA<gtk::Widget>, comes: gtk::RevealerTransitionType) -> gtk::Revealer {
+    widget.as_ref().set_margin_start(px(6));
+    let beside = gtk::Revealer::builder().child(widget).transition_type(comes).transition_duration(150).build();
+    offer(widget, false);
+    beside
+}
+
+fn offer(widget: &impl IsA<gtk::Widget>, offered: bool) {
+    let widget = widget.as_ref();
+    if let Some(beside) = widget.parent().and_downcast::<gtk::Revealer>() {
+        beside.set_reveal_child(offered);
+        widget.update_state(&[gtk::accessible::State::Hidden(!offered)]);
+    }
 }
 
 /// The tile's button leads out of full screen.

@@ -10,7 +10,8 @@ const TURNS: f64 = 160_000.0;
 /// If it goes on changing meanwhile, it turns out of what there is to see of it
 /// by then. After so many more there's nothing left to see of the first.
 const LAYERS: usize = 5;
-/// A row is that quickly in its new place, in microseconds.
+/// A row is that quickly in its new place, in microseconds, and what's in a
+/// window back again when that gets narrow.
 const PLACED: i64 = 50_000;
 
 glib::wrapper! {
@@ -31,7 +32,7 @@ impl Melts {
     /// Something is about to change in it.
     pub fn turn(&self) {
         let imp = self.imp();
-        if !self.is_mapped() || !self.settings().is_gtk_enable_animations() {
+        if !imp.is_there() || !self.settings().is_gtk_enable_animations() {
             return;
         }
         // Not yet drawn since the last change: it still turns out of the same.
@@ -183,6 +184,12 @@ mod imp {
     }
 
     impl Melts {
+        /// Whether it's shown, or will be again in a moment.
+        pub fn is_there(&self) -> bool {
+            let just_gone = |since| glib::monotonic_time() - since <= PLACED;
+            self.obj().is_mapped() || self.gone_since.get().is_some_and(just_gone)
+        }
+
         pub fn tick(&self, now: i64) -> glib::ControlFlow {
             let since = self.since.get().unwrap_or(now);
             self.since.set(Some(since));

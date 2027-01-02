@@ -13,7 +13,7 @@ use gtk::{
 };
 use tether_core::{Attachment, Message, MessageBody, SharedKind, SharedLink};
 
-use crate::{clock, dialogs, files, forward, ui::Ui, viewer, zoom::px};
+use crate::{clock, dialogs, files, forward, look, ui::Ui, viewer, zoom::px};
 
 /// How many come at a time.
 const PAGE: u32 = 60;
@@ -239,7 +239,7 @@ pub fn tile(ui: &Rc<Ui>, message: &Message, side: i32, reveal: Option<&Reveal>) 
             let there = picture.downgrade();
             let wanted = || there.upgrade().is_some_and(|picture| picture.root().is_some());
             if let Some(texture) = files::thumbnail(&ui, &attachment, wanted).await {
-                picture.set_paintable(Some(&texture));
+                look::arrive(&picture, &texture, |_| ());
             }
         }
     ));

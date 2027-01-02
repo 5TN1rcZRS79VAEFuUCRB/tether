@@ -1389,6 +1389,9 @@ button.emoji-choose:hover .emoji-tile {
     border-radius: 9999px;
     background: none;
 }
+.call-tile avatar {
+    transition: filter 200ms ease-out;
+}
 .call-tile.muted avatar {
     filter: saturate(0.3) brightness(0.72);
 }
@@ -1439,7 +1442,7 @@ button.emoji-choose:hover .emoji-tile {
     color: var(--c);
     font-weight: 620;
 }
-.call-name > image {
+.call-name image {
     -gtk-icon-size: 15px;
     color: var(--after);
 }
@@ -1582,8 +1585,8 @@ box.absent.rung > button {
 .call-volume > button:checked {
     background-color: var(--up3);
 }
-.call-tools.small > .call-tool,
-.call-tools.small > .call-volume > button {
+.call-tools.small .call-tool,
+.call-tools.small .call-volume > button {
     min-width: 30px;
     min-height: 30px;
     border-radius: 9999px;

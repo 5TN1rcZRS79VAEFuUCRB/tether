@@ -151,7 +151,8 @@ fn row(sound: Sound, changed: &Changed) -> Row {
         .css_classes(["name"])
         .build();
     look::dye(&name, sound.hue, false);
-    let reset = gtk::Button::builder().label("Reset").css_classes(["reset"]).visible(level != volume::NORMAL).build();
+    let reset = gtk::Button::builder().label("Reset").css_classes(["reset"]).build();
+    look::fade(&reset, level != volume::NORMAL);
     let percent = gtk::Label::builder().label(in_percent(level)).css_classes(["dimmed", "numeric"]).build();
     let top = gtk::Box::builder().spacing(px(8)).build();
     top.append(&name);
@@ -193,7 +194,7 @@ fn row(sound: Sound, changed: &Changed) -> Row {
             if normal && reset.has_focus() {
                 scale.grab_focus();
             }
-            reset.set_visible(!normal);
+            look::fade(&reset, !normal);
         }
     ));
     reset.connect_clicked(clone!(

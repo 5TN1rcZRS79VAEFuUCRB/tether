@@ -626,16 +626,27 @@ impl Ui {
             .min_sidebar_width(304.0)
             .max_sidebar_width(304.0)
             .build();
-        split.connect_collapsed_notify(|split| {
-            if split.is_collapsed() {
-                split.add_css_class("collapsed");
-            } else {
-                split.remove_css_class("collapsed");
+        let whole = look::Melts::new(&split);
+        split.connect_collapsed_notify(clone!(
+            #[weak]
+            whole,
+            move |split| {
+                // The list goes at once, and the chat takes its room. A window
+                // hides all this while it gets narrow. Otherwise it's a call
+                // that gets the whole screen, and glides there.
+                if !whole.is_mapped() {
+                    whole.turn();
+                }
+                if split.is_collapsed() {
+                    split.add_css_class("collapsed");
+                } else {
+                    split.remove_css_class("collapsed");
+                }
             }
-        });
+        ));
         let toasts = adw::ToastOverlay::new();
         toasts.add_css_class("over-composer");
-        toasts.set_child(Some(&split));
+        toasts.set_child(Some(&whole));
         window.set_content(Some(&toasts));
         let narrow =
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 660sp").expect("valid condition"));

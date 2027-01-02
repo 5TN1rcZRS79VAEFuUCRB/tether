@@ -1918,7 +1918,10 @@ impl ConversationView {
     /// The window became as narrow as a phone, or no longer is.
     pub fn width_changed(self: &Rc<Self>) {
         self.refresh_header();
-        self.all_stale();
+        // Pictures are smaller then, and the lines of voice messages shorter.
+        for row in self.rows.borrow_mut().iter_mut() {
+            row.stale |= matches!(row.shown.message.body, MessageBody::Attachment(_));
+        }
         self.reload();
     }
 
