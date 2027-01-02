@@ -28,6 +28,8 @@ struct ConversationsView: View {
     @State private var again = Again()
     /// False until the chats were read, so it doesn't say there are none first.
     @State private var loaded = false
+    /// Tether has only just begun, for a chat. Until that's there, the list isn't either.
+    @State private var begins = false
     @State private var starting = false
     @State private var startError: String?
     /// Somebody on the line couldn't be written to.
@@ -47,6 +49,7 @@ struct ConversationsView: View {
 
     var body: some View {
         pages
+            .opacity(begins ? 0 : 1)
             .confirmationDialog(
                 "Mute \(muting?.title ?? "")", isPresented: Binding { muting != nil } set: { if !$0 { muting = nil } },
                 titleVisibility: .visible, presenting: muting
@@ -78,11 +81,15 @@ struct ConversationsView: View {
                     if open == nil || beside { around.covered = false }
                 }
             }
-            .onChange(of: model.openRequest, initial: true) {
+            .onChange(of: model.openRequest, initial: true) { before, _ in
                 guard let wanted = model.openRequest else { return }
                 model.openRequest = nil
-                if !model.showingKey { sheet = nil }
-                go(to: wanted)
+                // From a notification, Tether may only be coming into sight, or have just begun. Then the chat is there already,
+                // and doesn't come in over the list.
+                let slides = before != wanted && UIApplication.shared.applicationState == .active
+                if !model.showingKey, sheet != nil { if slides { sheet = nil } else { atOnce { sheet = nil } } }
+                begins = before == wanted
+                go(to: wanted, slides: slides)
             }
             // A sheet would cover the call.
             .onChange(of: model.calls.active?.uuid) { if !model.showingKey { sheet = nil } }
@@ -122,7 +129,7 @@ struct ConversationsView: View {
 
     /// Open that chat, at this message if there's one. Its page comes in with everything on it: what it opens with is read
     /// first, which takes no time anybody would notice.
-    private func go(to chat: String, at message: String? = nil) {
+    private func go(to chat: String, at message: String? = nil, slides: Bool = true) {
         guard chat != coming else { return }
         if chat == open, coming == nil {
             if let message { goTo = message }
@@ -135,7 +142,8 @@ struct ConversationsView: View {
             guard coming == chat else { return }
             coming = nil
             goTo = message
-            open = chat
+            if slides { open = chat } else { atOnce { open = chat } }
+            begins = false
         }
     }
 

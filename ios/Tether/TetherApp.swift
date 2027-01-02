@@ -20,7 +20,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     let model = AppModel()
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        _ = model.sendLater
+        // iOS wants these in place by now: else nobody hears of the push, or of the tap on a notification, that started Tether.
+        _ = (model.calls, model.notifications, model.sendLater)
         Rehearsal.begin()
         Turning.watch()
         Task { await model.start() }
@@ -80,7 +81,8 @@ struct RootView: View {
             if let call, call.hidden { WatchedView(call: call).transition(.opacity).zIndex(1) }
             if let call, !call.hidden { CallView(call: call).transition(.fromBelow(high)).zIndex(2) }
         }
-        .animation(.default, value: call?.hidden)
+        // Answered somewhere else, it's there already as Tether comes into sight.
+        .animation(UIApplication.shared.applicationState == .active ? .default : nil, value: call?.hidden)
         .onChange(of: call?.hidden, initial: true) { changeBar() }
         .onGeometryChange(for: Double.self) { $0.size.height + $0.safeAreaInsets.top + $0.safeAreaInsets.bottom } action: { high = $0 }
         .saying($calls.said)
@@ -121,10 +123,25 @@ struct RootView: View {
         } else if let problem = model.problem {
             NotOpenedView(problem: problem)
         } else if model.starting {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            Starting()
         } else {
             OnboardingView()
         }
+    }
+}
+
+/// Opening the account hardly ever takes so long that there's something to say about it.
+private struct Starting: View {
+    @State private var long = false
+
+    var body: some View {
+        ProgressView()
+            .opacity(long ? 1 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task {
+                guard (try? await Task.sleep(for: .milliseconds(700))) != nil else { return }
+                withAnimation { long = true }
+            }
     }
 }
 

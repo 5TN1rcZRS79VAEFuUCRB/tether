@@ -85,8 +85,6 @@ final class AppModel {
 
     /// Open the account on this iPhone, if there is one.
     func start() async {
-        // iOS wants these in place as soon as a push starts Tether.
-        _ = (calls, notifications)
         if client != nil { return }
         if let opening { return await opening.value }
         let task = Task {

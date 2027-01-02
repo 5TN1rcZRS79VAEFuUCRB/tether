@@ -251,6 +251,15 @@ struct FlightAir: UIViewRepresentable {
     func updateUIView(_: Flight.Air, context: Context) {}
 }
 
+/// What this changes is there at once. For a page that's pushed no transaction sees to that: UIKit moves it, whatever it says.
+@MainActor
+func atOnce(_ change: () -> Void) {
+    UIView.setAnimationsEnabled(false)
+    withTransaction(.still, change)
+    // By the second turn after this one SwiftUI has passed it on.
+    DispatchQueue.main.async { DispatchQueue.main.async { UIView.setAnimationsEnabled(true) } }
+}
+
 extension Transaction {
     /// Without any motion but its own.
     static var still: Transaction {

@@ -12,6 +12,8 @@ struct Opening: Sendable {
     let newFrom: String?
     let rows: [ShownMessage]
     let opensAt: Scrolling.Spot
+    /// What the draft that's there answers.
+    private(set) var answered: Message?
 
     /// A few screens of them. The rest comes once the page is there.
     static let few: UInt32 = 40
@@ -19,14 +21,20 @@ struct Opening: Sendable {
     static let mostUnread: UInt32 = 2000
 
     /// `wanted`: the message it's opened for, if it's for one.
-    static func read(_ client: TetherClient, _ id: String, wanted: String?, least: UInt32 = few) throws -> Opening {
+    static func read(
+        _ client: TetherClient, _ id: String, wanted: String?, answered: String? = nil, least: UInt32 = few
+    ) throws -> Opening {
         let left = try client.firstUnread(conversationId: id)
         let depth = try left.flatMap { try client.depth(conversationId: id, messageId: $0) }
         let far = try wanted.flatMap { try client.depth(conversationId: id, messageId: $0) }
         let conversation = try client.conversation(conversationId: id)
         let asked = howMany(least, unread: depth ?? 0, wanted: far ?? 0)
         let messages = try client.messages(conversationId: conversation.id, before: nil, limit: asked)
-        return Opening(conversation, messages, asked: asked, newFrom: left, wanted: wanted)
+        var opening = Opening(conversation, messages, asked: asked, newFrom: left, wanted: wanted)
+        if let answered, let found = try client.message(conversationId: id, messageId: answered), found.body != .deleted {
+            opening.answered = found
+        }
+        return opening
     }
 
     init(_ conversation: Conversation, _ messages: [Message], asked: UInt32, newFrom: String?, wanted: String? = nil) {
@@ -91,7 +99,10 @@ final class Openings {
     func read(_ client: TetherClient, _ emojis: Emojis, _ id: String, wanted: String?) async {
         let began = ContinuousClock.now
         ready = nil
-        let opening = await Notice.within(seconds: Self.longest) { try? await offMain { try Opening.read(client, id, wanted: wanted) } }
+        let answered = Drafts.answered(in: id)
+        let opening = await Notice.within(seconds: Self.longest) {
+            try? await offMain { try Opening.read(client, id, wanted: wanted, answered: answered) }
+        }
         guard let opening else { return }
         ready = (id, opening)
         let left = Self.longest - (ContinuousClock.now - began) / .seconds(1)

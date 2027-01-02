@@ -86,6 +86,7 @@ struct ChatView: View {
         _opensAt = State(initialValue: opening.opensAt)
         _limit = State(initialValue: opening.asked)
         _asked = State(initialValue: opening.asked)
+        _replyingTo = State(initialValue: opening.answered)
     }
 
     var body: some View {
