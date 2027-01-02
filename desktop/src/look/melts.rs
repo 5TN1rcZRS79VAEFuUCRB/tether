@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use gtk::{glib, graphene::Rect, gsk, prelude::*, subclass::prelude::*};
+use gtk::{gdk, glib, graphene::Rect, gsk, prelude::*, subclass::prelude::*};
 
 /// How long that takes, in microseconds.
 const TURNS: f64 = 160_000.0;
@@ -66,6 +66,32 @@ impl Melts {
         }
     }
 
+    /// It's about to get another size, and something else in it along with
+    /// that. What was there is as large at once, and fades. Only what goes on
+    /// in another place isn't covered by it, see `GoesOn`.
+    fn stretch(&self, goes_on: &GoesOn) {
+        if !self.settings().is_gtk_enable_animations() {
+            return;
+        }
+        let imp = self.imp();
+        let (wide, high) = (self.width() as f32, self.height() as f32);
+        let Some(looks) = imp.looks.take().filter(|_| self.is_mapped() && wide * high > 0.0) else { return };
+        let hole = match goes_on {
+            GoesOn::From(widget) => {
+                let was = widget.compute_bounds(self);
+                let part =
+                    |was: Rect| Rect::new(was.x() / wide, was.y() / high, was.width() / wide, was.height() / high);
+                imp::Hole::Part(was.map(part))
+            }
+            GoesOn::In(widget) => imp::Hole::In(widget.downgrade()),
+            GoesOn::Nothing => imp::Hole::Part(None),
+        };
+        imp.was.take();
+        imp.now.set(0.0);
+        imp.stretched.replace(Some(imp::Stretched { looks, size: (wide, high), hole }));
+        self.set_out();
+    }
+
     /// This is in it from now on.
     pub fn show(&self, child: &impl IsA<gtk::Widget>) {
         self.turn();
@@ -83,6 +109,34 @@ pub fn turn(widget: &impl IsA<gtk::Widget>) {
     }
 }
 
+/// What stays in sight while the window gets another size.
+pub enum GoesOn {
+    /// It sets out from where this was: from the same part of the window.
+    From(gtk::Widget),
+    /// It gets smaller in there, and fills it at first.
+    In(gtk::Widget),
+    Nothing,
+}
+
+fn outermost(widget: &impl IsA<gtk::Widget>) -> Option<Melts> {
+    let around = |widget: &gtk::Widget| widget.ancestor(Melts::static_type()).and_downcast::<Melts>();
+    let next = |melts: &Melts| melts.parent().and_then(|parent| around(&parent));
+    std::iter::successors(around(widget.upcast_ref()), next).last()
+}
+
+/// The window is about to get another size, and all in it is laid out another
+/// way along with that.
+pub fn stretch(widget: &impl IsA<gtk::Widget>, goes_on: &GoesOn) {
+    if let Some(all) = outermost(widget) {
+        all.stretch(goes_on);
+    }
+}
+
+/// Whether what the window was like lies over this, and fades.
+pub fn is_stretched(widget: &impl IsA<gtk::Widget>) -> bool {
+    outermost(widget).is_some_and(|all| all.imp().stretched.borrow().is_some())
+}
+
 /// It's there from now on, or not any more, and what it's in turns into that.
 pub fn shows(widget: &impl IsA<gtk::Widget>, shown: bool) {
     if widget.get_visible() != shown {
@@ -94,6 +148,19 @@ pub fn shows(widget: &impl IsA<gtk::Widget>, shown: bool) {
 mod imp {
     use super::*;
 
+    /// What it was like when it had another size.
+    pub struct Stretched {
+        pub looks: gsk::RenderNode,
+        pub size: (f32, f32),
+        pub hole: Hole,
+    }
+
+    /// Where that covers nothing.
+    pub enum Hole {
+        Part(Option<Rect>),
+        In(glib::WeakRef<gtk::Widget>),
+    }
+
     #[derive(Default)]
     pub struct Melts {
         /// What it was like, one after the other, and how much each covered
@@ -101,6 +168,7 @@ mod imp {
         pub was: RefCell<Vec<(gsk::RenderNode, f32)>>,
         /// What it's like now, once that has been drawn.
         pub looks: RefCell<Option<gsk::RenderNode>>,
+        pub stretched: RefCell<Option<Stretched>>,
         pub since: Cell<Option<i64>>,
         /// How much it is what it's like now.
         pub now: Cell<f64>,
@@ -166,6 +234,9 @@ mod imp {
                 snapshot.pop();
             }
             self.looks.replace(looks);
+            if let Some(before) = &*self.stretched.borrow() {
+                self.draw_stretched(snapshot, before);
+            }
         }
 
         fn unmap(&self) {
@@ -184,6 +255,28 @@ mod imp {
     }
 
     impl Melts {
+        fn draw_stretched(&self, snapshot: &gtk::Snapshot, before: &Stretched) {
+            let (wide, high) = (self.obj().width() as f32, self.obj().height() as f32);
+            let hole = match &before.hole {
+                Hole::Part(part) => part.as_ref().map(|part| part.scale(wide, high)),
+                Hole::In(widget) => widget.upgrade().and_then(|widget| widget.compute_bounds(&*self.obj())),
+            };
+            snapshot.push_opacity(1.0 - self.now.get());
+            if let Some(hole) = &hole {
+                snapshot.push_mask(gsk::MaskMode::InvertedAlpha);
+                snapshot.append_color(&gdk::RGBA::BLACK, hole);
+                snapshot.pop();
+            }
+            snapshot.save();
+            snapshot.scale(wide / before.size.0, high / before.size.1);
+            snapshot.append_node(&before.looks);
+            snapshot.restore();
+            if hole.is_some() {
+                snapshot.pop();
+            }
+            snapshot.pop();
+        }
+
         /// Whether it's shown, or will be again in a moment.
         pub fn is_there(&self) -> bool {
             let just_gone = |since| glib::monotonic_time() - since <= PLACED;
@@ -199,6 +292,7 @@ mod imp {
                 return glib::ControlFlow::Continue;
             }
             self.was.take();
+            self.stretched.take();
             self.now.set(0.0);
             self.ticking.take();
             glib::ControlFlow::Break

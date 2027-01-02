@@ -18,7 +18,7 @@ use tether_core::{
 
 use crate::{
     actions,
-    call::{self, CallPage, Calls},
+    call::{self, CallPage, CallWindow, Calls},
     clock,
     conversation::{ConversationView, Draft},
     default_server, dialogs,
@@ -2105,6 +2105,13 @@ impl Ui {
         self.queue_refresh();
         if let Some(view) = self.current.borrow().as_ref() {
             view.reload();
+        }
+    }
+
+    /// That call is over. There may be another one already.
+    pub fn call_over(self: &Rc<Self>, window: &Rc<CallWindow>) {
+        if self.call.borrow().as_ref().is_some_and(|call| Rc::ptr_eq(&call.window, window)) {
+            self.set_call(None, None);
         }
     }
 

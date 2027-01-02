@@ -4,7 +4,7 @@
 
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
-use super::{Hue, Ink, Moving, Ring, Shade, around, colour::between, line::mix, moves, ring};
+use super::{Hue, Ink, Moving, Ring, Shade, around, colour::between, is_stretched, line::mix, moves, ring};
 
 /// How long the page before takes to go, and somebody to get there, in
 /// milliseconds.
@@ -99,7 +99,7 @@ impl Pages {
         if imp.page.borrow().as_ref() == Some(page) {
             return;
         }
-        let turns = !matches!(how, Turn::AtOnce) && self.is_mapped() && moves(self);
+        let turns = !matches!(how, Turn::AtOnce) && self.is_mapped() && moves(self) && !is_stretched(self);
         let looked = imp.drawn.take();
         if let Some(before) = imp.page.take() {
             before.unparent();

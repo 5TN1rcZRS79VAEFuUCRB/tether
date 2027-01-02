@@ -257,10 +257,11 @@ impl Calls {
     }
 
     fn join_with(self: &Rc<Self>, conversation_id: &str, call_id: &str, video: bool) {
-        // Whoever rang, or started it, goes into the call from there.
+        // Whoever rang, or started it, goes into the call from there. Under a
+        // large photo nobody would see them on their way.
         let from = |its: &str, caller: &str, card: &Card| {
-            let from = card.leaves(&self.ui().filter(|_| its == call_id)?.pages)?;
-            Some((caller.to_owned(), from))
+            let ui = self.ui().filter(|ui| its == call_id && ui.viewer.borrow().is_none())?;
+            Some((caller.to_owned(), card.leaves(&ui.pages)?))
         };
         let rang = self.ringing.borrow().as_ref().and_then(|rang| from(&rang.call_id, &rang.caller, &rang.card));
         let told = self.told.borrow().as_ref().and_then(|told| from(&told.call_id, &told.caller, &told.card));
@@ -1208,7 +1209,8 @@ impl Calls {
         // Who never got into someone else's call can't tell who's there.
         let alone = active.window.people() == 0 && (active.started.get() || active.connected.get().is_some());
         if let Some(ui) = self.ui() {
-            ui.set_call(None, None);
+            let window = active.window.clone();
+            active.window.leave(move || ui.call_over(&window));
         }
         if let Some(engine) = active.engine.borrow_mut().take() {
             self.finish(async move { engine.leave().await });

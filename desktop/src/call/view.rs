@@ -54,6 +54,9 @@ const WAITS: u32 = 6;
 const SECOND_CLICK: Duration = Duration::from_millis(250);
 /// In full screen the buttons get out of the way after this long.
 const IDLE_SECONDS: u32 = 3;
+/// How long the window has to get the size it was asked to have. Some desktops
+/// don't give it that.
+const PATIENCE: Duration = Duration::from_millis(250);
 /// How large a picture is made; it's then shown at the size there's room for.
 const AVATAR: i32 = 112;
 
@@ -105,6 +108,8 @@ pub struct CallWindow {
     pub back: gtk::Button,
     bar_name: gtk::Label,
     bar_time: gtk::Label,
+    /// On top of the call.
+    header: gtk::Widget,
     title: gtk::Label,
     subtitle: gtk::Label,
     stage: Stage,
@@ -157,8 +162,11 @@ pub struct CallWindow {
     screen_sound: RefCell<HashSet<String>>,
     /// Sets how loud they are, and the tile it was opened on last.
     mixer: RefCell<Option<(String, Mixer)>>,
-    /// The tile on the whole window, if any.
+    /// The tile on the whole window, if any, and what it's about to be.
     full: RefCell<Option<Full>>,
+    asked: RefCell<Option<Asked>>,
+    /// Done once the window is its own size again: the call is over.
+    over: RefCell<Option<Box<dyn FnOnce()>>>,
     controls: gtk::Box,
     over_controls: gtk::EventControllerMotion,
     /// Where the pointer last was, and hides the buttons once it rests.
@@ -183,6 +191,23 @@ struct Full {
     /// Keeps the conversation list away: from a narrow window, it would come
     /// back with the room there's then.
     without_list: Option<(adw::NavigationSplitView, glib::SignalHandlerId)>,
+}
+
+/// The window has been asked for the size for that tile, or for its own again.
+struct Asked {
+    key: Option<String>,
+    was_full_screen: bool,
+    window: gtk::Window,
+    waiting: Option<(glib::SignalHandlerId, glib::SourceId)>,
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if let Some((answer, patience)) = self.waiting.take() {
+            self.window.disconnect(answer);
+            patience.remove();
+        }
+    }
 }
 
 impl CallWindow {
@@ -312,6 +337,7 @@ impl CallWindow {
         let (bar, back, bar_name, bar_time) = call_bar(conversation, picture, &microphone, &hang_up);
         let view = Rc::new(Self {
             root: toolbar,
+            header: header.root.upcast(),
             chat,
             bar,
             back,
@@ -352,6 +378,8 @@ impl CallWindow {
             mixer: RefCell::default(),
             screen_sound: RefCell::default(),
             full: RefCell::default(),
+            asked: RefCell::default(),
+            over: RefCell::default(),
             controls,
             over_controls,
             pointer: Cell::new((0.0, 0.0)),
@@ -388,11 +416,8 @@ impl CallWindow {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, _| {
-                if key == gdk::Key::Escape && view.full.borrow().is_some() {
-                    view.set_full(None);
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
+                let left = key == gdk::Key::Escape && view.leave_full_screen();
+                if left { glib::Propagation::Stop } else { glib::Propagation::Proceed }
             }
         ));
         view.root.add_controller(keys);
@@ -1097,7 +1122,7 @@ impl CallWindow {
     }
 
     /// Full screen for what's large, or back out of it.
-    pub fn full_screen_pressed(&self) {
+    pub fn full_screen_pressed(self: &Rc<Self>) {
         let full = self.full.borrow().as_ref().map(|full| full.key.clone());
         let shown = self.shown();
         let key = full.or_else(|| match self.layout(&shown) {
@@ -1109,8 +1134,8 @@ impl CallWindow {
         }
     }
 
-    fn toggle_full(&self, key: &str) {
-        if self.full.borrow().as_ref().is_some_and(|full| full.key == key) {
+    fn toggle_full(self: &Rc<Self>, key: &str) {
+        if self.is_full(key) {
             return self.set_full(None);
         }
         // Only what has a picture, and not your own.
@@ -1155,15 +1180,81 @@ impl CallWindow {
         self.root.set_cursor_from_name(idle.then_some("none"));
     }
 
+    /// Back to everyone's, if somebody is on the whole window.
+    fn leave_full_screen(self: &Rc<Self>) -> bool {
+        let is_in = self.full.borrow().is_some() || self.asked.borrow().is_some();
+        if is_in {
+            self.set_full(None);
+        }
+        is_in
+    }
+
+    /// The call is over, and its page goes with `then`: from full screen along
+    /// with the window getting its own size again.
+    pub fn leave(self: &Rc<Self>, then: impl FnOnce() + 'static) {
+        self.over.replace(Some(Box::new(then)));
+        if !self.leave_full_screen() {
+            self.go();
+        }
+    }
+
+    fn go(&self) {
+        if let Some(over) = self.over.take() {
+            over();
+        }
+    }
+
     /// Put `key`'s tile on the whole window (full screen), or with `None`
     /// go back to everyone's.
-    fn set_full(&self, key: Option<&str>) {
+    fn set_full(self: &Rc<Self>, key: Option<&str>) {
+        self.asked.take();
         let window = self.root.root().and_downcast::<gtk::Window>();
-        let (was_full_screen, mut without_list) = match self.full.borrow_mut().take() {
-            Some(full) => (full.was_full_screen, full.without_list),
-            None => (window.as_ref().is_some_and(|window| window.is_fullscreen()), None),
+        let before = self.full.borrow().as_ref().map(|full| full.was_full_screen);
+        let was_full_screen = before.unwrap_or_else(|| window.as_ref().is_some_and(|window| window.is_fullscreen()));
+        let Some(window) = window.filter(|_| !was_full_screen) else { return self.fill(key, was_full_screen) };
+        match key {
+            Some(_) => window.fullscreen(),
+            None => window.unfullscreen(),
+        }
+        if window.is_fullscreen() == key.is_some() {
+            return self.fill(key, was_full_screen);
+        }
+        // Until the window is as large as it'll be, the desktop shows the last
+        // that was in it. So that stays as it was, and changes along with it.
+        let answered = |view: &Self| {
+            if let Some(asked) = view.asked.take() {
+                view.fill(asked.key.as_deref(), asked.was_full_screen);
+            }
         };
+        let answer = window.connect_fullscreened_notify(clone!(
+            #[strong(rename_to = view)]
+            self,
+            move |_| answered(&view)
+        ));
+        let patience = glib::timeout_add_local_once(
+            PATIENCE,
+            clone!(
+                #[strong(rename_to = view)]
+                self,
+                move || answered(&view)
+            ),
+        );
+        let (key, waiting) = (key.map(str::to_owned), Some((answer, patience)));
+        self.asked.replace(Some(Asked { key, was_full_screen, window, waiting }));
+    }
+
+    /// The same for what's in the window.
+    fn fill(&self, key: Option<&str>, was_full_screen: bool) {
+        let mut without_list = self.full.take().and_then(|full| full.without_list);
         let full = key.filter(|key| self.tiles.borrow().contains_key(*key)).map(str::to_owned);
+        if self.over.borrow().is_some() {
+            look::stretch(&self.root, &look::GoesOn::Nothing);
+        } else if look::windows_stretch() {
+            let tile = full.as_ref().and_then(|key| Some(self.tiles.borrow().get(key)?.child.clone().upcast()));
+            let goes_on = tile.map_or_else(|| look::GoesOn::In(self.stage.clone().upcast()), look::GoesOn::From);
+            look::stretch(&self.root, &goes_on);
+        }
+        self.stage.follow_window();
         if let Some(key) = full.clone() {
             // The conversation list beside the call goes too.
             let without_list = without_list.take().or_else(|| {
@@ -1193,7 +1284,7 @@ impl CallWindow {
             }
         }
         self.sounds_changed();
-        self.root.set_reveal_top_bars(full.is_none());
+        self.header.set_visible(full.is_none());
         // The controls lie over the picture then, while the pointer moves.
         self.root.set_extend_content_to_bottom_edge(full.is_some());
         set_class(&self.controls, "osd", full.is_some());
@@ -1205,23 +1296,21 @@ impl CallWindow {
         set_class(&self.root, "call-full", full.is_some());
         if let Some((split, handler)) = without_list {
             split.disconnect(handler);
-            let window = window.and_downcast_ref::<adw::ApplicationWindow>();
+            let window = split.root().and_downcast::<adw::ApplicationWindow>();
             split.set_collapsed(window.is_some_and(|window| window.current_breakpoint().is_some()));
         }
-        if let Some(window) = window
-            && !was_full_screen
-        {
-            if full.is_some() {
-                window.fullscreen();
-            } else {
-                window.unfullscreen();
-            }
-        }
         self.relayout();
+        self.go();
     }
 
-    fn remove_tile(&self, key: &str) {
-        if self.full.borrow().as_ref().is_some_and(|full| full.key == key) {
+    /// Whether `key`'s tile is on the whole window, or about to be.
+    fn is_full(&self, key: &str) -> bool {
+        let asked = self.asked.borrow().as_ref().map(|asked| asked.key.as_deref() == Some(key));
+        asked.unwrap_or_else(|| self.full.borrow().as_ref().is_some_and(|full| full.key == key))
+    }
+
+    fn remove_tile(self: &Rc<Self>, key: &str) {
+        if self.is_full(key) {
             self.set_full(None);
         }
         if self.tiles.borrow_mut().remove(key).is_some() {
@@ -1233,7 +1322,7 @@ impl CallWindow {
         }
     }
 
-    pub fn remove_person(&self, key: &str) {
+    pub fn remove_person(self: &Rc<Self>, key: &str) {
         self.screen_sound.borrow_mut().remove(key);
         self.remove_tile(key);
         self.remove_tile(&format!("{key}#screen"));
@@ -1281,7 +1370,7 @@ impl CallWindow {
     }
 
     /// Every video ended at once: the call is joined afresh.
-    pub fn videos_stopped(&self) {
+    pub fn videos_stopped(self: &Rc<Self>) {
         self.too_slow.set(None);
         let keys: Vec<String> = self.tiles.borrow().keys().cloned().collect();
         for key in keys {
@@ -1446,7 +1535,7 @@ impl CallWindow {
         }
     }
 
-    pub fn video_stopped(&self, key: &str, screen: bool) {
+    pub fn video_stopped(self: &Rc<Self>, key: &str, screen: bool) {
         if screen {
             self.remove_tile(&format!("{key}#screen"));
             return;

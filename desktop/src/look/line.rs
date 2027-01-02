@@ -508,11 +508,16 @@ impl Line {
 
     /// Everything is where it belongs, at once.
     pub fn settle(&mut self) {
+        self.knots.iter_mut().for_each(|knot| knot.grown = 1.0);
+        self.settle_places();
+    }
+
+    /// The same, but whoever has only just come still grows there.
+    pub fn settle_places(&mut self) {
         for knot in &mut self.knots {
             knot.at = knot.seat.at;
             knot.speed = (0.0, 0.0);
             knot.size = None;
-            knot.grown = 1.0;
             knot.reached = knot.who.reaches();
             knot.raised = 0.0;
             knot.held = None;

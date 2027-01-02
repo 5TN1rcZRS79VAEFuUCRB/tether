@@ -34,7 +34,7 @@ pub use coming::{arrive, fade, swaps};
 pub use eased::{Eased, GENTLY, PULL, Since, Way, come_up};
 pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};
-pub use melts::{Melts, shows, turn};
+pub use melts::{GoesOn, Melts, is_stretched, shows, stretch, turn};
 pub use moving::{Ink, Moving, around, part_around};
 pub use name::name;
 pub use pages::{Flight, Landing, Pages, Turn, Whereabouts};
@@ -124,6 +124,17 @@ pub fn stroke(thick: f32) -> gsk::Stroke {
 /// where Tether is.
 pub fn moves(widget: &impl IsA<gtk::Widget>) -> bool {
     MOVES.get() && widget.settings().is_gtk_enable_animations()
+}
+
+/// Whether a window that gets another size does that gradually: then what's in
+/// it is stretched on the way there.
+pub fn windows_stretch() -> bool {
+    desktop_is(&["KDE", "GNOME"])
+}
+
+/// Whether it's one of these desktops.
+pub fn desktop_is(any: &[&str]) -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|all| all.split(':').any(|one| any.contains(&one)))
 }
 
 /// Whether a line joins the pictures in chats.

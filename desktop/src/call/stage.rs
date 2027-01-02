@@ -45,6 +45,8 @@ const THIN: f64 = 3.2;
 /// Around a tile.
 const EDGE: f64 = 4.0;
 const GLIDE_MS: u32 = 260;
+/// The same while the window gets another size, which takes about that long.
+const WITH_WINDOW_MS: u32 = 300;
 /// Moved less than this, it was a click.
 const DRAG_FROM: f64 = 8.0;
 /// How many seconds they sway by themselves after something happened.
@@ -615,6 +617,23 @@ struct Shown {
     own: bool,
     /// They take the line along.
     carried: bool,
+    /// How much wider and higher than that they're drawn, see `follow`.
+    drawn: (f64, f64),
+}
+
+impl Shown {
+    /// What's seen of them goes as far as this.
+    fn seen(&self) -> Place {
+        let Place { width, height, .. } = self.place;
+        Place::around(self.place.middle(), width * self.drawn.0, height * self.drawn.1)
+    }
+}
+
+/// Where the stage is in the window, and how large that is.
+#[derive(Clone, Copy)]
+struct InWindow {
+    at: (f64, f64),
+    window: (f64, f64),
 }
 
 /// Somebody who isn't there any more: they get smaller where they were, or
@@ -677,6 +696,8 @@ mod imp {
         /// Where each is, and where it was when the layout changed.
         pub(super) now: RefCell<HashMap<String, Shown>>,
         pub(super) from: RefCell<HashMap<String, Shown>>,
+        /// Where it was before the window gets another size along with that.
+        pub(super) before: Cell<Option<InWindow>>,
         pub(super) leaving: RefCell<Vec<Leaving>>,
         /// How much of the way there they are.
         pub part: Cell<f64>,
@@ -718,6 +739,7 @@ mod imp {
                 dragged: RefCell::default(),
                 now: RefCell::default(),
                 from: RefCell::default(),
+                before: Cell::default(),
                 leaving: RefCell::default(),
                 part: Cell::new(1.0),
                 thick: Cell::default(),
@@ -779,10 +801,12 @@ mod imp {
         }
 
         fn size_allocate(&self, width: i32, height: i32, _: i32) {
+            self.follow();
             if self.size.replace((width, height)) != (width, height) {
                 self.obj().seat();
                 // It doesn't swing behind while the window is made larger.
-                self.line.borrow_mut().settle();
+                let mut line = self.line.borrow_mut();
+                if self.before.get().is_some() { line.settle_places() } else { line.settle() }
             }
             if let Some(foot) = self.foot.borrow().as_ref().filter(|foot| foot.is_child_visible()) {
                 let high = self.below.get();
@@ -863,10 +887,44 @@ mod imp {
     }
 
     impl Stage {
+        pub(super) fn in_window(&self) -> Option<InWindow> {
+            let window = self.obj().root()?;
+            let at = self.obj().compute_point(&window, &graphene::Point::zero())?;
+            let window = (f64::from(window.width()), f64::from(window.height()));
+            Some(InWindow { at: (at.x().into(), at.y().into()), window })
+        }
+
+        /// While the window gets its other size: everybody sets out from the
+        /// same part of it. Until it's there the desktop stretches what's in
+        /// it, so they are too, the other way around.
+        fn follow(&self) {
+            let (Some(before), Some(now)) = (self.before.get(), self.in_window()) else { return };
+            self.before.set(Some(now));
+            let (across, down) = (now.window.0 / before.window.0, now.window.1 / before.window.1);
+            let even = across.min(down);
+            let stretches = before.window != now.window && look::windows_stretch();
+            for they in self.from.borrow_mut().values_mut() {
+                let ((x, y), Place { width, height, .. }) = (they.place.middle(), they.place);
+                let middle = ((x + before.at.0) * across - now.at.0, (y + before.at.1) * down - now.at.1);
+                they.place = Place::around(middle, width * even, height * even);
+                they.whole = (they.whole.0 * even, they.whole.1 * even);
+                if stretches {
+                    they.edges = (they.edges.0 * even, they.edges.1 * even);
+                    they.drawn = (they.drawn.0 * across / even, they.drawn.1 * down / even);
+                }
+            }
+            if let Some(glide) = self.glide.borrow().as_ref().filter(|_| stretches) {
+                // The window is quick at first, and they are once it's slow.
+                glide.set_easing(adw::Easing::EaseInOutCubic);
+                glide.set_duration(WITH_WINDOW_MS);
+            }
+        }
+
         /// Where somebody is right now, and how large.
         fn shown(&self, member: &Member, spot: &Spot) -> Shown {
             let (mut place, mut round, mut there) = (spot.place, f64::from(u8::from(spot.round)), 1.0);
             let (mut edges, mut whole) = (spot.edges_at(round), (place.width, place.height));
+            let mut drawn = (1.0, 1.0);
             let on = spot.tied.and_then(|_| self.line.borrow().place(&member.key));
             let scale = on.as_ref().map_or(1.0, |on| on.scale.max(0.001));
             let scaled = |at: (f64, f64), place: Place| Place::around(at, place.width * scale, place.height * scale);
@@ -884,6 +942,7 @@ mod imp {
                     (round, there) = (mix(from.round, round), mix(from.there, 1.0));
                     let to = spot.edges_at(round);
                     edges = (mix(from.edges.0, to.0), mix(from.edges.1, to.1));
+                    drawn = (mix(from.drawn.0, 1.0), mix(from.drawn.1, 1.0));
                     if own {
                         // Whoever was the large one gets to the line from
                         // there: it has only just taken them.
@@ -906,7 +965,7 @@ mod imp {
                 place.x += x;
                 place.y += y;
             }
-            Shown { place, whole, round, there, edges, own, carried }
+            Shown { place, whole, round, there, edges, own, carried, drawn }
         }
 
         pub(super) fn place_all(&self) {
@@ -944,6 +1003,7 @@ mod imp {
                 let before = leaving.iter().find(|gone| gone.is_now(member));
                 let taken = before.map_or(1.0, |gone| (2.0 * (1.0 - gone.left)).clamp(0.0, 1.0));
                 member.tag.set_opacity(come.map_or(shown.there, |on| on.scale.clamp(0.0, 1.0)) * turned * taken);
+                let place = shown.seen();
                 put_name(&member.tag, spot, place);
                 if let Some(tools) = &member.tools {
                     let (wide, high) = natural(tools);
@@ -1018,9 +1078,16 @@ mod imp {
             if self.is_flying(member) {
                 return;
             }
-            let Shown { place, round, there, edges: edge, .. } = self.shown(member, spot);
+            let Shown { place, round, there, edges: edge, drawn, .. } = self.shown(member, spot);
             if there < 1.0 {
                 snapshot.push_opacity(there);
+            }
+            snapshot.save();
+            if drawn != (1.0, 1.0) {
+                let (x, y) = place.middle();
+                snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+                snapshot.scale(drawn.0 as f32, drawn.1 as f32);
+                snapshot.translate(&graphene::Point::new(-x as f32, -y as f32));
             }
             if self.closing(member).is_none() {
                 self.draw_ring(snapshot, &mut Moving::default(), member, spot);
@@ -1040,6 +1107,7 @@ mod imp {
             if covers(edge) && self.closing(member).is_none() {
                 self.draw_frame(snapshot, place, corner, thick, member.hue);
             }
+            snapshot.restore();
             if there < 1.0 {
                 snapshot.pop();
             }
@@ -1337,6 +1405,14 @@ impl Stage {
                 return;
             }
         }
+        if let (Layout::Only(only), false) = (imp.layout.get(), matches!(layout, Layout::Only(_)))
+            && let Some(member) = imp.members.borrow().get(only)
+            && let Some(shape) = member.kind.shape()
+            && let Some(shown) = imp.now.borrow_mut().get_mut(&member.key)
+        {
+            // The room around their video stays behind.
+            shown.place = shown.place.shaped(shape, 0.0);
+        }
         // Whoever was waited for before, and already is again.
         imp.leaving.borrow_mut().retain(|gone| members.iter().all(|member| member.tile != gone.member.tile));
         // Pictures, then names, then buttons: from the bottom to the top.
@@ -1382,6 +1458,13 @@ impl Stage {
         self.twitch();
         self.glide();
         self.start();
+    }
+
+    /// The window is about to get another size, and they'll be laid out
+    /// another way along with that.
+    pub fn follow_window(&self) {
+        let imp = self.imp();
+        imp.before.set(imp.in_window().filter(|_| self.is_mapped() && look::moves(self)));
     }
 
     /// Somebody is gone, but not from one moment to the next.
@@ -1670,6 +1753,7 @@ impl Stage {
     /// on.
     fn turned(&self) {
         let imp = self.imp();
+        imp.before.take();
         for (member, spot) in imp.members.borrow().iter().zip(imp.spots.borrow().iter()) {
             if let Some(spot) = spot {
                 set_class(&member.tile, "round", spot.round);

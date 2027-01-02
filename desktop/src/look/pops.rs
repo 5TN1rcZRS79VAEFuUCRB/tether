@@ -17,7 +17,7 @@ const GOES: f32 = 110_000.0;
 
 /// KDE fades what opens, as long as nobody has switched that off.
 fn desktop_does() -> bool {
-    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|all| all.split(':').any(|one| one == "KDE"))
+    super::desktop_is(&["KDE"])
 }
 
 /// This comes up gently, and leaves the same way. Once for each of them.
