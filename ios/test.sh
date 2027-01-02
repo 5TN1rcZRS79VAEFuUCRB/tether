@@ -33,7 +33,8 @@ fi
 xcrun simctl bootstatus "$device" -b > /dev/null &
 booting=$!
 
-cargo build --locked -p tether-server -p tether-cli
+# What's built already stays as it is: the tests beside this one use it, and on a Mac cargo takes it away for a moment.
+[ -n "${BUILT:-}" ] || cargo build --locked -p tether-server -p tether-cli
 cat > "$work/tether.toml" <<TOML
 listen = "127.0.0.1:$port"
 data_dir = "$work/server"

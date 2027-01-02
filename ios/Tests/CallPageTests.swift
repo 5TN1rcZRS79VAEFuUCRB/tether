@@ -614,20 +614,28 @@ final class CallPageTests: XCTestCase {
         defer { window.isHidden = true }
 
         var films: [ObjectIdentifier: [CGRect]] = [:]
-        let ticks = Ticks { for (view, place) in self.videos(window) { films[view, default: []].append(place) } }
+        var (looked, still) = (Date.now, 0.0)
+        let ticks = Ticks {
+            (still, looked) = (max(still, Date.now.timeIntervalSince(looked)), .now)
+            for (view, place) in self.videos(window) { films[view, default: []].append(place) }
+        }
         let link = CADisplayLink(target: ticks, selector: #selector(Ticks.tick))
         link.add(to: .main, forMode: .common)
         defer { link.invalidate() }
 
-        func places(_ seconds: Double) async throws -> [CGRect] {
-            films = [:]
-            try await Task.sleep(for: .seconds(seconds))
-            // A busy Mac shows nothing new for a moment.
-            for _ in 0..<100 where films.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
-            XCTAssertEqual(films.count, 1, "the shared screen has one view")
-            return films.values.first ?? []
-        }
-        func assertGlides(_ places: [CGRect], _ what: String, line: UInt = #line) {
+        /// Where it went. A busy Mac stands still now and then, above all when something's drawn for the first time, and for
+        /// longer than all of this takes: then it's looked at once more.
+        func assertGlides(_ what: String, line: UInt = #line, _ change: () -> Void, back: () -> Void) async throws {
+            for last in [false, false, false, false, true] {
+                (films, looked, still) = ([:], .now, 0)
+                change()
+                try await Task.sleep(for: .seconds(1))
+                if last || still < 0.15 { break }
+                back()
+                try await Task.sleep(for: .seconds(1))
+            }
+            XCTAssertEqual(films.count, 1, "the shared screen has one view", line: line)
+            let places = films.values.first ?? []
             guard let first = places.first, let last = places.last else { return XCTFail("nothing's there", line: line) }
             func far(_ a: CGRect, _ b: CGRect) -> Double { max(abs(a.midX - b.midX), abs(a.midY - b.midY), abs(a.width - b.width)) }
             XCTAssertGreaterThan(far(first, last), 15, "\(what): it's elsewhere now, \(first) \(last)", line: line)
@@ -635,21 +643,20 @@ final class CallPageTests: XCTestCase {
             XCTAssertLessThan(most, far(first, last) * 0.45, "\(what): \(places.map { Int($0.midY) })", line: line)
         }
         let view = { films.keys.first }
-        _ = try await places(0.6)
+        try await Task.sleep(for: .seconds(0.6))
         let first = view()
         XCTAssertNotNil(first)
-        shown.full = true
-        assertGlides(try await places(1), "onto the whole display")
+        try await assertGlides("onto the whole display") { shown.full = true } back: { shown.full = false }
         XCTAssertEqual(view(), first)
-        shown.full = false
-        assertGlides(try await places(1), "over the line again")
-        call.pretend("Share u-", [person("bob")])
-        assertGlides(try await places(1), "among the pictures")
+        try await assertGlides("over the line again") { shown.full = false } back: { shown.full = true }
+        try await assertGlides("among the pictures") {
+            call.pretend("Share u-", [person("bob")])
+        } back: {
+            call.pretend("Share --", [person("bob")])
+        }
         XCTAssertEqual(view(), first)
-        shown.full = true
-        assertGlides(try await places(1), "from there onto the whole display")
-        shown.full = false
-        assertGlides(try await places(0.1) + places(0.9), "and back")
+        try await assertGlides("from there onto the whole display") { shown.full = true } back: { shown.full = false }
+        try await assertGlides("and back") { shown.full = false } back: { shown.full = true }
         XCTAssertEqual(view(), first)
     }
 

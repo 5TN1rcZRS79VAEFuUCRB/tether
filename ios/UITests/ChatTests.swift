@@ -25,6 +25,16 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    /// Presses something that turns the display, until that's what it has done. iOS takes no touches while it turns, on a busy
+    /// Mac for a second or more, and whoever presses in vain presses again.
+    private func press(_ button: XCUIElement, until there: XCUIElement, line: UInt = #line) {
+        for _ in 1...3 {
+            button.tap()
+            if there.waitForExistence(timeout: 5) || !button.exists { break }
+        }
+        wait(there, line: line)
+    }
+
     /// Nothing is in the message box any more. A busy Mac is behind with the keys that were pressed.
     private func waitTillEmpty(_ message: XCUIElement, _ why: String = "", line: UInt = #line) {
         let until = Date.now + 10
@@ -1166,20 +1176,16 @@ final class ChatTests: XCTestCase {
         sleep(5)
         shot("3-full-screen")
         XCTAssert(exit.isHittable, "the way out stays")
-        exit.tap()
-        wait(app.buttons["Full Screen"])
-        app.buttons["Full Screen"].tap()
-        wait(exit)
+        press(exit, until: app.buttons["Full Screen"])
+        press(app.buttons["Full Screen"], until: exit)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
         wait(app.buttons["Full Screen"])
         // Turning the app round and back froze it now and then.
         for _ in 1...4 {
-            app.buttons["Full Screen"].tap()
-            wait(exit)
+            press(app.buttons["Full Screen"], until: exit)
             sleep(1)
-            exit.tap()
-            wait(app.buttons["Full Screen"])
+            press(exit, until: app.buttons["Full Screen"])
         }
         // Deafened, you hear nobody and are muted; undeafened, the microphone is as it was.
         let talking = app.buttons["Mute"].exists
