@@ -201,11 +201,15 @@ final class Flight {
 
     func letGo() { UIView.animate(springDuration: 0.3, bounce: 0) { self.ground.alpha = 1 } }
 
-    /// Back to its place, on from where it is and as fast. Where that doesn't show, it fades.
-    func leave(_ lifted: Lifted?, to origin: Origins.Origin?, speed: CGPoint, then: @escaping () -> Void) {
+    /// Back to its place, on from where it is and as fast. Where that doesn't show, it fades. `landed`: it has to be
+    /// drawn in its place again.
+    func leave(
+        _ lifted: Lifted?, to origin: Origins.Origin?, speed: CGPoint, landed: @escaping () -> Void, then: @escaping () -> Void
+    ) {
         // What's tapped now isn't meant for what's coming.
         air.isUserInteractionEnabled = true
         guard let lifted else {
+            landed()
             UIView.animate(withDuration: 0.2) { self.ground.alpha = 0 } completion: { _ in then() }
             return
         }
@@ -220,14 +224,21 @@ final class Flight {
                 let there = here.insetBy(dx: here.width * 0.04, dy: here.height * 0.04).offsetBy(dx: on.x, dy: on.y)
                 self.put(there, seen: there, corner: 0)
             } completion: { _ in then() }
-            return
+            return landed()
         }
         frame.layer.maskedCorners = origin.corners
         let (all, seen) = (Self.fill(lifted.image.size, air.convert(origin.all, from: nil)), air.convert(origin.seen, from: nil))
         UIView.animate(springDuration: 0.38, bounce: 0, initialSpringVelocity: Self.pace(speed, from: here, to: seen)) {
             self.ground.alpha = 0
             self.put(all, seen: seen, corner: origin.corner)
-        } completion: { _ in then() }
+        }
+        // By then it's there, but for a hair. What lies over it in the chat, like how many there are, comes up as this one goes.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            landed()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                UIView.animate(withDuration: 0.15, delay: 0, options: .curveEaseOut) { self.frame.alpha = 0 } completion: { _ in then() }
+            }
+        }
     }
 }
 

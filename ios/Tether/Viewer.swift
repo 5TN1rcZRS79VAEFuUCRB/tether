@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CoreImage
 import Photos
 import SwiftUI
@@ -85,9 +86,10 @@ struct Viewer: View {
     var body: some View {
         let shows = bars && begun && !pulled && way != .going
         ZStack {
-            FlightGround(flight: flight).ignoresSafeArea()
-            if begun { pages.ignoresSafeArea().modifier(TakenAlong(grip: grip)).opacity(way == .here ? 1 : 0) }
-            FlightAir(flight: flight, onSized: arrive).ignoresSafeArea().allowsHitTesting(way == .going)
+            FlightGround(flight: flight).ignoresSafeArea().zIndex(-2)
+            if begun { pages.ignoresSafeArea().modifier(TakenAlong(grip: grip)).opacity(way == .coming ? 0 : 1).allowsHitTesting(way != .going) }
+            // On the way back it's below what was over a video, for that to fade.
+            FlightAir(flight: flight, onSized: arrive).ignoresSafeArea().allowsHitTesting(way == .going).zIndex(way == .going ? -1 : 1)
         }
         // Only they fade: a picture on its way back must be gone from the pages at once.
         .overlay {
@@ -97,7 +99,7 @@ struct Viewer: View {
                 if shows, let caption = sight.attachment.caption, !sight.attachment.isVideo { words(caption) }
             }
             // On the way here once the chat behind it is dark.
-            .animation(.easeOut(duration: 0.15).delay(way == .coming ? 0.1 : 0), value: shows)
+            .animation(.bars.delay(way == .coming ? 0.1 : 0), value: shows)
         }
         .statusBarHidden(!bars && way != .going)
         .presentationBackground(.clear)
@@ -117,15 +119,19 @@ struct Viewer: View {
                 Group {
                     if sight.attachment.isVideo {
                         VideoPage(
-                            client: client, attachment: sight.attachment, current: current, atOnce: sight.id == start.id, bars: $bars, grip: grip
+                            client: client, attachment: sight.attachment, current: current, atOnce: sight.id == start.id,
+                            arrived: way != .coming, over: !pulled && way == .here, gone: way == .going, bars: $bars, grip: grip
                         )
                     } else {
                         PicturePage(
                             client: client, attachment: sight.attachment, current: current, near: abs(index - here) <= 1,
-                            onTap: { bars.toggle() }, grip: grip
+                            onTap: { withAnimation(.bars) { bars.toggle() } }, grip: grip
                         )
+                        .opacity(way == .going ? 0 : 1)
                     }
                 }
+                // Else each of them is laid out between the bars, and not in the middle of the screen, where it flew to.
+                .ignoresSafeArea()
                 .tag(sight.id)
             }
         }
@@ -216,13 +222,9 @@ struct Viewer: View {
         }
         let lifted = still ? nil : grip.view?.lifted
         withAnimation(lifted == nil ? .easeOut(duration: 0.2) : nil) { way = .going }
-        flight.leave(lifted, to: Origins.shared.find(showing), speed: speed) {
-            Origins.shared.away = nil
-            // It has to be drawn in its place first.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                onDone()
-                then()
-            }
+        flight.leave(lifted, to: Origins.shared.find(showing), speed: speed) { Origins.shared.away = nil } then: {
+            onDone()
+            then()
         }
     }
 
@@ -260,6 +262,22 @@ struct Viewer: View {
             do { try await what() } catch { said = error.text }
             busy = false
         }
+    }
+}
+
+private extension Animation {
+    /// What's over a picture or a video comes or goes.
+    static let bars = Animation.easeOut(duration: 0.15)
+}
+
+/// It's over a picture or a video, or else as if it weren't there.
+private struct Seen: ViewModifier {
+    let seen: Bool
+
+    init(_ seen: Bool) { self.seen = seen }
+
+    func body(content: Content) -> some View {
+        content.opacity(seen ? 1 : 0).animation(.bars, value: seen).allowsHitTesting(seen).leftOut(while: !seen)
     }
 }
 
@@ -500,6 +518,10 @@ private struct VideoPage: View {
     let attachment: Attachment
     let current: Bool
     let atOnce: Bool
+    /// It's there, something may be over it, and it's on its way back into the chat.
+    let arrived: Bool
+    let over: Bool
+    let gone: Bool
     @Binding var bars: Bool
     let grip: Grip
     @State private var player: AVPlayer?
@@ -511,93 +533,122 @@ private struct VideoPage: View {
     @State private var wanted = false
     @State private var failed = false
     @State private var started = false
-    /// Where the slider is while it's dragged.
+    @State private var playing = false
+    @State private var rates: AnyPublisher<Float, Never> = Empty().eraseToAnyPublisher()
+    /// It has a picture of its own.
+    @State private var drawn = false
+    /// It's at its end, and about to be at its start again.
+    @State private var ended = false
+    /// Where the slider is while a finger is on it, and until the video is there.
     @State private var dragging: Double?
+    @State private var held = false
+    @State private var seeking = false
+    @State private var hiding: Task<Void, Never>?
 
     var body: some View {
+        let poster = poster ?? Thumbnails.known(attachment)
+        let covered = !started || !drawn || ended
+        let shows = over && (bars || !started)
         ZStack {
-            let poster = poster ?? Thumbnails.known(attachment)
-            if !started, let poster { Image(uiImage: poster).resizable().scaledToFit() }
-            PlayerView(player: player, poster: poster, current: current, onTap: { bars.toggle() }, grip: grip)
-            TimelineView(.periodic(from: .now, by: 0.25)) { _ in controls }
+            ZStack {
+                PlayerView(
+                    player: player, poster: poster, current: current, onDrawn: { drawn = true }, onTap: { withAnimation(.bars) { bars.toggle() } },
+                    grip: grip
+                )
+                // Its first frame, before it and after it.
+                if let poster {
+                    Image(uiImage: poster).resizable().scaledToFit()
+                        .opacity(covered ? 1 : 0)
+                        .animation(.turns, value: covered)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            // On its way back it's gone from here at once. Only what's over it fades.
+            .opacity(gone ? 0 : 1)
+            // All the time: on a page, what's only put there when it's to be seen doesn't fade in.
+            Group {
+                button.modifier(Seen(shows))
+                TimelineView(.animation(minimumInterval: 1 / 60, paused: !playing || !shows)) { _ in place }
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .modifier(Seen(shows && started))
+            }
+            .foregroundStyle(.ink)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: attachment.fileId) { poster = await Thumbnails.load(client, attachment) }
+        .task(id: attachment.fileId) { self.poster = await Thumbnails.load(client, attachment) }
         .onAppear { if atOnce, current, player == nil { play() } }
         .onChange(of: current) {
             guard !current else { return }
             wanted = false
             player?.pause()
         }
+        // What flies here is its first frame: it goes on from that.
+        .onChange(of: arrived && player != nil) { if arrived, wanted, let player { begin(player) } }
         .onDisappear(perform: close)
+        // It only waits for the finger on the slider: that's no pause.
+        .onReceive(rates) { if !held, !seeking { playing = $0 > 0 } }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
-            guard let item = player?.currentItem, note.object as? AVPlayerItem === item else { return }
-            // Ready to be watched again.
-            player?.pause()
-            player?.seek(to: .zero)
-            bars = true
+            if let player, let item = player.currentItem, note.object as? AVPlayerItem === item { end(player) }
         }
     }
-
-    private var playing: Bool { (player?.rate ?? 0) > 0 }
 
     private var length: Double {
         let known = player?.currentItem?.duration.seconds ?? .nan
         return known.isFinite && known > 0 ? known : Double(attachment.durationMs ?? 0) / 1000
     }
 
-    @ViewBuilder
-    private var controls: some View {
-        let playing = playing
-        if bars || !started {
-            VStack {
-                Spacer()
-                Button {
-                    if playing { player?.pause() } else { play() }
-                } label: {
-                    Image(sign: playing ? .pause : .play)
-                        .across(30)
-                        .foregroundStyle(loading ? .clear : .ink)
-                        .frame(width: 72, height: 72)
-                        .background(.black.opacity(0.55), in: .circle)
-                        .contentShape(.circle)
-                }
-                .buttonStyle(.dims)
-                .accessibilityLabel(playing ? "Pause" : "Play")
-                .overlay { if loading { Fetching(client: client, attachment: attachment).tint(.ink) } }
-                .disabled(loading)
-                if failed {
-                    Text("Couldn't play it")
-                        .font(.look(14.5, .medium, like: .subheadline))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.black.opacity(0.55), in: .rect(cornerRadius: 11))
-                }
-                Spacer()
-                if started { place }
-            }
-            .foregroundStyle(.ink)
+    /// In the middle, like the sign it has in the chat.
+    private var button: some View {
+        Button {
+            if playing { player?.pause() } else { play() }
+        } label: {
+            Image(sign: playing ? .pause : .play)
+                .across(30)
+                .opacity(loading ? 0 : 1)
+                .frame(width: 72, height: 72)
+                .background(.black.opacity(0.55), in: .circle)
+                .contentShape(.circle)
         }
+        .buttonStyle(.dims)
+        .accessibilityLabel(playing ? "Pause" : "Play")
+        .overlay { if loading { Fetching(client: client, attachment: attachment).tint(.ink).transition(.opacity) } }
+        .disabled(loading)
+        .overlay(alignment: .top) {
+            if failed {
+                Text("Couldn't play it")
+                    .font(.look(14.5, .medium, like: .subheadline))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.55), in: .rect(cornerRadius: 11))
+                    .fixedSize()
+                    .padding(.top, 80)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.turns, value: [playing, loading, failed])
     }
 
     /// Where it's at, and a slider to go elsewhere.
     private var place: some View {
         let length = length
-        let at = min(dragging ?? player?.currentTime().seconds ?? 0, max(length, 0))
+        let at = min(dragging ?? (ended ? 0 : player?.currentTime().seconds ?? 0), max(length, 0))
         return HStack(spacing: 12) {
             Text(clock(at))
-            Slider(value: Binding { at } set: { dragging = $0 }, in: 0...max(length, 0.1)) { editing in
-                guard !editing, let to = dragging else { return }
-                player?.seek(to: CMTime(seconds: to, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-                dragging = nil
+            PlaceSlider(at: at, length: max(length, 0.1)) { to in
+                dragging = to
+                follow()
+            } onHold: { now in
+                held = now
+                if now { player?.pause() } else { follow() }
             }
-            .tint(.ink)
-            .accessibilityLabel("Where it's at")
+            .frame(height: 44)
+            .animation(.snappy(duration: 0.25), value: ended)
             Text(clock(length))
         }
         .font(.look(12.5, .medium, like: .caption).monospacedDigit())
         .padding(.horizontal, 20)
-        .padding(.bottom, 44)
+        .padding(.bottom, 37)
     }
 
     private func play() {
@@ -619,8 +670,8 @@ private struct VideoPage: View {
                 }
                 file = copy
                 let made = AVPlayer(url: copy.url)
+                rates = made.publisher(for: \.rate, options: .new).receive(on: DispatchQueue.main).eraseToAnyPublisher()
                 player = made
-                begin(made)
             } catch {
                 failed = true
             }
@@ -628,15 +679,59 @@ private struct VideoPage: View {
         }
     }
 
+    /// The video comes along with the slider, as fast as it can, and plays on from where that's let go.
+    private func follow() {
+        guard !seeking, let player else { return }
+        seeking = true
+        ended = false
+        Task {
+            var there: Double?
+            while let to = dragging, to != there {
+                await player.seek(to: CMTime(seconds: to, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                there = to
+            }
+            seeking = false
+            guard !held else { return }
+            dragging = nil
+            guard playing else { return }
+            if isAtEnd(player) { return end(player) }
+            player.play()
+            hideSoon()
+        }
+    }
+
+    private func isAtEnd(_ player: AVPlayer) -> Bool { length > 0 && player.currentTime().seconds > length - 0.05 }
+
+    /// Ready to be watched again: its first frame lies over its last one little by little, and only then it goes back there.
+    private func end(_ player: AVPlayer) {
+        ended = true
+        playing = false
+        withAnimation(.bars) { bars = true }
+        Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            if ended { await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) }
+        }
+    }
+
     private func begin(_ player: AVPlayer) {
         started = true
+        if ended || isAtEnd(player) {
+            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            ended = false
+        }
         VoicePlayer.stopCurrent()
         VoicePlayer.useSpeaker()
         player.play()
-        // Out of its way.
-        Task {
+        playing = true
+        hideSoon()
+    }
+
+    /// What's over the video gets out of its way.
+    private func hideSoon() {
+        hiding?.cancel()
+        hiding = Task {
             try? await Task.sleep(for: .seconds(2))
-            if playing, dragging == nil, !UIAccessibility.isVoiceOverRunning { bars = false }
+            if !Task.isCancelled, playing, !held, !UIAccessibility.isVoiceOverRunning { withAnimation(.bars) { bars = false } }
         }
     }
 
@@ -645,9 +740,96 @@ private struct VideoPage: View {
         player?.pause()
         if player != nil { VoicePlayer.doneWithSpeaker() }
         player = nil
-        started = false
+        (started, playing, drawn, ended) = (false, false, false, false)
         file?.delete()
         file = nil
+    }
+}
+
+/// How far a video is, with a knob to go elsewhere.
+private struct PlaceSlider: View, Animatable {
+    var at: Double
+    let length: Double
+    let onMove: (Double) -> Void
+    let onHold: (Bool) -> Void
+
+    var animatableData: Double {
+        get { at }
+        set { at = newValue }
+    }
+
+    var body: some View { HeldSlider(at: at, length: length, onMove: onMove, onHold: onHold) }
+}
+
+/// SwiftUI's own slider forgets now and then to say that it was let go, and would stay there for good.
+private struct HeldSlider: UIViewRepresentable {
+    let at: Double
+    let length: Double
+    let onMove: (Double) -> Void
+    let onHold: (Bool) -> Void
+
+    func makeUIView(context: Context) -> Held {
+        let slider = Held()
+        slider.minimumTrackTintColor = UIColor(Color.ink)
+        slider.accessibilityLabel = "Where it's at"
+        slider.addTarget(slider, action: #selector(Held.moved), for: .valueChanged)
+        return slider
+    }
+
+    func updateUIView(_ slider: Held, context: Context) {
+        slider.onMove = onMove
+        slider.onHold = onHold
+        slider.maximumValue = Float(length)
+        slider.there = Float(at)
+    }
+
+    final class Held: UISlider {
+        var onMove: (Double) -> Void = { _ in }
+        var onHold: (Bool) -> Void = { _ in }
+
+        /// Where a finger took hold of it beside its knob, and where that was then.
+        private var beside: (finger: CGFloat, value: Float)?
+        private(set) var held = false { didSet { if held != oldValue { onHold(held) } } }
+
+        /// Where it belongs while no finger is on it.
+        var there: Float = 0 { didSet { if !held { value = there } } }
+
+        /// Once it's been let go, it goes back to where the finger was after a moment, whatever it was told since.
+        @objc func moved() { if held { onMove(Double(value)) } else { value = there } }
+
+        override func accessibilityIncrement() { onMove(Double(min(value + maximumValue / 10, maximumValue))) }
+
+        override func accessibilityDecrement() { onMove(Double(max(value - maximumValue / 10, 0))) }
+
+        /// Anywhere on it a finger takes the knob along.
+        override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            beside = super.beginTracking(touch, with: event) ? nil : (touch.location(in: self).x, value)
+            held = true
+            return true
+        }
+
+        override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            guard let beside else { return super.continueTracking(touch, with: event) }
+            let knob = thumbRect(forBounds: bounds, trackRect: trackRect(forBounds: bounds), value: value)
+            let far = (touch.location(in: self).x - beside.finger) / max(bounds.width - knob.width, 1)
+            value = beside.value + Float(far) * maximumValue
+            moved()
+            return true
+        }
+
+        /// No other page comes, and nothing closes, while a finger is on it.
+        override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool { !(recognizer is UIPanGestureRecognizer) }
+
+        // A slider isn't told about the end when it began beside its knob.
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            super.touchesEnded(touches, with: event)
+            held = false
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            super.touchesCancelled(touches, with: event)
+            held = false
+        }
     }
 }
 
@@ -657,6 +839,8 @@ private struct PlayerView: UIViewRepresentable {
     /// Its first frame.
     let poster: UIImage?
     let current: Bool
+    /// It shows its first own picture.
+    let onDrawn: () -> Void
     let onTap: () -> Void
     let grip: Grip
 
@@ -665,10 +849,12 @@ private struct PlayerView: UIViewRepresentable {
         var onTap: () -> Void = {}
         var poster: UIImage?
         let pullDown = PullDown()
+        var onDrawn: () -> Void = {}
+        private var drawing: NSKeyValueObservation?
         private var output: AVPlayerItemVideoOutput?
         /// Which way is up in its frames.
         private var up = UIImage.Orientation.up
-        private static let drawing = CIContext()
+        private static let painter = CIContext()
 
         func start() {
             addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
@@ -678,11 +864,14 @@ private struct PlayerView: UIViewRepresentable {
         func show(_ player: AVPlayer?) {
             guard let layer = layer as? AVPlayerLayer, layer.player !== player else { return }
             layer.player = player
+            drawing = layer.observe(\.isReadyForDisplay, options: .new) { [weak self] _, now in
+                if now.newValue == true { DispatchQueue.main.async { MainActor.assumeIsolated { self?.onDrawn() } } }
+            }
             guard let item = player?.currentItem else { return output = nil }
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
             item.add(output)
             self.output = output
-            _ = Self.drawing
+            _ = Self.painter
             Task {
                 guard let track = try? await item.asset.loadTracks(withMediaType: .video).first,
                       let turned = try? await track.load(.preferredTransform)
@@ -707,7 +896,7 @@ private struct PlayerView: UIViewRepresentable {
             // No larger than the screen needs it for the moment it flies.
             let scale = min(1600 / max(frame.extent.width, frame.extent.height, 1), 1)
             frame = frame.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            return Self.drawing.createCGImage(frame, from: frame.extent).map { UIImage(cgImage: $0, scale: 1, orientation: up) }
+            return Self.painter.createCGImage(frame, from: frame.extent).map { UIImage(cgImage: $0, scale: 1, orientation: up) }
         }
 
         @objc private func tapped() { onTap() }
@@ -722,7 +911,7 @@ private struct PlayerView: UIViewRepresentable {
     func updateUIView(_ view: Surface, context: Context) {
         view.show(player)
         view.poster = poster
-        view.onTap = onTap
+        (view.onDrawn, view.onTap) = (onDrawn, onTap)
         view.pullDown.grip = grip
         if current { grip.view = view }
     }

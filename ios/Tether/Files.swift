@@ -370,6 +370,7 @@ struct AlbumView: View {
                 .clipShape(.rect(cornerRadius: 13))
                 // With the one that's shown large, its dots are gone too.
                 .opacity(large == nil ? 1 : 0)
+                .animation(large == nil ? .easeOut(duration: 0.1) : nil, value: large == nil)
                 .overlay(alignment: .topTrailing) {
                     if pictures.count > 1 {
                         Text("\(page + 1)/\(pictures.count)")

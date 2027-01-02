@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -54,14 +55,15 @@ final class Hops {
         let frame = UIView()
         /// where these move, too.
         var parts: [UIView] { [] }
-        /// This lies over its place in the end.
+        /// This lies over its place in the end, or that far into it.
         var whole: UIView? { frame }
+        var inset: CGPoint { .zero }
 
         /// It shows where its place does just now, to the pixel. Both may still be on their way with the chat.
         final var isThere: Bool {
             guard let now = whole?.layer.presentation(), let there = place?.layer.presentation() else { return true }
             let away = now.convert(there.bounds.origin, from: there)
-            return max(abs(away.x), abs(away.y)) < 0.3
+            return max(abs(away.x + inset.x), abs(away.y + inset.y)) < 0.3
         }
 
         /// It's where it comes from. What has no place in the chat is only to fade there.
@@ -179,8 +181,12 @@ final class Hops {
         /// Each with the sign a video has in the chat, and the one it had where it was picked.
         private var views: [(image: UIImageView, signs: [UIView])] = []
         private var lands = false
+        /// The page in the chat that the first one is on, and how far into it that one lies.
+        private var page = CGRect.zero
+        private var into = CGPoint.zero
         override var parts: [UIView] { views.flatMap { [$0.image] + $0.signs } }
         override var whole: UIView? { views.first?.image }
+        override var inset: CGPoint { into }
 
         init(_ all: [Picture]) { self.all = all }
 
@@ -211,9 +217,15 @@ final class Hops {
 
         override func go(to there: CGRect) {
             open(there.minX, there.maxX, around: there.minY)
+            page = CGRect(x: 0, y: Self.far, width: there.width, height: there.height)
             for (one, view) in zip(all, views) {
-                view.image.frame = CGRect(x: CGFloat(one.number) * there.width, y: Self.far, width: there.width, height: there.height)
+                let its = page.offsetBy(dx: CGFloat(one.number) * there.width, dy: 0)
+                let whole = AVMakeRect(aspectRatio: one.image.size, insideRect: its)
+                // Among others, pictures are cut to fill their page, but a video isn't. By itself it has the page's shape anyway.
+                let fits = one.video && max(its.width - whole.width, its.height - whole.height) > 2
+                view.image.frame = fits ? whole : its
                 view.image.layer.cornerRadius = 13
+                if one.number == 0 { into = fits ? CGPoint(x: whole.minX - its.minX, y: whole.minY - its.minY) : .zero }
             }
             centre()
         }
@@ -235,6 +247,12 @@ final class Hops {
         override func land() {
             guard !lands else { return }
             lands = true
+            if into != .zero {
+                // Some of that is beside the first one.
+                let ground = UIView(frame: page)
+                ground.backgroundColor = UIColor(Color.ground)
+                frame.insertSubview(ground, at: 0)
+            }
             DispatchQueue.main.async {
                 UIView.animate(withDuration: 0.15, delay: 0, options: .allowUserInteraction) { self.fade() } completion: { _ in
                     self.remove()

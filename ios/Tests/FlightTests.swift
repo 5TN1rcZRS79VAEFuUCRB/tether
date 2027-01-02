@@ -110,9 +110,16 @@ final class FlightTests: XCTestCase {
         flight.pulled(4000)
         XCTAssertEqual(flight.ground.alpha, 0.3, accuracy: 0.01)
 
-        let back = expectation(description: "back")
-        flight.leave(Lifted(image: image, frame: large.offsetBy(dx: 0, dy: 200)), to: origin, speed: CGPoint(x: 0, y: 500)) { back.fulfill() }
-        await fulfillment(of: [back], timeout: 3)
+        let (landed, back) = (expectation(description: "landed"), expectation(description: "back"))
+        flight.leave(Lifted(image: image, frame: large.offsetBy(dx: 0, dy: 200)), to: origin, speed: CGPoint(x: 0, y: 500)) {
+            // The one in the chat is drawn again under it, before it goes.
+            XCTAssertEqual(flying.alpha, 1)
+            landed.fulfill()
+        } then: {
+            XCTAssertEqual(flying.alpha, 0)
+            back.fulfill()
+        }
+        await fulfillment(of: [landed, back], timeout: 3, enforceOrder: true)
         XCTAssertEqual(flying.frame, origin.seen)
         XCTAssertEqual(flying.layer.cornerRadius, 13)
         XCTAssertEqual(flight.ground.alpha, 0)
@@ -130,9 +137,9 @@ final class FlightTests: XCTestCase {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in }
         for lifted in [nil, Lifted(image: image, frame: CGRect(x: 0, y: 100, width: 300, height: 300))] {
             flight.ground.alpha = 1
-            let gone = expectation(description: "gone")
-            flight.leave(lifted, to: nil, speed: .zero) { gone.fulfill() }
-            await fulfillment(of: [gone], timeout: 3)
+            let (landed, gone) = (expectation(description: "landed"), expectation(description: "gone"))
+            flight.leave(lifted, to: nil, speed: .zero) { landed.fulfill() } then: { gone.fulfill() }
+            await fulfillment(of: [landed, gone], timeout: 3, enforceOrder: true)
             XCTAssertEqual(flight.ground.alpha, 0)
         }
     }
