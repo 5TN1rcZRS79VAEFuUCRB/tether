@@ -1,7 +1,9 @@
 import AVFoundation
 import CryptoKit
+import Network
 import SwiftUI
 import XCTest
+import os
 
 @testable import LiveKit
 @testable import Tether
@@ -137,50 +139,85 @@ final class CallTests: XCTestCase {
     }
 
     func testTheCallGoesOnInAnotherNetwork() async throws {
-        let video = try await callFrom(friendsKey: Self.key)
+        let line = try await Line(to: server)
+        let video = try await callFrom(friendsKey: Self.key, over: line)
         show(video, across: 300)
         try await waitFor("pictures", video) { $0.framesDecoded ?? 0 > 0 }
         for time in 1...3 {
-            let hurries = try await connectsAnew("time \(time)", video) { self.incoming.connectAgain() }
-            XCTAssertTrue(hurries, "time \(time): it waits for a path that's gone")
+            // The second one is a slow one, and the third even more so.
+            line.late = Double(time - 1) * 0.4
+            let hurried = WebRTC.hurried
+            try await connectsAnew("time \(time)", video) { self.incoming.connectAgain() }
+            // Else it waits for a path that's gone.
+            try await waitFor("time \(time): hurrying") { WebRTC.hurried > hurried }
         }
         // LiveKit does that by itself as well, when a path only seems to be
         // gone. Hurrying then could go on for ever.
-        let hurries = try await connectsAnew("by itself", video) {
-            try await self.room.debug_simulate(scenario: .quickReconnect)
-        }
-        XCTAssertFalse(hurries)
+        line.late = 0
+        let hurried = WebRTC.hurried
+        try await connectsAnew("by itself", video) { try await self.room.debug_simulate(scenario: .quickReconnect) }
+        XCTAssertEqual(WebRTC.hurried, hurried)
         XCTAssertFalse(reconnected.contains(.full), "nobody had to be connected from the start")
         XCTAssertEqual(said.flatMap(\.stopped), [], "nothing had to be asked for anew")
     }
 
-    /// The call and its pictures go on after that. Says whether the path from
-    /// before was given up sooner.
-    private func connectsAnew(
-        _ what: String, _ video: RemoteVideoTrack, _ connect: @MainActor () async throws -> Void
-    ) async throws -> Bool {
+    /// The network changes, and its path is gone before the server's answer is there.
+    func testAnAnswerThatGotLostIsntWaitedFor() async throws {
+        let line = try await Line(to: server)
+        let video = try await callFrom(friendsKey: Self.key, over: line)
+        show(video, across: 300)
+        try await waitFor("pictures", video) { $0.framesDecoded ?? 0 > 0 }
+        line.late = 1
+        let hurried = WebRTC.hurried
+        try await connects("the first time") { self.incoming.connectAgain() }
+        XCTAssertEqual(WebRTC.hurried, hurried, "there's nowhere else to go yet")
+        try await connects("the second time", within: 5) {
+            WebRTC.tell(WebRTC.disconnected, about: try XCTUnwrap(WebRTC.latest))
+        }
+        XCTAssertEqual(WebRTC.hurried, hurried, "there's still nowhere else to go")
+        try await waitFor("the answer") { WebRTC.hurried > hurried }
+        try await goesOn("after both", video)
+        XCTAssertFalse(reconnected.contains(.full), "nobody had to be connected from the start")
+    }
+
+    /// The call and its pictures go on after that.
+    private func connectsAnew(_ what: String, _ video: RemoteVideoTrack, _ connect: @MainActor () async throws -> Void) async throws {
+        try await connects(what, connect)
+        try await goesOn(what, video)
+    }
+
+    private func connects(_ what: String, within: Int = 30, _ connect: @MainActor () async throws -> Void) async throws {
         // On a busy Mac LiveKit may still be at it by itself.
         try await waitFor("\(what): an end") { self.reconnecting == self.reconnected.count }
-        let (times, hurried) = (reconnected.count, WebRTC.hurried)
+        let times = reconnected.count
         try await connect()
-        try await waitFor("\(what): the call") { self.reconnected.count > times }
+        try await waitFor("\(what): the call", within: within) { self.reconnected.count > times }
+    }
+
+    private func goesOn(_ what: String, _ video: RemoteVideoTrack) async throws {
         let before = pictures(video)
         try await waitFor("\(what): pictures", video) { UInt64($0.framesDecoded ?? 0) > before + 10 }
-        return WebRTC.hurried > hurried
     }
 
     func testACallOnlyHurriesOnceForEachNetwork() {
         var hurry = Hurry()
-        XCTAssertNil(hurry.starts(at: 1), "it's where it was")
+        func connects(at now: Double) -> Int? {
+            hurry.starts()
+            return hurry.answered(at: now)
+        }
+        XCTAssertNil(connects(at: 1), "it's where it was")
         hurry.moved(at: 5)
         hurry.moved(at: 6)
-        XCTAssertEqual(hurry.starts(at: 15), 2, "out of the house")
-        XCTAssertNil(hurry.starts(at: 15), "the path only seemed to be gone")
+        XCTAssertNil(hurry.answered(at: 7), "that wasn't about connecting")
+        // This one's answer gets lost.
+        hurry.starts()
+        XCTAssertEqual(connects(at: 15), 3, "out of the house")
+        XCTAssertNil(connects(at: 15), "the path only seemed to be gone")
         hurry.moved(at: 20)
-        XCTAssertNil(hurry.starts(at: 30), "that's long ago")
-        XCTAssertEqual(hurry.turn, 4)
+        XCTAssertNil(connects(at: 30), "that's long ago")
+        XCTAssertEqual(hurry.turn, 5)
         hurry.moved(at: 31)
-        XCTAssertEqual(hurry.starts(at: 31), 5, "home again")
+        XCTAssertEqual(connects(at: 31), 6, "home again")
     }
 
     func testTheServerAnswers() async throws {
@@ -217,7 +254,7 @@ final class CallTests: XCTestCase {
     }
 
     /// The friend's camera, as it comes to us.
-    private func callFrom(friendsKey: Data) async throws -> RemoteVideoTrack {
+    private func callFrom(friendsKey: Data, over line: Line? = nil) async throws -> RemoteVideoTrack {
         friend = Room(roomOptions: Calls.options(Calls.keys(friendsKey, slot: 3)))
         try await friend.connect(url: server, token: token("friend"))
         let camera = await RTC.run {
@@ -232,7 +269,7 @@ final class CallTests: XCTestCase {
 
         room = Room(delegate: self, roomOptions: Calls.options(Calls.keys(Self.key, slot: 3)))
         incoming = Incoming(room)
-        try await room.connect(url: server, token: token("me"))
+        try await room.connect(url: line?.url ?? server, token: token("me"))
         looking = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
@@ -335,6 +372,57 @@ final class CallTests: XCTestCase {
                 throw CancellationError()
             }
             try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+}
+
+/// Stands between us and the server. What the server says may take longer to come.
+private final class Line: @unchecked Sendable {
+    private let listener: NWListener
+    private let server: NWEndpoint
+    private let queue = DispatchQueue(label: "line")
+    private let seconds = OSAllocatedUnfairLock(initialState: 0.0)
+    /// How many seconds longer, for whoever connects from now on.
+    var late: Double {
+        get { seconds.withLock { $0 } }
+        set { seconds.withLock { $0 = newValue } }
+    }
+
+    var url: String { "ws://127.0.0.1:\(listener.port?.rawValue ?? 0)" }
+
+    init(to server: String) async throws {
+        let address = try XCTUnwrap(URLComponents(string: server))
+        let port = try XCTUnwrap(address.port.flatMap { NWEndpoint.Port(rawValue: UInt16($0)) })
+        self.server = .hostPort(host: NWEndpoint.Host(address.host ?? ""), port: port)
+        listener = try NWListener(using: .tcp)
+        listener.newConnectionHandler = { [weak self] in self?.take($0) }
+        await withCheckedContinuation { ready in
+            listener.stateUpdateHandler = { [listener] state in
+                guard case .ready = state else { return }
+                listener.stateUpdateHandler = nil
+                ready.resume()
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    deinit { listener.cancel() }
+
+    private func take(_ phone: NWConnection) {
+        let server = NWConnection(to: server, using: .tcp)
+        for end in [phone, server] { end.start(queue: queue) }
+        Self.pass(from: phone, to: server, late: 0, on: queue)
+        Self.pass(from: server, to: phone, late: late, on: queue)
+    }
+
+    private static func pass(from: NWConnection, to: NWConnection, late: Double, on queue: DispatchQueue) {
+        from.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, ends, error in
+            let over = ends || error != nil
+            queue.asyncAfter(deadline: .now() + late) {
+                if let data { to.send(content: data, completion: .idempotent) }
+                if over { to.cancel() }
+            }
+            if !over { pass(from: from, to: to, late: late, on: queue) }
         }
     }
 }
