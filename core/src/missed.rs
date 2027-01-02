@@ -102,6 +102,15 @@ pub(crate) fn out(connection: &Connection, group_id: &str, user_id: &str) -> Res
     Ok(())
 }
 
+/// Whether someone is out of a group, or was until now, only because their
+/// devices are gone from their account: they may be restoring that. They never
+/// left, so nobody has to read that they did, or are back.
+pub(crate) fn only_gone(connection: &Connection, group_id: &str, user_id: &str) -> Result<bool> {
+    Ok(connection
+        .prepare_cached("SELECT 1 FROM gone WHERE group_id = ?1 AND user_id = ?2")?
+        .exists(params![group_id, user_id])?)
+}
+
 /// From when on this device may have missed something in a conversation it's
 /// being let into: if the account was restored on it lately.
 pub(crate) fn since(connection: &Connection, group_id: &str, now: i64) -> Result<Option<i64>> {

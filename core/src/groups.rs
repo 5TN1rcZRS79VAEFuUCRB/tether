@@ -921,12 +921,17 @@ impl Client {
         crate::behind::took_out(connection, group, taken)?;
         let me = &self.account().user_id;
         // Not for the people added to a brand-new conversation.
-        if before.iter().any(|(user, _)| user != me) {
-            for (changed, joined) in came.iter().map(|user| (user, true)).chain(went.iter().map(|user| (user, false))) {
-                let name = crate::sync::username_or(connection, changed, "Someone");
-                let text = if joined { format!("{name} joined.") } else { format!("{name} left.") };
-                crate::sync::add_notice(connection, conversation_id, text, None, events)?;
+        let new = before.iter().all(|(user, _)| user == me);
+        let mut news = Vec::new();
+        for user in came {
+            if !crate::missed::only_gone(connection, conversation_id, &user)? && !new {
+                news.push((user, "joined"));
             }
+        }
+        news.extend(went.into_iter().map(|user| (user, "left")));
+        for (user, what) in news {
+            let name = crate::sync::username_or(connection, &user, "Someone");
+            crate::sync::add_notice(connection, conversation_id, format!("{name} {what}."), None, events)?;
         }
         Ok(())
     }

@@ -270,7 +270,8 @@ pub(crate) fn hide_if_empty(provider: &Provider, connection: &Connection, id: &s
 }
 
 /// Who came and who went with a change to a group, as far as it's news: not
-/// those whose device is only taken out to be put back.
+/// those whose device is only taken out to be put back. Nor those whose devices
+/// are gone from their account: whether they left is looked up first.
 pub(crate) fn came_and_went(
     connection: &Connection,
     group: &MlsGroup,
@@ -319,6 +320,12 @@ pub(crate) fn came_and_went(
         }
         if late || (there(after) && !there(before)) {
             todo::done(connection, &todo)?;
+        }
+    }
+    for user in went.clone() {
+        if crate::missed::only_gone(connection, group_id, &user)? {
+            todo::add(connection, Task::Left, group_id, &user, &at.to_string())?;
+            went.remove(&user);
         }
     }
     Ok((came, went))

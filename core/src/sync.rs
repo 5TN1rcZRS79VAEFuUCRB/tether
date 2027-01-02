@@ -744,7 +744,9 @@ impl Client {
                     if sender.0 == self.account().user_id && !back {
                         now_contact(connection, user)?;
                     }
-                    todo::add(connection, Task::Joined, &item.group_id, user, &time)?;
+                    if !crate::missed::only_gone(connection, &item.group_id, user)? {
+                        todo::add(connection, Task::Joined, &item.group_id, user, &time)?;
+                    }
                     todo::for_group(connection, Task::Profile, &item.group_id)?;
                 }
                 for user in &went {
@@ -1402,6 +1404,12 @@ impl Client {
 
     /// Write "bob joined." (or left) in a conversation, once.
     async fn say_who_came_or_went(&self, todo: &Todo) -> Result<()> {
+        // If their account is there, and only their devices were gone, it was
+        // restored on the one it has now. That's let in here in a moment.
+        let gone = todo.task == Task::Left && crate::missed::only_gone(&self.db(), &todo.group_id, &todo.about)?;
+        if gone && !self.devices_of(&todo.about).await?.is_empty() {
+            return Ok(());
+        }
         let known = crate::client::person(&self.db(), &todo.about)?.is_some();
         if !known && let Err(error) = self.refresh_user(&todo.about).await {
             if error.is_temporary() {
@@ -1427,15 +1435,19 @@ impl Client {
         Ok(())
     }
 
+    /// The devices someone's account has now; none if it was deleted.
+    async fn devices_of(&self, user_id: &str) -> Result<Vec<String>> {
+        match self.api().get::<proto::UserInfo>(&format!("/v1/users/{user_id}")).await {
+            Ok(info) => Ok(info.devices.into_iter().map(|device| device.device_id).collect()),
+            Err(Error::Server { status: 404, .. }) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Remove a device the server says was deleted, after checking that its
     /// owner's account really no longer lists it.
     async fn remove_gone_device(&self, conversation_id: &str, user_id: &str, device_id: &str) -> Result<()> {
-        let still_listed = match self.api().get::<proto::UserInfo>(&format!("/v1/users/{user_id}")).await {
-            Ok(info) => info.devices.iter().any(|device| device.device_id == device_id),
-            Err(Error::Server { status: 404, .. }) => false,
-            Err(error) => return Err(error),
-        };
-        if still_listed {
+        if self.devices_of(user_id).await?.iter().any(|device| device == device_id) {
             tracing::warn!(device = %device_id, "the server said a device was removed, but it's still listed");
             return Ok(());
         }

@@ -1,6 +1,6 @@
 mod common;
 
-use common::{server, sync_all, texts};
+use common::{BadConnection, Lost, notices, server, sync_all, texts};
 use tether_core::{Client, ConversationState, Error, MessageBody};
 
 /// Every device lost: the recovery key restores the account on a new one,
@@ -101,6 +101,81 @@ async fn letting_someone_back_in_isnt_accepting_them() {
     for client in [&phone, &laptop] {
         assert_eq!(texts(client, &group), ["carol: back"]);
         assert!(!known(client), "Alice never accepted Carol");
+    }
+}
+
+/// Whoever restores their account hasn't left anything, so nobody reads that
+/// they did, also if it takes a while until their new device is let in. Only
+/// when they leave, are taken out or delete their account.
+#[tokio::test(flavor = "multi_thread")]
+async fn being_back_on_a_new_phone_is_no_news() {
+    let server = server("").await;
+    let (line, other) = (BadConnection::to(&server).await, BadConnection::to(&server).await);
+    let alice = server.register("alice", "phone").await;
+    let bob = server.register_over(&line, "bob", "phone").await;
+    let desk = server.link(&bob, "desk").await;
+    let carol = server.register_over(&other, "carol", "phone").await;
+    let dm = alice.start_dm("bob").await.unwrap();
+    alice.send_text(&dm, "hi").await.unwrap();
+    let group = alice.create_group("Trio", &["bob".into(), "carol".into()]).await.unwrap();
+    sync_all(&[&alice, &bob, &desk, &carol]).await;
+    for chat in [&dm, &group] {
+        bob.accept_request(chat).unwrap();
+    }
+    carol.accept_request(&group).unwrap();
+    sync_all(&[&alice, &bob, &desk, &carol]).await;
+
+    let key = alice.set_up_recovery().await.unwrap();
+    let again = Client::recover(server.client_config("alice-new"), "alice", &key, "new", "cli").await.unwrap();
+    // Bob's phone takes the old one out, but can't let the new one in yet, nor
+    // can Carol's.
+    for line in [&line, &line, &other] {
+        line.lose_next("/claim", Lost::Request);
+    }
+    let _ = bob.sync().await;
+    let _ = carol.sync().await;
+    assert!(line.all_lost() && other.all_lost());
+    for client in [&bob, &carol] {
+        assert!(client.conversation(&group).unwrap().members.iter().all(|person| person.username != "alice"));
+    }
+    let none: [&str; 0] = [];
+    let news = |client: &Client, chat: &str| {
+        let mut all = notices(client, chat);
+        all.retain(|text| text.ends_with("left.") || text.ends_with("joined."));
+        all
+    };
+    for (client, chat) in [(&bob, &dm), (&bob, &group), (&carol, &group)] {
+        assert_eq!(news(client, chat), none);
+    }
+    for _ in 0..3 {
+        sync_all(&[&desk, &bob, &carol, &again]).await;
+    }
+    again.send_text(&group, "new phone").await.unwrap();
+    again.send_text(&dm, "it's me").await.unwrap();
+    sync_all(&[&desk, &bob, &carol]).await;
+    for client in [&bob, &desk] {
+        assert_eq!(texts(client, &dm), ["alice: hi", "alice: it's me"]);
+        assert_eq!(news(client, &dm), none);
+    }
+    for client in [&bob, &desk, &carol] {
+        assert_eq!(texts(client, &group), ["alice: new phone"]);
+        assert_eq!(news(client, &group), none);
+    }
+
+    again.leave(&group).await.unwrap();
+    sync_all(&[&bob, &desk, &carol]).await;
+    bob.add_members(&group, &["alice".into()]).await.unwrap();
+    bob.remove_member(&group, &again.account().user_id).await.unwrap();
+    let told = ["alice left.", "alice joined.", "alice left."];
+    assert_eq!(news(&bob, &group), told);
+    sync_all(&[&again, &desk, &carol]).await;
+    again.delete_account("alice").await.unwrap();
+    sync_all(&[&bob, &desk, &carol]).await;
+    for client in [&bob, &desk, &carol] {
+        assert_eq!(news(client, &group), told);
+    }
+    for client in [&bob, &desk] {
+        assert_eq!(news(client, &dm), ["alice left."]);
     }
 }
 

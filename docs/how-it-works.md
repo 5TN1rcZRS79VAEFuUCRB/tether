@@ -25,7 +25,8 @@
   wrote while you had no device wasn't encrypted for the new one. So it asks for
   that in each chat, and their devices say again what their owner wrote,
   encrypted for the new device alone. They only do that for someone whose
-  device is gone, and only from when it was in that chat.
+  device is gone, and only from when it was in that chat. Nobody reads there
+  that you left, since you didn't.
 - **Group changes** are signed but not encrypted, so the server can check them
   and keep one order: the first change for each epoch wins, and the other
   device catches up and tries again. A device that missed a change can't read
