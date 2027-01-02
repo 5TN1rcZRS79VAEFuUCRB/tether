@@ -23,6 +23,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -37,6 +38,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogWindowProvider
+import kotlin.math.abs
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** There's a call over everything: nothing opens over that. */
@@ -76,6 +81,9 @@ internal fun OverKeyboard(over: Boolean = true) {
     }
 }
 
+/** The sheet all this is on has come to rest: now there's time to make what takes long. */
+internal val LocalArrived = compositionLocalOf { true }
+
 /**
  * Something from the bottom of the screen, in reach of a thumb. What's chosen
  * on it happens once it has slid away: `close(then)`.
@@ -98,6 +106,11 @@ fun Sheet(
     val seen by animateFloatAsState(if (goes && types) 0f else 1f, tween(200), label = "seen")
     // Of the sheet's own window.
     var keyboard by remember { mutableStateOf<Keyboard?>(null) }
+    var arrived by remember { mutableStateOf(false) }
+    LaunchedEffect(state) {
+        state.comesTo(SheetValue.Expanded)
+        arrived = true
+    }
     ModalBottomSheet(
         onDone,
         Modifier.graphicsLayer {
@@ -114,20 +127,44 @@ fun Sheet(
         LaunchedEffect(goes) { if (goes && types) puts?.hide() }
         val room = rememberKeyboard()
         SideEffect { keyboard = room }
-        CompositionLocalProvider(LocalGround provides Ground.Window) {
+        CompositionLocalProvider(LocalGround provides Ground.Window, LocalArrived provides arrived) {
             Column(
                 Modifier.fillMaxWidth().then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                     .navigationBarsPadding().padding(start = 14.dp, end = 14.dp, bottom = 16.dp),
                 Arrangement.spacedBy(14.dp),
             ) {
                 content { then ->
-                    scope.launch { state.hide() }.invokeOnCompletion {
+                    scope.launch {
+                        val goes = launch { state.hide() }
+                        val seen = launch {
+                            state.comesTo(SheetValue.Hidden)
+                            goes.cancel()
+                        }
+                        goes.join()
+                        seen.cancel()
+                    }.invokeOnCompletion {
                         onDone()
                         then()
                     }
                 }
             }
         }
+    }
+}
+
+/** Until it's [there], or goes on by less than anybody sees, which it does for a while. */
+@OptIn(ExperimentalMaterial3Api::class)
+private suspend fun SheetState.comesTo(there: SheetValue) {
+    // While it moves, its current value is the one it had before.
+    snapshotFlow { targetValue == there && (isAnimationRunning || currentValue == there) }.first { it }
+    var last = withFrameNanos { requireOffset() }
+    var moved = false
+    while (isAnimationRunning && targetValue == there) {
+        val now = withFrameNanos { requireOffset() }
+        val step = abs(now - last)
+        if (moved && step < 1f) return
+        moved = moved || step > 1f
+        last = now
     }
 }
 

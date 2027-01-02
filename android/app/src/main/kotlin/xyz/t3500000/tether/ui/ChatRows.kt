@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -52,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +69,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -106,6 +109,7 @@ import xyz.t3500000.tether.look.Hops
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
 import xyz.t3500000.tether.look.Icon
+import xyz.t3500000.tether.look.LocalArrived
 import xyz.t3500000.tether.look.LocalGround
 import xyz.t3500000.tether.look.LocalMine
 import xyz.t3500000.tether.look.LocalSpeaker
@@ -848,19 +852,28 @@ private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "
 @Composable
 private fun EmojiPicker(onDismiss: () -> Unit, onPick: (Emoji) -> Unit) = Sheet(onDismiss, scrolls = false) { close ->
     OwnEmojis(aside = 14.dp) { close { onPick(it) } }
-    AndroidView(
-        factory = { context ->
-            // Its headings are a fixed height, and large text was cut in half.
-            val sized = context.createConfigurationContext(
-                Configuration(context.resources.configuration).apply { fontScale = minOf(fontScale, 1f) },
-            )
-            val picker = EmojiPickerView(ContextThemeWrapper(sized, android.R.style.Theme_DeviceDefault))
-            picker.setOnEmojiPickedListener { close { onPick(Emoji(it.emoji)) } }
-            KeepsSwipes(context).apply { addView(picker) }
-        },
-        // With a phone on its side there's less room.
-        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).height(440.dp),
-    )
+    val context = LocalContext.current
+    val settings = LocalConfiguration.current
+    val choose by rememberUpdatedState { emoji: Emoji -> close { onPick(emoji) } }
+    // It reads what there is while the sheet comes up. To draw all that takes several pictures, for which the sheet would stand still.
+    val picker = remember(context) {
+        // Its headings are a fixed height, and large text was cut in half.
+        val sized = context.createConfigurationContext(Configuration(settings).apply { fontScale = minOf(fontScale, 1f) })
+        EmojiPickerView(ContextThemeWrapper(sized, android.R.style.Theme_DeviceDefault)).apply { setOnEmojiPickedListener { choose(Emoji(it.emoji)) } }
+    }
+    val arrived = LocalArrived.current
+    var made by remember { mutableStateOf(false) }
+    val seen = animateFloatAsState(if (made) 1f else 0f, turns(), label = "emojis")
+    // With a phone on its side there's less room. What can't be seen at all isn't drawn before.
+    Box(Modifier.fillMaxWidth().weight(1f, fill = false).height(440.dp).graphicsLayer { alpha = maxOf(seen.value, 0.004f) }) {
+        if (arrived) {
+            AndroidView({ KeepsSwipes(it).apply { addView(picker) } }, Modifier.fillMaxSize())
+            LaunchedEffect(Unit) {
+                drawn()
+                made = true
+            }
+        }
+    }
 }
 
 /** What's in it scrolls, rather than the sheet it's on moving. (The sheet's handle still does.) */
