@@ -40,6 +40,9 @@ import kotlinx.coroutines.withContext
 import xyz.t3500000.tether.core.Release
 import xyz.t3500000.tether.core.TetherException
 
+/** Said behind the version: nothing. */
+const val VERSION_FROM = ""
+
 /**
  * Finding, getting and installing a newer Tether. A banner offers it, and from
  * Android 12 on it also comes by itself ([QuietUpdate]).

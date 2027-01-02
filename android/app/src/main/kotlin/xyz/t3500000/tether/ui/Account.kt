@@ -72,6 +72,7 @@ import xyz.t3500000.tether.Files
 import xyz.t3500000.tether.Notifications
 import xyz.t3500000.tether.R
 import xyz.t3500000.tether.Tether
+import xyz.t3500000.tether.VERSION_FROM
 import xyz.t3500000.tether.core.Account
 import xyz.t3500000.tether.core.Device
 import xyz.t3500000.tether.core.Event
@@ -201,7 +202,7 @@ private fun AboutYou(tether: Tether, client: TetherClient, onEmojis: () -> Unit,
         RowButton("Terms of Use", leaves = true) { runCatching { uris.openUri(TERMS) } }
         RowButton("Credits", goes = true, onClick = onCredits)
         Fact("Server", me.serverUrl.substringAfter("://"))
-        version?.let { Fact("Version", it) }
+        version?.let { Fact("Version", it + VERSION_FROM) }
     }
     Bunch { RowButton("Delete Account", Sign.Trash2, colour = Shade.bad) { deleting = true } }
     if (renaming) RenameYou(tether, me.username) { renaming = false }
