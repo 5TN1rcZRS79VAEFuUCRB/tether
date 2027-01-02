@@ -174,7 +174,9 @@ pub fn tile(ui: &Rc<Ui>, message: &Message, side: i32, reveal: Option<&Reveal>) 
         .vexpand(true)
         .build();
     let video = files::is_video(attachment);
-    let over = gtk::Overlay::builder().child(&picture).build();
+    // It only lies over that: a tall one doesn't make the tile any higher.
+    let over = gtk::Overlay::new();
+    over.add_overlay(&picture);
     if video || !files::viewable(attachment) {
         let mark = gtk::Image::builder()
             .icon_name(if video { "media-playback-start-symbolic" } else { "image-x-generic-symbolic" })
