@@ -3,6 +3,8 @@ package xyz.t3500000.tether.ui
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
+import android.os.SystemClock
+import android.view.ViewTreeObserver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
@@ -61,6 +63,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
@@ -88,7 +91,9 @@ import xyz.t3500000.tether.calls.toAskForCall
 import xyz.t3500000.tether.core.ConversationKind
 import xyz.t3500000.tether.core.ConversationState
 import xyz.t3500000.tether.core.TetherClient
+import xyz.t3500000.tether.look.Anew
 import xyz.t3500000.tether.look.Ask
+import xyz.t3500000.tether.look.Fades
 import xyz.t3500000.tether.look.Ground
 import xyz.t3500000.tether.look.Hue
 import xyz.t3500000.tether.look.Hues
@@ -124,8 +129,18 @@ fun App(tether: Tether, overLock: Boolean) {
     val call by tether.calls.active.collectAsStateWithLifecycle()
     val ringing by tether.calls.ringing.collectAsStateWithLifecycle()
     val askForCall = rememberCallPermissions()
-    // Pressed on a notification. Tether may only just have been started by that: its account has to be open first.
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val openings = remember(client, density) { client?.let { Openings(tether, it, density) } }
+    // Opened by a notification, or to send something to a chat, it's there at once with that one and everything on it, which is read first.
+    fun asked() = tether.openRequest.value ?: tether.shareRequest.value?.chat
+    var ready by remember { mutableStateOf(asked() == null) }
+    LaunchedEffect(openings) {
+        if (openings == null) return@LaunchedEffect
+        asked()?.let { openings.read(it, null) }
+        ready = true
+    }
+    // Pressed on a notification. Tether may only just have been started by that: its account has to be open first.
     val ask by rememberUpdatedState(askForCall)
     LaunchedEffect(Unit) {
         tether.answerRequest.filterNotNull().collect { (conversation, call, video) ->
@@ -175,10 +190,20 @@ fun App(tether: Tether, overLock: Boolean) {
     val page = remember(lately) { CallPage() }
     DisposableEffect(current) { onDispose(Shown::forget) }
     val me by tether.me.collectAsStateWithLifecycle()
-    // Tether's own colour, until there's somebody.
-    TetherTheme(me?.let { Hues.of(it.username) } ?: Hue.of(1)) {
+    // Tether's own colour, until there's somebody, and their chats.
+    TetherTheme(me?.takeIf { client != null }?.let { Hues.of(it.username) } ?: Hue.of(1)) {
     Box(Modifier.fillMaxSize().background(Shade.side).focusWhenAsked()) {
         val signedIn = client
+        val waits = starting || signedIn != null && !ready
+        // Words, as Android can close Tether and bring back which pages were open: the same ones have to lead there.
+        val kind = when {
+            waits -> "starting"
+            problem != null -> "problem"
+            signedIn == null -> "welcome"
+            signedOut -> "out"
+            else -> "chats"
+        }
+        HoldsBack(waits && over == null)
         // Screen readers don't read the chat behind a call.
         val covered = over != null || locked
         // Nor does its keyboard stay over the call.
@@ -204,25 +229,28 @@ fun App(tether: Tether, overLock: Boolean) {
             val freed by rememberUpdatedState { if (bar == null && goes) 1 - part.value else 0f }
             CompositionLocalProvider(LocalFreed provides { freed() }) {
                 Box(Modifier.weight(1f).then(if (shown != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
-                    when {
-                        starting -> Starting()
-                        problem != null -> NotOpened(tether, problem!!)
-                        signedIn == null -> Onboarding(tether)
-                        signedOut -> SignedOut(tether, remember(signedIn) { signedIn.account().username })
-                        else -> Signedin(
-                            tether,
-                            signedIn,
-                            onCall = { conversation, video ->
-                                if (!inACall(tether, conversation, context)) {
-                                    askForCall(video) { tether.calls.start(conversation, video) }
-                                }
-                            },
-                            onJoin = { conversation, call, video ->
-                                if (!inACall(tether, conversation, context)) {
-                                    askForCall(video) { tether.calls.join(conversation, call, video) }
-                                }
-                            },
-                        )
+                    Anew(kind, Modifier.fillMaxSize()) {
+                        when {
+                            waits -> Starting()
+                            problem != null -> NotOpened(tether, problem!!)
+                            signedIn == null || openings == null -> Onboarding(tether)
+                            signedOut -> SignedOut(tether, remember(signedIn) { signedIn.account().username })
+                            else -> Signedin(
+                                tether,
+                                signedIn,
+                                openings,
+                                onCall = { conversation, video ->
+                                    if (!inACall(tether, conversation, context)) {
+                                        askForCall(video) { tether.calls.start(conversation, video) }
+                                    }
+                                },
+                                onJoin = { conversation, call, video ->
+                                    if (!inACall(tether, conversation, context)) {
+                                        askForCall(video) { tether.calls.join(conversation, call, video) }
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -296,10 +324,31 @@ private class Was(var looks: Configuration, var room: Constraints? = null)
 private fun Starting() {
     var late by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        delay(800)
+        delay(LATE)
         late = true
     }
-    if (late) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    Fades(late, Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+}
+
+private const val LATE = 800L
+
+/** As long as Tether [waits] at its start, Android's own picture with the sign stays, and then gives way to what there is to see. */
+@Composable
+private fun HoldsBack(waits: Boolean) {
+    val view = LocalView.current
+    val now by rememberUpdatedState(waits)
+    DisposableEffect(view) {
+        val till = SystemClock.uptimeMillis() + LATE
+        val first = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (now && SystemClock.uptimeMillis() < till) return false
+                view.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        }
+        view.viewTreeObserver.addOnPreDrawListener(first)
+        onDispose { view.viewTreeObserver.removeOnPreDrawListener(first) }
+    }
 }
 
 /** How much of the status bar's place, of 1, a call's bar has given free on its way up: as much of it has the colour of what's under it. */
@@ -375,14 +424,22 @@ private fun rememberCallPermissions(): (Boolean, () -> Unit) -> Unit {
 private fun Signedin(
     tether: Tether,
     client: TetherClient,
+    openings: Openings,
     onCall: (String, Boolean) -> Unit,
     onJoin: (String, String, Boolean) -> Unit,
 ) {
-    // The pages over the list of chats, the last one on top.
-    // Opened by a notification: at once at its chat, not by way of the list.
-    var pages by rememberSaveable { mutableStateOf(listOfNotNull(tether.openRequest.value?.let { CHAT + it })) }
-    /** The pages about the chat that's open, over it, so it's still there as it was underneath. */
-    var over by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    /** Opened by a notification or for something to send: at once there, not by way of the list or what was open when Android closed Tether. */
+    val first = remember {
+        val share = tether.shareRequest.value
+        val chat = tether.openRequest.value ?: share?.chat?.takeIf(openings::has)
+        chat?.let { CHAT + it } ?: SHARE.takeIf { share != null && share.chat == null }
+    }
+    val saved = rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val savedOver = rememberSaveable { mutableStateOf(emptyList<String>()) }
+    /** The pages over the list of chats, the last one on top, */
+    var pages by remember { saved.apply { if (first != null) value = listOf(first) } }
+    /** and those about the chat that's open, over it, so it's still there as it was underneath. */
+    var over by remember { savedOver.apply { if (first != null) value = emptyList() } }
     /** The message a chat should open at, for the moment that takes. */
     var goTo by remember { mutableStateOf<Pair<String, String>?>(null) }
     /** A chat that's just being read, to be opened then. */
@@ -395,8 +452,6 @@ private fun Signedin(
     fun back() = show(*pages.dropLast(1).toTypedArray())
     fun overBack() { over = over.dropLast(1) }
     fun go(page: String) { focus.clearFocus(); over = over + page }
-    val density = LocalDensity.current
-    val openings = remember(client, density) { Openings(tether, client, density) }
     val scope = rememberCoroutineScope()
     /** At that message, if there's one. Its page comes in with everything on it: that's read first, which takes no time anybody would notice. */
     fun openChat(id: String, message: String? = null) {

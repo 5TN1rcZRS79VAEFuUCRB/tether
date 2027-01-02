@@ -249,6 +249,10 @@ is recorded, and every slider, goes on with each picture of the screen
 (`look/Along.kt`), however seldom the player says where it is. With Android's
 animations off none of this is even begun.
 
+At its start, Android's own picture with Tether's sign stays until there's a
+first page to see (`HoldsBack` in `ui/App.kt`). Started by a notification,
+that's its chat.
+
 Android compiles an app's code by and by, most of it only in a night on the
 charger, and until then everything moves in jerks. What's compiled from the
 start is in `app/src/main/baseline-prof.txt`. Tether hands Android that list

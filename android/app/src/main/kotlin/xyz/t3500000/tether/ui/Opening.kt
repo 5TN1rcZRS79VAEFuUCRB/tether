@@ -120,6 +120,9 @@ internal class Openings(private val tether: Tether, private val client: TetherCl
         }
     }
 
+    /** That one could open at once. */
+    fun has(id: String) = ready?.conversation?.id == id
+
     /** What that chat opens with, if it was there in time. */
     fun take(id: String): Opening? = ready?.takeIf { it.conversation.id == id && chat == id }.also { ready = null }
 
