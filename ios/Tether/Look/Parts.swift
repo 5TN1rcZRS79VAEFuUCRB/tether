@@ -15,7 +15,7 @@ extension Image {
     /// That large, whatever the words around it are.
     func across(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View {
         // In letters of 17 points a sign is 20 across.
-        font(.system(size: size * 0.85, weight: weight)).frame(width: size, height: size)
+        font(.system(size: size * 0.85, weight: weight)).contentTransition(.opacity).frame(width: size, height: size)
     }
 }
 
@@ -273,13 +273,16 @@ struct SearchField: View {
                 .accessibilityAddTraits(.isSearchField)
                 .padding(.trailing, text.isEmpty ? 12 : 0)
             if !text.isEmpty {
-                SignButton("Clear", .x, across: 18, room: 40) { text = "" }.foregroundStyle(.dim)
+                SignButton("Clear", .x, across: 18, room: 40) { text = "" }.foregroundStyle(.dim).transition(.fades)
             }
         }
         .frame(minHeight: 42)
         .fixedSize(horizontal: false, vertical: true)
         .background(ground, in: .rect(cornerRadius: 11))
-        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.highest, lineWidth: focused ? 1.5 : 0) }
+        .overlay {
+            RoundedRectangle(cornerRadius: 11).strokeBorder(.highest, lineWidth: 1.5).opacity(focused ? 1 : 0)
+                .animation(.turns, value: focused)
+        }
         .contentShape(.rect)
         .onTapGesture { focused = true }
     }

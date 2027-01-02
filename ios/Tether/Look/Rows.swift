@@ -24,6 +24,9 @@ extension EnvironmentValues {
         get { self[GroundKey.self] }
         set { self[GroundKey.self] = newValue }
     }
+
+    /// The page is doing something with what was typed or chosen there.
+    @Entry var atWork = false
 }
 
 extension View {
@@ -68,9 +71,10 @@ struct Page<Content: View, Foot: View>: View {
     }
 
     var body: some View {
+        let handover = Handover.now.going
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                if way == .back { SignButton("Back", .arrowLeft) { dismiss() } }
+                if way == .back { SignButton("Back", .arrowLeft, action: leave) }
                 if titled {
                     Text(title)
                         .font(.look(19, .title, like: .title3))
@@ -81,7 +85,7 @@ struct Page<Content: View, Foot: View>: View {
                 }
                 Spacer(minLength: 0)
                 if way == .done || way == .cancel {
-                    SignButton(way == .done ? "Done" : "Cancel", .x) { dismiss() }.foregroundStyle(.dim)
+                    SignButton(way == .done ? "Done" : "Cancel", .x, action: leave).foregroundStyle(.dim)
                 }
             }
             .frame(minHeight: 42)
@@ -89,21 +93,36 @@ struct Page<Content: View, Foot: View>: View {
             .padding(.trailing, 8)
             .padding(.top, 12)
             .padding(.bottom, 4)
-            .disabled(busy)
+            .allowsHitTesting(!busy)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("page \(title)")
-            content.frame(maxWidth: .infinity, maxHeight: .infinity).disabled(busy)
-            foot
-                .frame(maxWidth: 620)
-                .padding(.horizontal, 18)
-                .padding(.top, 10)
-                .padding(.bottom, 12)
+            // At work, something lies over it that takes the taps. Turning them off in there would take the keyboard away from a line.
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay { Color.clear.contentShape(.rect).allowsHitTesting(busy) }
+                .environment(\.atWork, busy)
+            // An empty one would get its room, too.
+            if Foot.self != EmptyView.self {
+                foot
+                    .eases()
+                    .frame(maxWidth: 620)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+                    .padding(.bottom, 12)
+            }
         }
+        .transaction { if handover, $0.animation == nil { $0.animation = .turns } }
         .font(.look(16))
         .foregroundStyle(.ink)
-        .background(ground.under)
+        // Also under the keyboard: that has round corners, and it doesn't always come from below.
+        .background { ground.under.ignoresSafeArea() }
         .ownHead()
         .interactiveDismissDisabled(busy)
+    }
+
+    private func leave() {
+        guard !busy else { return }
+        if way == .back { EntryLine.Line.leave() }
+        dismiss()
     }
 }
 
@@ -147,6 +166,7 @@ struct Rows<Content: View>: View {
                 .frame(maxWidth: 620)
                 .frame(maxWidth: .infinity)
         }
+        .eases()
         .scrollDismissesKeyboard(.interactively)
     }
 }
@@ -357,6 +377,7 @@ struct Segments<Value: Hashable>: View {
         }
         .padding(4)
         .background(ground == .window ? .ground : .up, in: .rect(cornerRadius: 12))
+        .animation(.turns, value: chosen)
     }
 }
 

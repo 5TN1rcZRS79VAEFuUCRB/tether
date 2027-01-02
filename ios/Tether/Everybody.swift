@@ -555,7 +555,7 @@ extension AnyTransition {
     static var leaves: AnyTransition { .asymmetric(insertion: .identity, removal: .opacity.animation(.easeOut(duration: 0.15))) }
 
     /// It comes softly and goes like that: also where one thing takes another one's place.
-    static var fades: AnyTransition { .opacity.animation(.easeOut(duration: 0.2)) }
+    static var fades: AnyTransition { .opacity.animation(.turns) }
 }
 
 /// What a screen reader says about a picture, and what a tap on it does, if it does anything.

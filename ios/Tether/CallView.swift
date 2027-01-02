@@ -423,9 +423,11 @@ struct CallView: View {
                     .background(on ? .ink : leave ? .leave : .higher.opacity(there), in: .rect(cornerRadius: 13))
                 if captions {
                     Text(caption ?? label).font(.look(12.5, like: .caption)).lineLimit(1).minimumScaleFactor(0.7)
+                        .contentTransition(.opacity)
                         .foregroundStyle(pictures ? Self.soft : .dim)
                 }
             }
+            .animation(.turns, value: sign)
             .frame(maxWidth: .infinity)
             .contentShape(.rect)
             .dynamicTypeSize(...Self.fits)

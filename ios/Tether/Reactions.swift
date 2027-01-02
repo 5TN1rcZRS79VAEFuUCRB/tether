@@ -20,26 +20,30 @@ struct ReactionPicker: View {
 
     var body: some View {
         let own = model.emojis.own
-        VStack(spacing: 14) {
-            if !own.isEmpty { yours(own) }
-            HStack(spacing: 0) {
-                ForEach(commonReactions, id: \.self) { emoji in
-                    Button(emoji) { pick(emoji) }
-                        .font(.system(size: 30))
-                        .buttonStyle(.dims)
-                        .frame(width: 48, height: 48)
-                        .background(emoji.isSame(emoji: mine) ? hue.mine : .clear, in: .rect(cornerRadius: 12))
-                        .frame(maxWidth: .infinity)
+        // All of it shows. But what's in here stays where it is when the keyboard comes: the window makes way for that, and there's no
+        // room at all until it has.
+        ScrollView {
+            VStack(spacing: 14) {
+                if !own.isEmpty { yours(own) }
+                HStack(spacing: 0) {
+                    ForEach(commonReactions, id: \.self) { emoji in
+                        Button(emoji) { pick(emoji) }
+                            .font(.system(size: 30))
+                            .buttonStyle(.dims)
+                            .frame(width: 48, height: 48)
+                            .background(emoji.isSame(emoji: mine) ? hue.mine : .clear, in: .rect(cornerRadius: 12))
+                            .frame(maxWidth: .infinity)
+                    }
                 }
+                EmojiField(onPick: pick)
+                    .frame(height: 46)
+                    .padding(.horizontal, 14)
+                    .background(.higher, in: .rect(cornerRadius: 11))
             }
-            EmojiField(onPick: pick)
-                .frame(height: 46)
-                .padding(.horizontal, 14)
-                .background(.higher, in: .rect(cornerRadius: 11))
+            .padding(.horizontal, 16)
+            .padding(.top, 22)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 22)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .scrollBounceBehavior(.basedOnSize)
         .background(.up)
         .window(.window, [.height(own.isEmpty ? 170 : 238)])
     }

@@ -62,6 +62,8 @@ struct RootView: View {
     @State private var bar: Call?
     /// How far down that page has to go until nothing of it shows.
     @State private var high = 1000.0
+    /// Open up here and not on the list: that goes along with the account, and would take their window away in one picture.
+    @State private var settings: Settings?
 
     var body: some View {
         @Bindable var calls = model.calls
@@ -73,7 +75,9 @@ struct RootView: View {
             // would end up, back button and all, behind the bar.
             VStack(spacing: 0) {
                 if let bar { CallBar(call: bar) }
-                content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack { content }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .melts(with: [model.client == nil, model.signedOut, model.problem == nil, model.starting])
             }
             // While the call covers it, nobody has it read out.
             .leftOut(while: call?.hidden == false)
@@ -85,6 +89,8 @@ struct RootView: View {
         .animation(UIApplication.shared.applicationState == .active ? .default : nil, value: call?.hidden)
         .onChange(of: call?.hidden, initial: true) { changeBar() }
         .onGeometryChange(for: Double.self) { $0.size.height + $0.safeAreaInsets.top + $0.safeAreaInsets.bottom } action: { high = $0 }
+        .sheet(item: $settings) { AccountView(client: $0.client) }
+        .onChange(of: model.client == nil || model.signedOut) { settings = nil }
         .saying($calls.said)
         .foregroundStyle(.ink)
         .font(.look(16))
@@ -119,7 +125,7 @@ struct RootView: View {
         if let client = model.client, model.signedOut {
             SignedOutView(username: client.account().username)
         } else if let client = model.client {
-            ConversationsView(client: client)
+            ConversationsView(client: client, settings: $settings)
         } else if let problem = model.problem {
             NotOpenedView(problem: problem)
         } else if model.starting {
@@ -128,6 +134,12 @@ struct RootView: View {
             OnboardingView()
         }
     }
+}
+
+/// Whose settings are open.
+struct Settings: Identifiable {
+    let client: TetherClient
+    var id: ObjectIdentifier { ObjectIdentifier(client) }
 }
 
 /// Opening the account hardly ever takes so long that there's something to say about it.

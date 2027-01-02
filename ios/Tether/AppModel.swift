@@ -31,6 +31,10 @@ final class AppModel {
     @ObservationIgnored var pushToken: String?
     /// A new recovery key is on screen. It's shown once, so nothing closes it.
     @ObservationIgnored var showingKey = false
+    /// Whether there's a recovery key, and your devices, as last heard: opened again, the settings are right from the start.
+    /// Nil and none until the server has said.
+    var hasKey: Bool?
+    var devices: [Device] = []
     /// A notification asked to open this conversation.
     var openRequest: String?
     /// Goes up when someone's picture changes, so what shows pictures redraws.
@@ -280,6 +284,7 @@ final class AppModel {
         client?.disconnect()
         client = nil
         (signedOut, problem) = (false, nil)
+        (hasKey, devices) = (nil, [])
         Drafts.open(nil)
         picked.values.forEach { $0.clear() }
         (picked, partOf) = ([:], [:])

@@ -26,8 +26,6 @@ struct AccountView: View {
     @State private var error: String?
     @State private var newKey: NewKey?
     @State private var linking = false
-    /// Empty until it's known, and with a server too old to say.
-    @State private var devices: [Device] = []
     /// Bumped after a username change, to show the new one.
     @State private var renamed = 0
 
@@ -45,6 +43,7 @@ struct AccountView: View {
                     }
                 }
             }
+            .melts(with: tab)
             .background(.up)
         }
         .window()
@@ -171,18 +170,19 @@ struct AccountView: View {
     @ViewBuilder
     private var yours: some View {
         Bunch {
-            ForEach(devices, id: \.id) { device in
+            ForEach(model.devices, id: \.id) { device in
                 DeviceRow(client: client, device: device) { Task { await loadDevices() } }
             }
             Button("Link a Device", sign: .plus) { linking = true }.buttonStyle(.row(.main))
         } note: {
             Text("Your chats and calls are on each of them.")
         }
-        if !devices.isEmpty { Bunch { SignOutButton(client: client, alone: devices.count == 1) } }
+        // A server too old doesn't say.
+        if !model.devices.isEmpty { Bunch { SignOutButton(client: client, alone: model.devices.count == 1) } }
     }
 
     private func loadDevices() async {
-        if let loaded = try? await client.devices(), loaded != devices { devices = loaded }
+        if let loaded = try? await client.devices(), loaded != model.devices { model.devices = loaded }
     }
 
     private func apply(_ image: Data?) {
@@ -222,15 +222,14 @@ private struct NewKey: Identifiable, Equatable {
 private struct RecoverySection: View {
     let client: TetherClient
     @Binding var key: NewKey?
-    /// Nil while checking.
-    @State private var on: Bool?
+    @Environment(AppModel.self) private var model
     @State private var busy = false
     @State private var error: String?
     @State private var replacing = false
     @State private var turningOff = false
 
     private var status: String {
-        switch on {
+        switch model.hasKey {
         case nil:
             error == nil ? "Checking…" : ""
         case true?:
@@ -242,7 +241,7 @@ private struct RecoverySection: View {
 
     var body: some View {
         Bunch("Recovery Key") {
-            if on == true {
+            if model.hasKey == true {
                 Button("Make a New Recovery Key", sign: .keyRound) { replacing = true }
                     .buttonStyle(.row)
                     .confirmationDialog(
@@ -259,7 +258,7 @@ private struct RecoverySection: View {
                         Button("Turn Off Recovery Key", role: .destructive, action: turnOff)
                     }
             } else {
-                Button("Set Up Recovery Key", sign: .keyRound, action: makeKey).buttonStyle(.row(.main)).disabled(on == nil)
+                Button("Set Up Recovery Key", sign: .keyRound, action: makeKey).buttonStyle(.row(.main)).disabled(model.hasKey == nil)
             }
         } note: {
             VStack(alignment: .leading, spacing: 8) {
@@ -269,8 +268,8 @@ private struct RecoverySection: View {
         }
         .disabled(busy)
         .task {
-            do { on = try await client.recoveryEnabled() } catch {
-                self.error = "Couldn't check whether it's on: \(error.text)"
+            do { model.hasKey = try await client.recoveryEnabled() } catch {
+                if model.hasKey == nil { self.error = "Couldn't check whether it's on: \(error.text)" }
             }
         }
     }
@@ -278,14 +277,14 @@ private struct RecoverySection: View {
     private func makeKey() {
         run("Couldn't set up a recovery key") {
             key = NewKey(id: try await client.setUpRecovery())
-            on = true
+            model.hasKey = true
         }
     }
 
     private func turnOff() {
         run("Couldn't turn it off") {
             try await client.turnOffRecovery()
-            on = false
+            model.hasKey = false
         }
     }
 
@@ -438,18 +437,13 @@ struct ChangeUsernameView: View {
     @State private var username = ""
     @State private var busy = false
     @State private var error: String?
-    @FocusState private var focused: Bool
+    @State private var focused = false
 
     var body: some View {
         Page("Change Username", .back, busy: busy) {
             Rows {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("New Username", text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .onSubmit(submit)
-                        .focused($focused)
+                    EntryLine(title: "New Username", text: $username, focused: $focused, key: .done, onDone: submit)
                         .modifier(Field(focused: focused))
                         .accessibilityIdentifier("new-username")
                     Group {
@@ -481,9 +475,8 @@ struct ChangeUsernameView: View {
                 changed()
                 dismiss()
             } catch {
-                self.error = error.text
+                (self.error, busy) = (error.text, false)
             }
-            busy = false
         }
     }
 }

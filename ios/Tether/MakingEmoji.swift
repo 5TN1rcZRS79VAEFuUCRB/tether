@@ -83,6 +83,7 @@ struct MakingEmoji: View {
                     .frame(maxWidth: .infinity)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { high = $0 }
                 }
+                .eases()
                 .scrollBounceBehavior(.basedOnSize)
                 // Beside the keyboard there may not be room for all of it. Then it's the name, and what there is to say about it.
                 .onGeometryChange(for: CGFloat.self) { $0.size.height - $0.safeAreaInsets.bottom } action: { _ in
@@ -395,7 +396,6 @@ struct NameField: UIViewRepresentable {
     func updateUIView(_ room: Room, context: Context) {
         let view = room.field
         context.coordinator.field = self
-        view.isEnabled = context.environment.isEnabled
         view.tintColor = UIColor(context.environment.mine.line)
         if view.text != text { view.text = text }
         place.view = view

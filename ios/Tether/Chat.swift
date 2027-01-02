@@ -255,6 +255,7 @@ struct ChatView: View {
                     ))
                 }
             },
+            turns: { $0.saysElse($1) },
             row: drawn
         )
     }
@@ -276,6 +277,16 @@ struct ChatView: View {
         let canAnswer: Bool
         let people: [String]
         let mine: Hue
+
+        /// A message that says something else now: it was changed or deleted, or a call is over. The box for changing one
+        /// comes and goes around its words.
+        func saysElse(_ now: Part) -> Bool {
+            guard case .message(let was, _, _, _, let changing, _, _) = what,
+                  case .message(let next, _, _, _, let changes, _, _) = now.what,
+                  !changing, !changes
+            else { return false }
+            return was.message.body != next.message.body || was.deleted != next.deleted
+        }
     }
 
     /// Made once for each of them, so nothing that can change is asked for here but by what's handed in.
@@ -2407,7 +2418,10 @@ private struct Composer: View {
         }
         .padding(5)
         .background(.up, in: .rect(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.highest, lineWidth: draft.writing ? 1.5 : 0) }
+        .overlay {
+            RoundedRectangle(cornerRadius: 14).strokeBorder(.highest, lineWidth: 1.5).opacity(draft.writing ? 1 : 0)
+                .animation(.turns, value: draft.writing)
+        }
         // It starts, and it's sent, locked or thrown away.
         .sensoryFeedback(.impact(weight: .medium), trigger: holding)
     }
@@ -2520,6 +2534,7 @@ private struct Composer: View {
                 Levels(recorder: recorder)
             }
         }
+        .animation(.turns, value: holding)
     }
 
     private func edited() {
@@ -2647,17 +2662,22 @@ private struct Composer: View {
                 return false
             }
         }
-        do { recorder = try VoiceRecorder() } catch { self.error = "Couldn't record: \(error.text)" }
+        do {
+            let made = try VoiceRecorder()
+            withAnimation(.turns) { recorder = made }
+        } catch {
+            self.error = "Couldn't record: \(error.text)"
+        }
         return recorder != nil
     }
 
     private func throwAway() {
         recorder?.cancel()
-        recorder = nil
+        withAnimation(.turns) { recorder = nil }
     }
 
     private func sendRecording(_ recorder: VoiceRecorder) {
-        self.recorder = nil
+        withAnimation(.turns) { self.recorder = nil }
         Task {
             do {
                 guard let (sound, length, moments) = try recorder.finish() else {

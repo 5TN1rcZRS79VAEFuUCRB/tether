@@ -66,11 +66,11 @@ struct ReportView: View {
     }
 
     private func send() {
-        busy = true
-        error = nil
         let shown = include ? subject.message.map { [$0.preview(full: true)] } ?? [] : []
         let note = details.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
+            await closeKeyboard($focused)
+            (busy, error) = (true, nil)
             do {
                 // Blocked first: that can be repeated, and a report shouldn't be sent twice.
                 if block, !subject.person.blocked { try await client.block(userId: subject.person.userId) }
@@ -91,9 +91,9 @@ struct DeleteAccountView: View {
     let client: TetherClient
     @Environment(AppModel.self) private var model
     @State private var typed = ""
+    @State private var focused = false
     @State private var busy = false
     @State private var error: String?
-    @FocusState private var focused: Bool
 
     var body: some View {
         let username = client.account().username
@@ -106,10 +106,7 @@ struct DeleteAccountView: View {
                     People keep the messages you already sent them.
                     """)
                     Text("Type \(username) to delete your account.").foregroundStyle(.dim).padding(.top, 6)
-                    TextField("Your Username", text: $typed)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focused)
+                    EntryLine(title: "Your Username", text: $typed, focused: $focused, key: .done) { focused = false }
                         .modifier(Field(focused: focused))
                     ErrorText(error)
                 }
@@ -119,8 +116,7 @@ struct DeleteAccountView: View {
                 busy = true
                 error = nil
                 Task {
-                    do { try await model.deleteAccount(username: username) } catch { self.error = error.text }
-                    busy = false
+                    do { try await model.deleteAccount(username: username) } catch { (self.error, busy) = (error.text, false) }
                 }
             }
             .buttonStyle(.red(wide: true))

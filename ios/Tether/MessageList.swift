@@ -23,17 +23,19 @@ struct MessageList<Input: Equatable, Row: View>: UIViewRepresentable {
     var line: (_ row: Int, _ y: CGFloat, _ high: CGFloat) -> LineAt? = { _, _, _ in nil }
     /// What there is to see in a part of it. A part is only drawn anew when that's something else.
     let input: (ListPart) -> Input
+    /// It doesn't get more or less of anything, but says something else: that fades over into it.
+    var turns: (_ was: Input, _ now: Input) -> Bool = { _, _ in false }
     /// Nothing from around the list gets into its rows by itself, so whatever they need has to be given to them here.
     @ViewBuilder let row: (Input) -> Row
 
     func makeUIView(context: Context) -> RowsView { RowsView() }
 
     func updateUIView(_ list: RowsView, context: Context) {
-        let (input, row, change) = (input, row, context.transaction)
+        let (input, turns, row, change) = (input, turns, row, context.transaction)
         place.list = list
         list.place = place
         list.make = { Host(input($0), row) }
-        list.renew = { ($0 as? Host<Input, Row>)?.take(input($1), $2) ?? false }
+        list.renew = { ($0 as? Host<Input, Row>)?.take(input($1), $2, turns) ?? false }
         list.line = line
         list.take(RowsView.News(
             ids: ids, opensAt: opensAt, mine: mine, kept: kept, older: older,
@@ -694,6 +696,7 @@ class RowHost: UIView {
 /// One with SwiftUI in it.
 private final class Host<Input: Equatable, Row: View>: RowHost {
     private let held: Held<Input>
+    private lazy var melt = Melt()
 
     init(_ input: Input, _ row: @escaping (Input) -> Row) {
         let held = Held(input)
@@ -705,8 +708,9 @@ private final class Host<Input: Equatable, Row: View>: RowHost {
     }
 
     /// Whether that's something else than before.
-    func take(_ input: Input, _ pace: Pace?) -> Bool {
+    func take(_ input: Input, _ pace: Pace?, _ turns: (Input, Input) -> Bool) -> Bool {
         guard input != held.input else { return false }
+        if pace != nil, turns(held.input, input) { melt.turn(self) }
         filled = (CACurrentMediaTime(), pace != nil)
         withAnimation(pace?.animation) { held.input = input }
         return true

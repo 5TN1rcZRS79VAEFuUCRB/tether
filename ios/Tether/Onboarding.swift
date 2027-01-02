@@ -50,7 +50,9 @@ struct OnboardingView: View {
             .padding(.bottom, 12)
             .frame(maxWidth: 480)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.side)
+            // The keyboard is for the next page.
+            .ignoresSafeArea(.keyboard)
+            .background { Color.side.ignoresSafeArea() }
             .ownHead()
         }
         .environment(\.ground, .page)
@@ -82,7 +84,7 @@ private struct AnotherServerView: View {
     @State private var error: String?
     /// Whoever typed it is done, and waits.
     @State private var going = false
-    @FocusState private var focused: Bool
+    @State private var focused = false
 
     init(chosen: Binding<FoundServer?>) {
         _chosen = chosen
@@ -96,15 +98,11 @@ private struct AnotherServerView: View {
             Rows {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
-                        TextField("The server's address", text: $address, prompt: Text(verbatim: "chat.example.org").foregroundStyle(.dim))
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.go)
-                            .onSubmit { if let found { use(found) } else { going = looking } }
-                            .focused($focused)
-                            // With a prompt of its own, a screen reader would only hear that.
-                            .accessibilityLabel("The server's address")
+                        EntryLine(
+                            title: "The server's address", text: $address, focused: $focused, sample: "chat.example.org", keyboard: .URL
+                        ) {
+                            if let found { use(found) } else { going = looking }
+                        }
                         if looking { ProgressView().controlSize(.small) }
                     }
                     .modifier(Field(ground: .up, focused: focused))
@@ -184,11 +182,17 @@ let usernameRule = "3 to 32 letters, numbers, dots or underscores, starting with
 
 private struct UsernameField: View {
     @Binding var username: String
+    @Binding var focused: Bool
+    /// For one there is already.
+    var known = false
+    /// Another line comes after it.
+    let next: Bool
+    let onDone: () -> Void
 
     var body: some View {
-        TextField("Username", text: $username)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
+        EntryLine(
+            title: "Username", text: $username, focused: $focused, kind: known ? .username : nil, key: next ? .next : .go, onDone: onDone
+        )
             .onChange(of: username) {
                 let tidy = username.lowercased().filter { !$0.isWhitespace }
                 if tidy != username { username = tidy }
@@ -207,7 +211,7 @@ private struct SignUpView: View {
     @State private var error: String?
     /// It was the code that was wrong, or missing.
     @State private var aboutCode = false
-    @FocusState private var field: Written?
+    @State private var field: Written?
 
     private enum Written { case name, code }
 
@@ -224,11 +228,10 @@ private struct SignUpView: View {
         Page("Create an Account", .back, busy: busy) {
             Rows {
                 VStack(alignment: .leading, spacing: 10) {
-                    UsernameField(username: $username)
-                        .submitLabel(asked ? .next : .go)
-                        .onSubmit { if asked { field = .code } else { submit() } }
-                        .focused($field, equals: .name)
-                        .modifier(Field(ground: .up, focused: field == .name))
+                    UsernameField(username: $username, focused: $field.at(.name), next: asked) {
+                        if asked { field = .code } else { submit() }
+                    }
+                    .modifier(Field(ground: .up, focused: field == .name))
                     Text("People find you by it. \(usernameRule)")
                         .font(.look(14, like: .footnote))
                         .foregroundStyle(wrong ? .warned : .dim)
@@ -256,13 +259,7 @@ private struct SignUpView: View {
 
     private var invited: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Invite Code", text: $code)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.asciiCapable)
-                .submitLabel(.go)
-                .onSubmit(submit)
-                .focused($field, equals: .code)
+            EntryLine(title: "Invite Code", text: $code, focused: $field.at(.code), onDone: submit)
                 .modifier(Field(ground: .up, focused: field == .code))
                 .onAppear { if aboutCode { field = .code } }
             Text("Your invite code for \(serverName(url: server)). It works once.")
@@ -283,9 +280,8 @@ private struct SignUpView: View {
             } catch {
                 aboutCode = false
                 if case TetherError.InviteNeeded = error { (aboutCode, asked, field) = (true, true, .code) }
-                self.error = error.text
+                (self.error, busy) = (error.text, false)
             }
-            busy = false
         }
     }
 }
@@ -299,7 +295,7 @@ private struct RestoreView: View {
     @State private var shown = false
     @State private var busy = false
     @State private var error: String?
-    @FocusState private var field: Written?
+    @State private var field: Written?
 
     private enum Written { case name, key }
 
@@ -307,18 +303,14 @@ private struct RestoreView: View {
         Page("Restore Account", .back, busy: busy) {
             Rows {
                 VStack(alignment: .leading, spacing: 10) {
-                    UsernameField(username: $username)
-                        .focused($field, equals: .name)
+                    UsernameField(username: $username, focused: $field.at(.name), known: true, next: true) { field = .key }
                         .modifier(Field(ground: .up, focused: field == .name))
                     HStack(spacing: 0) {
-                        Group {
-                            if shown { TextField("Recovery Key", text: $key) } else { SecureField("Recovery Key", text: $key) }
-                        }
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .submitLabel(.go)
-                        .onSubmit(submit)
-                        .focused($field, equals: .key)
+                        EntryLine(
+                            title: "Recovery Key", text: $key, focused: $field.at(.key), capitals: .allCharacters, dots: !shown,
+                            kind: .password, onDone: submit
+                        )
+                        .melts(with: shown)
                         SignButton(shown ? "Hide Key" : "Show Key", shown ? .eyeOff : .eye, across: 20) { shown.toggle() }
                             .foregroundStyle(.dim)
                             .padding(.trailing, -12)
@@ -343,8 +335,11 @@ private struct RestoreView: View {
         busy = true
         error = nil
         Task {
-            do { try await model.restore(on: server, username: username, recoveryKey: key) } catch { self.error = error.text }
-            busy = false
+            do {
+                try await model.restore(on: server, username: username, recoveryKey: key)
+            } catch {
+                (self.error, busy) = (error.text, false)
+            }
         }
     }
 }

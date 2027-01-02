@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ConversationsView: View {
     let client: TetherClient
+    @Binding var settings: Settings?
     @Environment(AppModel.self) private var model
     @Environment(\.mine) private var mine
     @Environment(\.horizontalSizeClass) private var width
@@ -28,6 +29,8 @@ struct ConversationsView: View {
     @State private var again = Again()
     /// False until the chats were read, so it doesn't say there are none first.
     @State private var loaded = false
+    /// How often a notification's chat took the place of the one that was open: it doesn't slide in then.
+    @State private var turned = 0
     /// Tether has only just begun, for a chat. Until that's there, the list isn't either.
     @State private var begins = false
     @State private var starting = false
@@ -40,7 +43,7 @@ struct ConversationsView: View {
     @State private var deleting: Conversation?
 
     private enum Sheet: String, Identifiable {
-        case new, group, account
+        case new, group
         var id: String { rawValue }
     }
 
@@ -87,22 +90,25 @@ struct ConversationsView: View {
                 // From a notification, Tether may only be coming into sight, or have just begun. Then the chat is there already,
                 // and doesn't come in over the list.
                 let slides = before != wanted && UIApplication.shared.applicationState == .active
-                if !model.showingKey, sheet != nil { if slides { sheet = nil } else { atOnce { sheet = nil } } }
+                if slides { closeWindows() } else { atOnce { closeWindows() } }
                 begins = before == wanted
                 go(to: wanted, slides: slides)
             }
             // A sheet would cover the call.
-            .onChange(of: model.calls.active?.uuid) { if !model.showingKey { sheet = nil } }
+            .onChange(of: model.calls.active?.uuid) { closeWindows() }
             .sheet(item: $sheet) { sheet in
                 switch sheet {
-                case .new: NewChatView(client: client) { self.sheet = .group } onStarted: { go(to: $0) }
+                case .new: NewChatView(client: client) { self.sheet = .group } onStarted: { await begin($0) }
                 case .group:
                     PeopleSheet(client: client, title: "New Group", action: "Create", named: true) { name, people in
-                        go(to: try await client.createGroup(name: name, usernames: people))
+                        await begin(try await client.createGroup(name: name, usernames: people))
                     }
-                case .account: AccountView(client: client)
                 }
             }
+    }
+
+    private func closeWindows() {
+        if !model.showingKey { (sheet, settings) = (nil, nil) }
     }
 
     @ViewBuilder
@@ -110,16 +116,18 @@ struct ConversationsView: View {
         if beside {
             HStack(spacing: 0) {
                 list.frame(width: 340)
-                Group {
+                ZStack {
                     if let open { chat(open) } else { nothingOpen }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.ground)
+                .melts(with: open, beyond: .all)
             }
         } else {
             NavigationStack(path: Binding { open.map { [$0] } ?? [] } set: { open = $0.last }) {
                 list.ownHead().navigationDestination(for: String.self) { chat($0).ownHead() }
             }
+            .melts(with: turned, beyond: .all)
         }
     }
 
@@ -142,9 +150,24 @@ struct ConversationsView: View {
             guard coming == chat else { return }
             coming = nil
             goTo = message
+            if open != nil {
+                closeKeyboard()
+                if slides { turned += 1 }
+            }
             if slides { open = chat } else { atOnce { open = chat } }
             begins = false
         }
+    }
+
+    /// A chat from a window: it's there already as that goes.
+    private func begin(_ chat: String) async {
+        closeKeyboard()
+        await openings.read(client, model.emojis, chat, wanted: nil)
+        (coming, goTo) = (nil, nil)
+        atOnce { open = chat }
+        // Once its page has been made.
+        try? await Task.sleep(for: .milliseconds(80))
+        sheet = nil
     }
 
     /// The open one as the list has it: it may have become part of another.
@@ -202,6 +225,7 @@ struct ConversationsView: View {
         .contentMargins(.bottom, 10, for: .scrollContent)
         .scrollDismissesKeyboard(.immediately)
         .overlay { emptyList }
+        .melts(with: [search, sought])
         .safeAreaInset(edge: .top, spacing: 0) { head }
         .safeAreaInset(edge: .bottom, spacing: 0) { you.hidden() }
         // Under the keyboard too: there may be a moment before that's drawn.
@@ -281,7 +305,7 @@ struct ConversationsView: View {
 
     /// You, and the way to everything about you.
     private var me: some View {
-        Button { sheet = .account } label: { you }
+        Button { settings = Settings(client: client) } label: { you }
             .buttonStyle(.dims)
             .keyboardShortcut(",")
             .accessibilityElement(children: .ignore)
@@ -714,26 +738,21 @@ extension Conversation {
 private struct NewChatView: View {
     let client: TetherClient
     let onGroup: () -> Void
-    let onStarted: (String) -> Void
+    /// It's for that to close the window.
+    let onStarted: (String) async -> Void
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     @State private var known: [Person] = []
     @State private var username = ""
     @State private var busy = false
     @State private var error: String?
-    @FocusState private var focused: Bool
+    @State private var focused = false
 
     var body: some View {
         let found = known.filter { typed.isEmpty || $0.username.contains(typed) }
         Page("New Chat", .cancel, busy: busy) {
             Rows {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("Their Username", text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.go)
-                        .onSubmit(submit)
-                        .focused($focused)
+                    EntryLine(title: "Their Username", text: $username, focused: $focused, onDone: submit)
                         .modifier(Field(focused: focused))
                     ErrorText(error).font(.look(14, like: .footnote))
                 }
@@ -774,41 +793,35 @@ private struct NewChatView: View {
         error = nil
         Task {
             do {
-                let id = try await client.startDm(username: wanted)
-                dismiss()
-                onStarted(id)
+                await onStarted(try await client.startDm(username: wanted))
             } catch {
-                self.error = error.text
+                (self.error, busy) = (error.text, false)
             }
-            busy = false
         }
     }
 }
 
 struct LinkDeviceView: View {
+    private static let figures = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .monospacedSystemFont(ofSize: 20, weight: .regular))
+
     let client: TetherClient
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""
     @State private var busy = false
     @State private var error: String?
-    @FocusState private var focused: Bool
+    @State private var focused = false
 
     var body: some View {
         Page("Link a Device", .cancel, busy: busy) {
             Rows {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(client.howToLink(usualServer: model.serverURL))
-                    TextField("1234-5678-9012", text: $code)
-                        .keyboardType(.numbersAndPunctuation)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.go)
-                        .onSubmit(submit)
-                        .focused($focused)
-                        .accessibilityLabel("Link code")
-                        .modifier(Field(focused: focused))
-                        .font(.title3.monospaced())
+                    EntryLine(
+                        title: "Link code", text: $code, focused: $focused, sample: "1234-5678-9012", font: Self.figures,
+                        keyboard: .numbersAndPunctuation, onDone: submit
+                    )
+                    .modifier(Field(focused: focused))
                     ErrorText(error).font(.look(14, like: .footnote))
                     Text("Only do this for your own devices: they can read your messages.")
                         .font(.look(14, like: .footnote))
@@ -833,9 +846,8 @@ struct LinkDeviceView: View {
                 try await client.approveLink(code: code)
                 dismiss()
             } catch {
-                self.error = error.text
+                (self.error, busy) = (error.text, false)
             }
-            busy = false
         }
     }
 }

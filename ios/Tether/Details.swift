@@ -316,6 +316,7 @@ struct DetailsView: View {
     }
 
     private func act(then: (() -> Void)? = nil, _ what: @escaping () async throws -> Void) {
+        guard !busy else { return }
         busy = true
         error = nil
         Task {
@@ -491,7 +492,7 @@ struct PeopleSheet: View {
     @State private var search = ""
     @State private var busy = false
     @State private var error: String?
-    @FocusState private var field: Written?
+    @State private var field: Written?
 
     private enum Written { case name, search }
 
@@ -507,15 +508,21 @@ struct PeopleSheet: View {
         Page(title, .cancel, busy: busy) {
             Rows {
                 VStack(alignment: .leading, spacing: 10) {
-                    if named { TextField("Group Name", text: $name).focused($field, equals: .name).modifier(Field(focused: field == .name)) }
-                    TextField(known.isEmpty ? "Their Username" : "Search or Type a Username", text: $search)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .onSubmit(add)
-                        .onChange(of: search) { error = nil }
-                        .focused($field, equals: .search)
-                        .modifier(Field(focused: field == .search))
+                    if named {
+                        EntryLine(
+                            title: "Group Name", text: $name, focused: $field.at(.name), keyboard: .default, capitals: .sentences,
+                            words: true, key: .next
+                        ) { field = .search }
+                        .modifier(Field(focused: field == .name))
+                    }
+                    EntryLine(
+                        title: known.isEmpty ? "Their Username" : "Search or Type a Username", text: $search,
+                        focused: $field.at(.search), key: .done
+                    ) {
+                        if typed.isEmpty { field = nil } else { add() }
+                    }
+                    .onChange(of: search) { error = nil }
+                    .modifier(Field(focused: field == .search))
                     ErrorText(error).font(.look(14, like: .footnote))
                 }
                 VStack(alignment: .leading, spacing: 6) {
@@ -583,9 +590,8 @@ struct PeopleSheet: View {
                 try await onDone(groupName, ticked.sorted())
                 dismiss()
             } catch {
-                self.error = error.text
+                (self.error, busy) = (error.text, false)
             }
-            busy = false
         }
     }
 }

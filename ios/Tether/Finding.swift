@@ -64,6 +64,8 @@ struct SearchChatView: View {
     @FocusState private var searching: Bool
     /// Nil before anything was looked for.
     @State private var hits: [Hit]?
+    /// What they were found with.
+    @State private var sought = ""
 
     var body: some View {
         Page("Search", .back) {
@@ -73,18 +75,22 @@ struct SearchChatView: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 4)
                     .padding(.bottom, 8)
-                if hits?.isEmpty == true {
-                    Nothing("Nothing Found", .search, "No message here has “\(words)” in it.")
-                } else if hits == nil {
-                    Nothing("Search in \(conversation.title)", .search, "Find a message by the words in it.")
-                } else {
-                    List(hits ?? [], id: \.message.id) { hit in
-                        Button { onShow(hit.message.id) } label: { HitRow(hit: hit) }.buttonStyle(.dims).plainRow()
+                ZStack {
+                    if hits?.isEmpty == true {
+                        Nothing("Nothing Found", .search, "No message here has “\(sought)” in it.")
+                    } else if hits == nil {
+                        Nothing("Search in \(conversation.title)", .search, "Find a message by the words in it.")
+                    } else {
+                        List(hits ?? [], id: \.message.id) { hit in
+                            Button { onShow(hit.message.id) } label: { HitRow(hit: hit) }.buttonStyle(.dims).plainRow()
+                        }
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .scrollDismissesKeyboard(.immediately)
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .scrollDismissesKeyboard(.immediately)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .melts(with: sought)
             }
         }
         // Ready to type.
@@ -94,7 +100,7 @@ struct SearchChatView: View {
             guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
             let found = await Tether.messages(client, with: words, in: conversation.id)
             guard !Task.isCancelled else { return }
-            hits = words.allSatisfy(\.isWhitespace) ? nil : found
+            (hits, sought) = (words.allSatisfy(\.isWhitespace) ? nil : found, words)
         }
     }
 }
@@ -154,7 +160,7 @@ struct SharedView: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 4)
                     .padding(.bottom, 8)
-                Group {
+                ZStack {
                     switch kind {
                     case .photos: SharedPhotos(client: client, id: conversation.id, onShow: onShow, onForward: forward, said: $said)
                     case .files: SharedFiles(client: client, id: conversation.id, onShow: onShow, onForward: forward)
@@ -162,6 +168,7 @@ struct SharedView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .melts(with: kind)
             }
         }
         .sheet(item: $forwarding) { ForwardView(client: client, from: conversation.id, messages: $0.ids) { said = $0 } }
@@ -456,26 +463,30 @@ struct ForwardView: View {
                     .padding(.top, 4)
                     .padding(.bottom, 8)
                 ErrorText(error).font(.look(14, like: .footnote)).padding(.horizontal, 18).padding(.bottom, 6)
-                if found.isEmpty, !search.isEmpty {
-                    Nothing("Nobody Found", .search, "No chat or person is called “\(search)”.")
-                } else {
-                    ScrollView {
-                        Folk {
-                            ForEach(found, id: \.id) { chat in
-                                let on = chosen.contains(chat.id)
-                                Button {
-                                    if on { chosen.removeAll { $0 == chat.id } } else { chosen.append(chat.id) }
-                                } label: {
-                                    TickLabel(name: chat.title, picture: model.picture(chat.pictureId), on: on)
+                ZStack {
+                    if found.isEmpty, !search.isEmpty {
+                        Nothing("Nobody Found", .search, "No chat or person is called “\(search)”.")
+                    } else {
+                        ScrollView {
+                            Folk {
+                                ForEach(found, id: \.id) { chat in
+                                    let on = chosen.contains(chat.id)
+                                    Button {
+                                        if on { chosen.removeAll { $0 == chat.id } } else { chosen.append(chat.id) }
+                                    } label: {
+                                        TickLabel(name: chat.title, picture: model.picture(chat.pictureId), on: on)
+                                    }
+                                    .buttonStyle(.person)
+                                    .accessibilityAddTraits(on ? .isSelected : [])
                                 }
-                                .buttonStyle(.person)
-                                .accessibilityAddTraits(on ? .isSelected : [])
                             }
+                            .padding(.horizontal, 18)
                         }
-                        .padding(.horizontal, 18)
+                        .scrollDismissesKeyboard(.immediately)
                     }
-                    .scrollDismissesKeyboard(.immediately)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .melts(with: search)
             }
         } foot: {
             MainButton(title: chosen.count > 1 ? "Send to \(chosen.count)" : "Send", ready: !chosen.isEmpty, busy: busy, action: send)
@@ -488,21 +499,19 @@ struct ForwardView: View {
     }
 
     private func send() {
-        busy = true
-        error = nil
         let wanted = chats.filter { chosen.contains($0.id) }
+        (busy, error) = (true, nil)
         Task {
             var failed: [Conversation] = []
             for chat in wanted {
                 do { try await client.forward(conversationId: from, messageIds: messages, to: chat.id) } catch { failed.append(chat) }
             }
-            busy = false
             if failed.isEmpty {
                 onSent(wanted.count == 1 ? "Sent to \(wanted[0].title)" : "Sent to \(wanted.count) chats")
                 dismiss()
             } else {
                 // Only those are tried again.
-                chosen = failed.map(\.id)
+                (chosen, busy) = (failed.map(\.id), false)
                 error = "Couldn't send it to \(failed.map(\.title).joined(separator: ", "))."
             }
         }
