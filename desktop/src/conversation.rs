@@ -548,7 +548,7 @@ fn parts(messages: &[Message], new_from: Option<&str>) -> Vec<Part> {
 struct Controls {
     button: gtk::Button,
     label: gtk::Label,
-    slider: gtk::Scale,
+    slider: look::Gliding,
     /// Shown for the one that plays.
     speed: gtk::Button,
 }
@@ -564,11 +564,52 @@ struct Playing {
     total: String,
     /// Where to go once the player knows the length (it can't seek before).
     pending: Cell<Option<Duration>>,
-    /// The slider was just moved: don't move it back to where the sound was.
-    moved_at: Cell<Option<Instant>>,
+    /// The slider was just moved there: don't move it back to where the sound
+    /// was.
+    moved: Cell<Option<(Instant, f64)>>,
+    follows: Cell<bool>,
+    /// Nothing is to be shown of it any more.
+    over: Cell<bool>,
 }
 
 impl Playing {
+    /// The slider goes on with every picture as long as it plays.
+    fn follow(self: &Rc<Self>, list: &impl IsA<gtk::Widget>) {
+        if self.follows.replace(true) {
+            return;
+        }
+        let playing = Rc::downgrade(self);
+        list.add_tick_callback(move |_, _| {
+            let Some(playing) = playing.upgrade().filter(|playing| !playing.over.get()) else {
+                return glib::ControlFlow::Break;
+            };
+            if playing.paused.get() {
+                playing.follows.set(false);
+                return glib::ControlFlow::Break;
+            }
+            playing.show_place();
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// Where it is, in milliseconds.
+    fn show_place(&self) {
+        let slider = &self.controls.borrow().slider;
+        // Not out of somebody's hand.
+        if slider.has_css_class("dragging") || self.pending.get().is_some() {
+            return;
+        }
+        let at = self.player.position().as_secs_f64() * 1000.0;
+        if let Some((since, to)) = self.moved.get() {
+            let since = since.elapsed().as_secs_f64() * 1000.0;
+            if since < 600.0 && (at - to).abs() > since * self.speed.get() + 100.0 {
+                return;
+            }
+            self.moved.set(None);
+        }
+        slider.set_value(at);
+    }
+
     fn show_speed(&self) {
         let speed = &self.controls.borrow().speed;
         let shown = format!("{}×", self.speed.get());
@@ -1452,7 +1493,7 @@ impl ConversationView {
         label.add_css_class("numeric");
         label.add_css_class("meta");
         let length = attachment.duration_ms.filter(|ms| *ms > 0).unwrap_or(1000) as f64;
-        let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, length, 100.0);
+        let slider = look::Gliding::new(length, 100.0);
         slider.set_draw_value(false);
         look::scrolls_past(&slider);
         // The longer it takes, the longer the line, as far as there's room.
@@ -1504,6 +1545,7 @@ impl ConversationView {
                 if let Some(playing) = current.filter(|playing| playing.file_id == attachment.file_id()) {
                     if playing.paused.replace(!playing.paused.get()) {
                         playing.player.play();
+                        playing.follow(&view.scroller);
                         show_playing(button, true);
                     } else {
                         playing.player.pause();
@@ -1538,7 +1580,7 @@ impl ConversationView {
                 let current = view.playing.borrow().clone();
                 match current.filter(|playing| playing.file_id == attachment.file_id()) {
                     Some(playing) => {
-                        playing.moved_at.set(Some(Instant::now()));
+                        playing.moved.set(Some((Instant::now(), to.as_secs_f64() * 1000.0)));
                         if playing.player.duration().is_some() {
                             playing.player.seek(to);
                         } else {
@@ -1616,13 +1658,18 @@ impl ConversationView {
                     controls: RefCell::new(controls),
                     total,
                     pending: Cell::new(from),
-                    moved_at: Cell::new(from.map(|_| Instant::now())),
+                    moved: Cell::new(from.map(|from| (Instant::now(), from.as_secs_f64() * 1000.0))),
+                    follows: Cell::default(),
+                    over: Cell::default(),
                 });
                 playing.show_speed();
+                playing.follow(&view.scroller);
                 *view.playing.borrow_mut() = Some(playing.clone());
                 let weak = Rc::downgrade(&playing);
                 glib::timeout_add_local(Duration::from_millis(100), move || {
-                    let Some(playing) = weak.upgrade() else { return glib::ControlFlow::Break };
+                    let Some(playing) = weak.upgrade().filter(|playing| !playing.over.get()) else {
+                        return glib::ControlFlow::Break;
+                    };
                     let length = playing.player.duration();
                     if let Some(length) = length {
                         if let Some(to) = playing.pending.take() {
@@ -1633,12 +1680,7 @@ impl ConversationView {
                             slider.set_range(0.0, length.as_millis().max(1) as f64);
                         }
                     }
-                    let position = playing.player.position();
-                    let just_moved = playing.moved_at.get().is_some_and(|at| at.elapsed() < Duration::from_millis(600));
-                    if !just_moved && playing.pending.get().is_none() {
-                        playing.controls.borrow().slider.set_value(position.as_millis() as f64);
-                    }
-                    let at = tether_core::format_duration(position.as_millis() as u64);
+                    let at = tether_core::format_duration(playing.player.position().as_millis() as u64);
                     let total = match length {
                         Some(total) if playing.total.is_empty() => {
                             tether_core::format_duration(total.as_millis() as u64)
@@ -1655,6 +1697,7 @@ impl ConversationView {
     /// Stop the voice message that's playing, if any.
     fn stop_playing(&self) {
         if let Some(playing) = self.playing.borrow_mut().take() {
+            playing.over.set(true);
             let controls = playing.controls.borrow().clone();
             show_playing(&controls.button, false);
             controls.label.set_label(&playing.total);

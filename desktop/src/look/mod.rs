@@ -5,6 +5,7 @@ mod air;
 mod colour;
 mod coming;
 mod eased;
+mod gliding;
 mod head;
 mod knot;
 mod line;
@@ -32,6 +33,7 @@ pub use air::{Air, PHOTO, PICKED, Small, Stands, Start, Tile, What, Words, looks
 pub use colour::{Hue, Shade, Spot, dye, hue_of, know, way};
 pub use coming::{arrive, fade, swaps};
 pub use eased::{Eased, GENTLY, PULL, Since, Way, come_up};
+pub use gliding::Gliding;
 pub use head::Head;
 pub use line::{Line, Rows, Seat, Tied};
 pub use melts::{GoesOn, Melts, is_stretched, shows, stretch, turn};

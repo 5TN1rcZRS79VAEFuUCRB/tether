@@ -7,6 +7,7 @@ use gtk::{glib, graphene, prelude::*};
 use super::{
     Hue, Ink, Moving,
     line::Point,
+    moves,
     moving::{Fine, Lasting, along},
 };
 use crate::zoom::zoom;
@@ -18,8 +19,13 @@ const SWING: f64 = 10.0;
 const PIECE: f64 = 5.0;
 /// How much of it there is from where it hasn't played yet.
 const REST: f32 = 0.42;
+/// It ends that far before the middle of the knob, and goes on as far after it:
+/// the tips of a loud voice would stick out above and below.
+const KNOB: f64 = 9.0;
 /// The same while it's recorded.
 const LIVE: (f64, f64) = (12.0, 7.0);
+/// So many levels there are in a second then.
+const RATE: f64 = 10.0;
 
 glib::wrapper! {
     pub struct Wave(ObjectSubclass<imp::Wave>)
@@ -30,7 +36,7 @@ glib::wrapper! {
 impl Wave {
     /// Somebody's, with how loud it is from its start to its end, if anybody
     /// knows.
-    pub fn new(slider: &gtk::Scale, loudness: &[u8], hue: Hue) -> Self {
+    pub fn new(slider: &super::Gliding, loudness: &[u8], hue: Hue) -> Self {
         let wave: Self = glib::Object::new();
         wave.imp().loudness.replace(loudness.to_vec());
         wave.imp().hue.set(Some(hue));
@@ -80,7 +86,7 @@ mod imp {
 
     #[derive(Default)]
     pub struct Wave {
-        pub slider: RefCell<Option<gtk::Scale>>,
+        pub slider: RefCell<Option<super::super::Gliding>>,
         pub loudness: RefCell<Vec<u8>>,
         pub hue: Cell<Option<Hue>>,
         drawn: RefCell<Option<Drawn>>,
@@ -136,7 +142,8 @@ mod imp {
             let (start, end) = (left - thick, left + width + thick);
             let [played, rest] = &drawn.both;
             let (before, after) = if turned { (rest, played) } else { (played, rest) };
-            for (line, from, to) in [(before, start, until), (after, until, end)] {
+            let gap = KNOB * zoom();
+            for (line, from, to) in [(before, start, until - gap), (after, until + gap, end)] {
                 if let Some(line) = line.as_ref().filter(|_| to > from) {
                     snapshot.push_clip(&graphene::Rect::new(from as f32, 0.0, (to - from) as f32, height as f32));
                     line.show(snapshot);
@@ -161,27 +168,78 @@ impl Levels {
         glib::Object::builder().property("accessible-role", gtk::AccessibleRole::Presentation).build()
     }
 
-    /// Each from 0 to 1.
-    pub fn show(&self, levels: Vec<f64>) {
-        if self.imp().levels.replace(levels) != *self.imp().levels.borrow() {
+    /// How many there were so far, [`RATE`] in a second, and the last of them,
+    /// each from 0 to 1. The line goes from one to the next by itself.
+    pub fn show(&self, (count, last): (usize, Vec<f64>)) {
+        let imp = self.imp();
+        imp.last.replace(last);
+        let before = imp.count.replace(count);
+        // Another recording begins with none.
+        if count < before || !moves(self) {
+            imp.shown.set(count as f64);
+        }
+        if count != before {
             self.queue_draw();
+            self.run();
         }
     }
 
-    /// As many of them as there's room for.
+    /// As many of them as there's room for, and a few that are on their way.
     pub fn most(&self) -> usize {
-        (f64::from(self.width()) / (LIVE.1 * zoom())).ceil() as usize + 1
+        (f64::from(self.width()) / (LIVE.1 * zoom())).ceil() as usize + 4
+    }
+
+    fn run(&self) {
+        let imp = self.imp();
+        if !moves(self) || imp.runs.replace(true) {
+            return;
+        }
+        let last = std::cell::Cell::new(None);
+        self.add_tick_callback(move |levels, clock| {
+            let (imp, now) = (levels.imp(), clock.frame_time());
+            let passed = last.replace(Some(now)).map_or(0, |last| now - last) as f64 / 1e6;
+            let count = imp.count.get();
+            let shown = onwards(imp.shown.get(), count, passed);
+            imp.shown.set(shown);
+            levels.queue_draw();
+            if levels.is_mapped() && shown < count as f64 {
+                return glib::ControlFlow::Continue;
+            }
+            imp.runs.set(false);
+            glib::ControlFlow::Break
+        });
     }
 }
 
+/// How many show so many seconds later. They don't come quite evenly, so it
+/// keeps a little less than one of them back, and hurries if there are more.
+fn onwards(shown: f64, count: usize, passed: f64) -> f64 {
+    let count = count as f64;
+    let behind = (count - shown).min(3.0);
+    (count - behind + passed * RATE * (0.4 + 0.8 * behind)).min(count)
+}
+
+/// What they're like that far behind the last one: each on its way from what
+/// was there before.
+fn between(last: &[f64], behind: f64) -> Vec<f64> {
+    let there = &last[..last.len().saturating_sub(behind as usize)];
+    let before = std::iter::once(&0.0).chain(there);
+    there.iter().zip(before).map(|(now, was)| now + (was - now) * behind.fract()).collect()
+}
+
 mod live {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use super::*;
 
     #[derive(Default)]
     pub struct Levels {
-        pub levels: RefCell<Vec<f64>>,
+        /// The last of so many.
+        pub last: RefCell<Vec<f64>>,
+        pub count: Cell<usize>,
+        /// So many of them show by now, and a part of the next.
+        pub shown: Cell<f64>,
+        pub runs: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -201,7 +259,8 @@ mod live {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let widget = self.obj();
             let (width, middle) = (f64::from(widget.width()), f64::from(widget.height()) / 2.0);
-            let mut points = turning(&self.levels.borrow(), width, middle);
+            let behind = self.count.get() as f64 - self.shown.get();
+            let mut points = turning(&between(&self.last.borrow(), behind), width, middle);
             if widget.direction() == gtk::TextDirection::Rtl {
                 points.iter_mut().for_each(|point| point.0 = width - point.0);
             }
@@ -261,6 +320,41 @@ mod tests {
         assert_eq!(swing(&points, 72.0, 79.0), (20.0, 20.0), "nothing");
         assert_eq!(swing(&points, 44.0, 65.0), (8.0, 32.0), "the first ones");
         assert_eq!(swing(&points, 0.0, 44.0), (20.0, 20.0), "before that");
+    }
+
+    #[test]
+    fn they_go_from_one_to_the_next() {
+        let last = [0.2, 0.6, 1.0];
+        assert_eq!(between(&last, 0.0), last);
+        let halfway = between(&last, 0.5);
+        assert!(halfway.iter().zip([0.1, 0.4, 0.8]).all(|(is, to)| (is - to).abs() < 1e-9), "{halfway:?}");
+        // One behind it's as it was before the last one.
+        assert_eq!(between(&last, 1.0), [0.2, 0.6]);
+        let almost = between(&last, 1.0 - 1e-9);
+        assert!(almost.iter().zip([0.0, 0.2, 0.6]).all(|(is, to)| (is - to).abs() < 1e-6), "{almost:?}");
+        assert!(between(&last, 3.5).is_empty() && between(&[], 0.5).is_empty());
+    }
+
+    #[test]
+    fn they_go_on_evenly() {
+        // Sixty pictures in a second, and the levels come with every sixth of
+        // them, a few sooner or later.
+        let (mut shown, mut steps) = (0.0, vec![]);
+        for picture in 0..600 {
+            let late = [0, 2, 1, 3, 0, 1, 2][picture / 6 % 7];
+            let next = onwards(shown, picture.saturating_sub(late) / 6, 1.0 / 60.0);
+            steps.push(next - shown);
+            shown = next;
+        }
+        let steps = &steps[60..];
+        assert!(steps.iter().all(|step| (0.08..0.29).contains(step)), "{steps:?}");
+        // It gets to the last one, and no farther.
+        for _ in 0..60 {
+            shown = onwards(shown, 99, 1.0 / 60.0);
+        }
+        assert_eq!(shown, 99.0);
+        // Far behind, as after the window was hidden, it doesn't play all of that.
+        assert!(onwards(10.0, 99, 1.0 / 60.0) >= 96.0);
     }
 
     #[test]

@@ -48,7 +48,7 @@ pub fn glide_in(window: &impl IsA<gtk::Widget>) {
 /// The wheel goes on past this slider. GTK would move it instead, by half of
 /// all there is for every notch: whoever scrolled past had their microphone
 /// silent, or twice as loud.
-pub fn scrolls_past(slider: &gtk::Scale) {
+pub fn scrolls_past(slider: &impl IsA<gtk::Widget>) {
     for controller in slider.observe_controllers().iter::<glib::Object>().flatten() {
         if let Ok(turns) = controller.downcast::<gtk::EventControllerScroll>() {
             turns.set_propagation_phase(gtk::PropagationPhase::None);

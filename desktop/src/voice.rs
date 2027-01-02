@@ -71,10 +71,12 @@ impl Moments {
         }
     }
 
-    /// The last ones, two by two, from 0 to 1 as ears have it: `most` at most.
-    fn lately(&self, most: usize) -> Vec<f64> {
+    /// How many there were, two by two, and the last of them, from 0 to 1 as
+    /// ears have it: `most` at most.
+    fn lately(&self, most: usize) -> (usize, Vec<f64>) {
         let (pairs, _) = self.done.as_chunks::<2>();
-        pairs[pairs.len().saturating_sub(most)..].iter().map(|[one, two]| level(one.max(*two))).collect()
+        let last = pairs[pairs.len().saturating_sub(most)..].iter().map(|[one, two]| level(one.max(*two)));
+        (pairs.len(), last.collect())
     }
 }
 
@@ -117,9 +119,9 @@ impl Recorder {
         Ok(Self { pipeline, bytes, moments, started: Instant::now() })
     }
 
-    /// How loud it lately was, from 0 to 1, ten times a second: `most` of them
-    /// at most, with the newest at the end.
-    pub fn levels(&self, most: usize) -> Vec<f64> {
+    /// How loud it was, from 0 to 1, ten times a second: how many of them
+    /// there are, and the last ones, `most` at most, with the newest at the end.
+    pub fn levels(&self, most: usize) -> (usize, Vec<f64>) {
         self.moments.lock().unwrap().lately(most)
     }
 
@@ -183,11 +185,11 @@ mod tests {
     fn the_last_ones_stay_the_same() {
         // While the second of two is still to come, nothing changes.
         let mut moments = Moments { done: vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0], ..Moments::default() };
-        assert_eq!(moments.lately(2), [0.0, 1.0]);
-        assert_eq!(moments.lately(9), [1.0, 0.0, 1.0]);
+        assert_eq!(moments.lately(2), (3, vec![0.0, 1.0]));
+        assert_eq!(moments.lately(9), (3, vec![1.0, 0.0, 1.0]));
         moments.done.push(0.0);
-        assert_eq!(moments.lately(2), [1.0, 1.0]);
-        assert!(Moments::default().lately(5).is_empty());
+        assert_eq!(moments.lately(2), (4, vec![1.0, 1.0]));
+        assert_eq!(Moments::default().lately(5), (0, vec![]));
     }
 
     #[test]

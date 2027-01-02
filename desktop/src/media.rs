@@ -340,7 +340,7 @@ pub struct Video {
     /// it puts it there.
     pub below: gtk::Widget,
     toggle: gtk::Button,
-    place: gtk::Scale,
+    place: look::Gliding,
     time: gtk::Label,
     /// What the picture and the button are in.
     pub frame: gtk::Overlay,
@@ -385,7 +385,7 @@ impl Video {
             button
         };
         let toggle = button("media-playback-pause-symbolic", "Pause");
-        let place = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
+        let place = look::Gliding::new(1.0, 0.01);
         place.set_hexpand(true);
         place.update_property(&[gtk::accessible::Property::Label("Position")]);
         look::scrolls_past(&place);
